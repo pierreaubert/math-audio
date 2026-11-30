@@ -15,11 +15,11 @@ clap = { workspace = true, features = ["derive"] }
 # `plotly` is gated behind the `plotly` feature (off by default). The library
 # never imports it; only the `plot-functions` binary needs it.
 plotly = { workspace = true, optional = true }
-directories = { workspace = true}
+directories = { workspace = true, optional = true }
 
 [features]
 default = []
-plotly = ["dep:plotly"]
+plotly = ["dep:plotly", "dep:directories"]
 
 [lib]
 name = "math_audio_test_functions"
@@ -37,3 +37,5 @@ criterion = { workspace = true }
 [[bench]]
 name = "eval"
 harness = false
+
+[lints]

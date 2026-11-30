@@ -415,9 +415,15 @@ impl FeatureExtractor {
         // The prior depends only on lag and frame_rate, not on envelope length.
         if self.tempo_prior_sr != sample_rate || self.tempo_prior.len() <= max_lag {
             self.tempo_prior.resize(max_lag + 1, 0.0);
-            for lag in min_lag..=max_lag {
+            for (lag, v) in self
+                .tempo_prior
+                .iter_mut()
+                .enumerate()
+                .take(max_lag + 1)
+                .skip(min_lag)
+            {
                 let bpm = frame_rate * 60.0 / lag as f32;
-                self.tempo_prior[lag] = (-0.5 * ((bpm - 120.0) / 40.0).powi(2)).exp();
+                *v = (-0.5 * ((bpm - 120.0) / 40.0).powi(2)).exp();
             }
             self.tempo_prior_sr = sample_rate;
         }

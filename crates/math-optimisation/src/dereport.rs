@@ -9,7 +9,10 @@ pub enum DETermination {
     Converged,
     /// Population spread stayed within tolerance for the configured
     /// plateau window of consecutive generations.
-    Plateau { window_generations: usize },
+    Plateau {
+        /// Number of consecutive generations that stayed within tolerance.
+        window_generations: usize,
+    },
     /// The generation limit was reached.
     MaxIterations,
     /// The callback stopped the run.

@@ -23,3 +23,5 @@ criterion = { workspace = true }
 name = "quickhull"
 harness = false
 
+
+[lints]

@@ -36,3 +36,5 @@ stats_alloc = "0.1.10"
 [[bench]]
 name = "harmonics"
 harness = false
+
+[lints]

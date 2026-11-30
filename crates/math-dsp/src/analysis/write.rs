@@ -46,7 +46,6 @@ pub fn write_analysis_csv(
     compensation: Option<&MicrophoneCompensation>,
 ) -> Result<(), String> {
     use std::fs::File;
-    use std::io::Write;
 
     log::info!(
         "[write_analysis_csv] Writing {} frequency points to {:?}",

@@ -70,3 +70,5 @@ harness = false
 [[bench]]
 name = "audit_hot_paths"
 harness = false
+
+[lints]

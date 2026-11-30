@@ -40,10 +40,6 @@ pub use constrained::{
 };
 pub use types::*;
 
-use bayes_opt_config::candidate_pool;
-use bayes_opt_config::fit_gp;
-use bayes_opt_config::initial_design;
-use bayes_opt_config::validate_config;
 use derive::derive_candidate_pool_size;
 use derive::derive_initial_samples;
 use derive::derive_lengthscales;

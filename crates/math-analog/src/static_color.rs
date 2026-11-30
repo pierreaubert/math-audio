@@ -190,9 +190,9 @@ impl StaticColorModel {
         let mix = self.mix.advance();
         for channel in 0..spec.channels {
             let state = &mut self.channels[channel];
-            for frame in 0..frames {
+            for (frame, out) in state.simd_input[..frames].iter_mut().enumerate() {
                 let index = frame * spec.channels + channel;
-                state.simd_input[frame] = sanitize_sample(samples[index]) * drive + character_bias;
+                *out = sanitize_sample(samples[index]) * drive + character_bias;
             }
             match self.curve {
                 StaticCurve::TanhStyle => {

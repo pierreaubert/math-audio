@@ -1,6 +1,4 @@
 use super::misc::bessel_i0;
-use super::types::FirBank;
-use super::window_type::generate_window;
 
 #[cfg(test)]
 mod fir_tests {
@@ -61,7 +59,7 @@ mod fir_tests {
         let low = 4000.0;
         let high = 8000.0;
         let fir = Fir::bandpass(51, low, high, 48_000.0, WindowType::Hann, 0.0);
-        let center_gain = fir.result((low + high) * 0.5);
+        let center_gain = fir.result(f64::midpoint(low, high));
         assert!(
             (center_gain - 1.0).abs() < 1e-12,
             "bandpass center gain must be one, got {center_gain}"
@@ -110,8 +108,7 @@ mod fir_tests {
         let response = fir.log_result(0.0);
         assert!(
             response > -1.0 && response < 1.0,
-            "DC response should be near 0 dB, got {:.2}",
-            response
+            "DC response should be near 0 dB, got {response:.2}"
         );
     }
 
@@ -123,8 +120,7 @@ mod fir_tests {
         let response = fir.log_result(0.0);
         assert!(
             response < -20.0,
-            "DC response for highpass should be < -20 dB, got {:.2}",
-            response
+            "DC response for highpass should be < -20 dB, got {response:.2}"
         );
     }
 
@@ -141,8 +137,7 @@ mod fir_tests {
         // After settling, lowpass output should be close to input for DC
         assert!(
             approx_eq(output, 1.0, 0.1),
-            "DC output should be ~1.0, got {:.4}",
-            output
+            "DC output should be ~1.0, got {output:.4}"
         );
     }
 
@@ -153,7 +148,7 @@ mod fir_tests {
         let resp = fir.np_log_result(&freqs);
 
         for (i, v) in resp.iter().enumerate() {
-            assert!(v.is_finite(), "response at idx {} not finite: {}", i, v);
+            assert!(v.is_finite(), "response at idx {i} not finite: {v}");
         }
     }
 
@@ -232,7 +227,7 @@ mod fir_tests {
         let response = fir_bank_spl(&freqs, &bank);
 
         // Empty bank should give zero response
-        for &r in response.iter() {
+        for &r in &response {
             assert_eq!(r, 0.0);
         }
     }
@@ -245,7 +240,7 @@ mod fir_tests {
         let response = fir_bank_spl(&freqs, &bank);
 
         // Should have finite response at all frequencies
-        for &r in response.iter() {
+        for &r in &response {
             assert!(r.is_finite());
         }
     }
@@ -260,15 +255,14 @@ mod fir_tests {
         // Preamp gain should be small and negative (or zero)
         assert!(
             gain <= 1.0,
-            "Preamp gain should be <= 1.0 dB, got {:.2}",
-            gain
+            "Preamp gain should be <= 1.0 dB, got {gain:.2}"
         );
     }
 
     #[test]
     fn test_fir_display() {
         let fir = Fir::lowpass(51, 1000.0, 48000.0, WindowType::Hamming, 0.0);
-        let display = format!("{}", fir);
+        let display = format!("{fir}");
 
         assert!(display.contains("LP"));
         assert!(display.contains("1000"));
@@ -280,7 +274,7 @@ mod fir_tests {
     #[test]
     fn test_fir_bandpass_display() {
         let fir = Fir::bandpass(51, 500.0, 2000.0, 48000.0, WindowType::Hann, 0.0);
-        let display = format!("{}", fir);
+        let display = format!("{fir}");
 
         assert!(display.contains("BP"));
         assert!(display.contains("500"));
@@ -331,24 +325,21 @@ mod fir_tests {
         let response_at_cutoff = fir.log_result(cutoff);
         assert!(
             response_at_cutoff < -3.0 && response_at_cutoff > -10.0,
-            "Response at cutoff should be between -3 and -10 dB, got {:.2}",
-            response_at_cutoff
+            "Response at cutoff should be between -3 and -10 dB, got {response_at_cutoff:.2}"
         );
 
         // Well below cutoff should have minimal attenuation
         let response_below = fir.log_result(cutoff / 4.0);
         assert!(
             response_below > -3.0,
-            "Response well below cutoff should be > -3 dB, got {:.2}",
-            response_below
+            "Response well below cutoff should be > -3 dB, got {response_below:.2}"
         );
 
         // Well above cutoff should have strong attenuation
         let response_above = fir.log_result(cutoff * 4.0);
         assert!(
             response_above < -20.0,
-            "Response well above cutoff should be < -20 dB, got {:.2}",
-            response_above
+            "Response well above cutoff should be < -20 dB, got {response_above:.2}"
         );
     }
 
@@ -361,16 +352,14 @@ mod fir_tests {
         let response_below = fir.log_result(cutoff / 4.0);
         assert!(
             response_below < -20.0,
-            "Response well below cutoff should be < -20 dB, got {:.2}",
-            response_below
+            "Response well below cutoff should be < -20 dB, got {response_below:.2}"
         );
 
         // Well above cutoff should have minimal attenuation
         let response_above = fir.log_result(cutoff * 4.0);
         assert!(
             response_above > -3.0,
-            "Response well above cutoff should be > -3 dB, got {:.2}",
-            response_above
+            "Response well above cutoff should be > -3 dB, got {response_above:.2}"
         );
     }
 
@@ -383,7 +372,7 @@ mod fir_tests {
     #[test]
     fn test_generate_window_empty() {
         let w = generate_window::<f64>(0, WindowType::Hann, 0.0);
-        assert!(w.is_empty());
+        assert_eq!(w, [] as [f64; 0]);
     }
 
     #[test]
@@ -434,10 +423,7 @@ mod fir_tests {
             for (i, &v) in w.iter().enumerate() {
                 assert!(
                     (-1e-12..=1.0 + 1e-12).contains(&v),
-                    "{:?} window value out of bounds at {}: {}",
-                    wt,
-                    i,
-                    v
+                    "{wt:?} window value out of bounds at {i}: {v}"
                 );
             }
         }
@@ -485,13 +471,11 @@ mod fir_tests {
 
     #[test]
     fn test_try_constructors_accept_valid_params() {
-        assert!(Fir::try_new_custom(vec![0.5, 0.5], 48000.0_f64).is_ok());
-        assert!(Fir::try_lowpass(51, 1000.0, 48000.0_f64, WindowType::Hamming, 0.0).is_ok());
-        assert!(Fir::try_highpass(51, 1000.0, 48000.0_f64, WindowType::Hann, 0.0).is_ok());
-        assert!(
-            Fir::try_bandpass(51, 500.0, 2000.0, 48000.0_f64, WindowType::Blackman, 0.0).is_ok()
-        );
-        assert!(Fir::try_bandstop(51, 500.0, 2000.0, 48000.0_f64, WindowType::Kaiser, 5.0).is_ok());
+        Fir::try_new_custom(vec![0.5, 0.5], 48000.0_f64).unwrap();
+        Fir::try_lowpass(51, 1000.0, 48000.0_f64, WindowType::Hamming, 0.0).unwrap();
+        Fir::try_highpass(51, 1000.0, 48000.0_f64, WindowType::Hann, 0.0).unwrap();
+        Fir::try_bandpass(51, 500.0, 2000.0, 48000.0_f64, WindowType::Blackman, 0.0).unwrap();
+        Fir::try_bandstop(51, 500.0, 2000.0, 48000.0_f64, WindowType::Kaiser, 5.0).unwrap();
     }
 
     #[test]

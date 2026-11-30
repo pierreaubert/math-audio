@@ -19,3 +19,5 @@ criterion = { workspace = true }
 [[bench]]
 name = "voronoi"
 harness = false
+
+[lints]

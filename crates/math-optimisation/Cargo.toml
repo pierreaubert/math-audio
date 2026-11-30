@@ -84,3 +84,5 @@ path = "bin/run_de.rs"
 [lib]
 name = "math_audio_optimisation"
 path = "src/mod.rs"
+
+[lints]

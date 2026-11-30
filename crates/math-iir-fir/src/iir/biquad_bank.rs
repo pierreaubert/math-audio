@@ -305,7 +305,6 @@ impl<T: FilterFloat> fmt::Display for BiquadBank<T> {
 mod biquad_bank_tests {
     use super::*;
     use crate::traits::lit;
-    use crate::{Biquad, BiquadFilterType};
 
     const SRATE: f64 = 48000.0;
     const TOL: f64 = 1e-12;

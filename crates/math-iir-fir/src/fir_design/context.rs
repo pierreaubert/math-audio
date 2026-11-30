@@ -128,8 +128,8 @@ impl FirDesignContext {
         self.ensure_capacity(fft_size, n_bins.max(n_taps), n_taps);
 
         let freq_step = sample_rate / fft_size as f64;
-        for i in 0..n_bins {
-            self.real_buf[i] = i as f64 * freq_step;
+        for (i, v) in self.real_buf[..n_bins].iter_mut().enumerate() {
+            *v = i as f64 * freq_step;
         }
         let linear_freqs = &self.real_buf[..n_bins];
 
@@ -257,8 +257,8 @@ impl FirDesignContext {
 
         self.ensure_capacity(fft_len, fft_len.max(num_bins), n_taps);
 
-        for i in 0..num_bins {
-            self.real_buf[i] = i as f64 * freq_step;
+        for (i, v) in self.real_buf[..num_bins].iter_mut().enumerate() {
+            *v = i as f64 * freq_step;
         }
         let linear_freqs: Vec<f64> = self.real_buf[..num_bins].to_vec();
 
@@ -414,11 +414,11 @@ impl FirDesignContext {
         }
 
         // Keep DC, double positive frequencies, keep Nyquist.
-        for i in 1..fft_size / 2 {
-            self.complex_buf[i] *= 2.0;
+        for v in self.complex_buf[1..fft_size / 2].iter_mut() {
+            *v *= 2.0;
         }
-        for i in (fft_size / 2 + 1)..fft_size {
-            self.complex_buf[i] = Complex64::zero();
+        for v in self.complex_buf[fft_size / 2 + 1..fft_size].iter_mut() {
+            *v = Complex64::zero();
         }
 
         let fft = self.planner.plan_fft_forward(fft_size);

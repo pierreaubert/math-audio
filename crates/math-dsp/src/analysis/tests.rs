@@ -1,15 +1,7 @@
 use super::apply::apply_hann_window;
 use super::compute::compute_coherence_from_realizations;
-use super::compute::compute_impulse_response_from_fr;
-use super::compute::compute_single_fft_spectrum_internal;
 use super::compute::compute_spectrogram;
-use super::compute::compute_thd_from_ir;
-use super::compute::compute_welch_spectrum_internal;
-use super::compute::compute_windowed_fr;
-use super::estimate::estimate_lag;
 use super::estimate::estimate_noise_floor_db_from_silence;
-use super::misc::next_power_of_two;
-use super::plan::cross_correlate_envelope;
 use super::plan::deconvolve_sweep;
 use super::*;
 use rustfft::num_complex::Complex;

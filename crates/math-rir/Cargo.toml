@@ -26,3 +26,5 @@ rustfft = { workspace = true }
 [[bench]]
 name = "iso3382"
 harness = false
+
+[lints]

@@ -24,8 +24,6 @@ mod tests;
 
 pub use misc::*;
 
-use misc::allpass_step;
-use misc::compute_implicit_consts;
 
 /// Allpass-substituted biquad with a numerically conditioned physical realization.
 ///
