@@ -20,6 +20,7 @@ use ndarray::Array1;
 /// # Errors
 ///
 /// Returns `DEError::InvalidBounds` if any bound pair has upper < lower.
+/// Returns `DEError::InvalidConfig` if the evaluation budget cannot fund a complete search unit.
 ///
 /// # Example
 ///
@@ -64,5 +65,5 @@ where
     }
     let mut de = DifferentialEvolution::new(func, lower, upper)?;
     *de.config_mut() = config;
-    Ok(de.solve())
+    de.solve_with_checkpoint(None, "", None)
 }

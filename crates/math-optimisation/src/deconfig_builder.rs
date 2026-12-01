@@ -50,6 +50,15 @@ impl DEConfigBuilder {
         self.cfg.maxiter = v;
         self
     }
+    /// Caps objective evaluations without changing the generation or population schedule.
+    ///
+    /// Includes initialization, the optional initial guess, and polishing.
+    /// The solver refuses a fresh run that cannot afford initialization and
+    /// one complete generation (or initialization alone when `maxiter` is zero).
+    pub fn maxeval(mut self, v: usize) -> Self {
+        self.cfg.maxeval = Some(v);
+        self
+    }
     /// Delays the unchanged population convergence test until generation `v`.
     pub fn min_convergence_iter(mut self, v: usize) -> Self {
         self.cfg.min_convergence_iter = v;

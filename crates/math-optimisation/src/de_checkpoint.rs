@@ -8,13 +8,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Current serialized format for [`DECheckpoint`].
-pub const DE_CHECKPOINT_VERSION: u32 = 1;
+pub const DE_CHECKPOINT_VERSION: u32 = 2;
 
 /// Algorithm and RNG versions required to restore an exact DE state.
 pub const DE_CHECKPOINT_IMPLEMENTATION_ID: &str = concat!(
     "math-optimisation/",
     env!("CARGO_PKG_VERSION"),
-    ";de-state-v1;rand-0.10.3;chacha20-0.10.2;runtime-build-sha256-v1"
+    ";de-state-v2;rand-0.10.3;chacha20-0.10.2;runtime-build-sha256-v1"
 );
 
 /// Finite objective value or the DE solver's normalized positive-infinity
@@ -82,6 +82,8 @@ pub struct DEArchiveCheckpoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DETerminalCheckpoint {
+    /// Native stop reason, preserved when resuming this terminal state.
+    pub termination: crate::DETermination,
     /// Whether DE terminated successfully (convergence or callback stop).
     pub success: bool,
     /// Report message chosen by the solver at the termination barrier.

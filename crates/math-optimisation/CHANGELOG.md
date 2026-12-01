@@ -1,3 +1,45 @@
+# 0.6.0
+
+## New features
+
+- Differential evolution accepts an optional absolute objective-evaluation
+  cap through `DEConfig::maxeval` and `DEConfigBuilder::maxeval`. The cap
+  includes initialization, an optional initial guess, every complete
+  generation, and polishing. It does not alter the population schedule,
+  including L-SHADE population reduction: the solver stops before a
+  generation it cannot fully fund. Capped runs preserve every completed
+  generation of the equivalent uncapped search and report the new
+  `DETermination::EvaluationLimit` reason.
+- Fresh DE runs reject an evaluation cap that cannot fund initialization
+  and one complete generation (or initialization alone when `maxiter` is
+  zero) before calling the objective. Polishing spends only the remaining
+  absolute budget and no longer evaluates the incumbent when polishing is
+  disabled or no budget remains.
+
+## Breaking changes
+
+- `DEConfig` gains the required `maxeval: Option<usize>` field for
+  exhaustive struct literals; use `None` to preserve the previous uncapped
+  behavior. `DETermination` also gains `EvaluationLimit` and is now
+  serializable with a tagged snake-case representation.
+- DE checkpoints move to serialized format version 2
+  (`DE_CHECKPOINT_VERSION = 2`, implementation state `de-state-v2`) and
+  terminal checkpoints now store their `DETermination`. Version 1
+  checkpoints are not resumable with this release. Resuming with a changed
+  cap, or with saved evaluations that exceed the configured cap, is rejected
+  before the objective is called.
+- The `differential_evolution` convenience function now propagates
+  checkpoint/configuration errors from `solve_with_checkpoint` instead of
+  panicking through `solve`.
+
+## Tests
+
+- Added `de_evaluation_budget` coverage for serial and parallel
+  Best1Bin/L-SHADE searches, exact completed-generation and resume
+  equivalence, minimum affordable budgets, zero- and one-evaluation fixed
+  bounds, polishing budgets, changed-cap rejection, and preservation of
+  native convergence and callback stop reasons.
+
 # 0.5.16
 
 ## New features

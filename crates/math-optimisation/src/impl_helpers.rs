@@ -78,16 +78,22 @@ where
         }
     }
 
-    pub(crate) fn polish(&self, x0: &Array1<f64>) -> (Array1<f64>, f64, usize) {
+    pub(crate) fn polish(
+        &self,
+        x0: &Array1<f64>,
+        initial_fitness: f64,
+        remaining_evaluations: usize,
+    ) -> (Array1<f64>, f64, usize) {
         let polish_cfg = match &self.config.polish {
             Some(cfg) if cfg.enabled => cfg,
-            _ => {
-                let f = self.energy(x0);
-                return (x0.clone(), f, 1);
-            }
+            _ => return (x0.clone(), initial_fitness, 0),
         };
 
         let n = x0.len();
+        let max_eval = polish_cfg.maxeval.min(200 * n).min(remaining_evaluations);
+        if max_eval == 0 {
+            return (x0.clone(), initial_fitness, 0);
+        }
         let mut x = x0.clone();
         let mut best_f = self.energy(&x);
         let mut nfev = 1;
@@ -95,8 +101,6 @@ where
         let initial_step = 0.1;
         let min_step = 1e-8;
         let mut step = initial_step;
-
-        let max_eval = polish_cfg.maxeval.min(200 * n);
 
         while nfev < max_eval && step > min_step {
             let mut improved = false;

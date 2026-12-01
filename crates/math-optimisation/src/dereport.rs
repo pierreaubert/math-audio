@@ -1,9 +1,11 @@
 use ndarray::{Array1, Array2};
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Why a DE run stopped. Typed counterpart of the human-readable
 /// `message`; `success` alone conflates convergence with callback stops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DETermination {
     /// Population spread met the convergence threshold.
     Converged,
@@ -15,6 +17,8 @@ pub enum DETermination {
     },
     /// The generation limit was reached.
     MaxIterations,
+    /// The remaining evaluation budget cannot fund another complete generation.
+    EvaluationLimit,
     /// The callback stopped the run.
     CallbackStop,
     /// The callback stopped the run, accepting the incumbent.

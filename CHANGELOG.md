@@ -7,6 +7,12 @@ Per-crate details live in `crates/<name>/CHANGELOG.md`.
 
 Work present in the tree but not yet committed or released:
 
+- `math-optimisation` 0.6.0: differential evolution gains an optional
+  absolute objective-evaluation cap (`DEConfig::maxeval`) covering
+  initialization, complete generations, and polishing without changing
+  the population or L-SHADE schedule. The release is breaking for
+  exhaustive `DEConfig` literals and serialized DE checkpoints, which move
+  to format version 2. See `crates/math-optimisation/CHANGELOG.md`.
 - `math-rir`: early-reflection picker threshold now lives in the envelope
   domain (relative to the direct burst's envelope peak instead of its
   waveform peak). The old comparison rejected every reflection in sparse

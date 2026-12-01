@@ -18,6 +18,10 @@ use ndarray::Array1;
 pub struct DEConfig {
     /// Maximum number of generations (iterations).
     pub maxiter: usize,
+    /// Optional absolute objective evaluation limit, including initialization and polishing.
+    /// Generations are indivisible: DE stops before one would exceed this limit.
+    /// This does not change the L-SHADE population-reduction schedule.
+    pub maxeval: Option<usize>,
     /// Earliest generation at which the usual population convergence test may stop.
     /// Zero preserves the historical behavior. This never changes `maxiter`.
     pub min_convergence_iter: usize,
@@ -79,6 +83,7 @@ impl Default for DEConfig {
     fn default() -> Self {
         Self {
             maxiter: 1000,
+            maxeval: None,
             min_convergence_iter: 0,
             popsize: 15,
             tol: 1e-2,

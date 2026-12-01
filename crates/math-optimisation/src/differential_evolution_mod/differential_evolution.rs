@@ -99,9 +99,15 @@ where
     }
 
     /// Run the optimization and return a report.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the configuration cannot fund initialization and a complete
+    /// generation. Use [`crate::differential_evolution`] or
+    /// [`Self::solve_with_checkpoint`] to handle configuration errors.
     pub fn solve(&mut self) -> DEReport {
         self.solve_with_checkpoint(None, "", None)
-            .expect("fresh DE runs do not fail checkpoint validation or persistence")
+            .expect("DE configuration must fund a complete search unit")
     }
 
     /// Run DE with optional exact-continuation restore and generation-barrier saves.
@@ -111,6 +117,12 @@ where
     /// The checkpoint callback is invoked after initialization, every complete
     /// generation, and final report polishing; an error stops the run while
     /// leaving persistence policy to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-configuration error if the evaluation cap cannot fund
+    /// initialization and one complete generation. Invalid checkpoints and
+    /// checkpoint persistence failures also return errors.
     pub fn solve_with_checkpoint(
         &mut self,
         resume: Option<&DECheckpoint>,
@@ -192,6 +204,11 @@ where
                         .into(),
                 });
             }
+            if self.config.maxeval == Some(0) {
+                return Err(DEError::InvalidConfig {
+                    message: "fixed bounds require at least one objective evaluation".into(),
+                });
+            }
             // All fixed; just evaluate x = lower
             let x_fixed = self.lower.clone();
             let mut x_eval = x_fixed.clone();
@@ -223,6 +240,20 @@ where
             self.config.popsize * n_free
         };
         let mut npop = initial_npop;
+        if resume.is_none() {
+            let minimum_evaluations = initial_npop
+                .saturating_mul(1 + usize::from(self.config.maxiter > 0))
+                .saturating_add(usize::from(self.config.x0.is_some()));
+            if let Some(limit) = self.config.maxeval
+                && limit < minimum_evaluations
+            {
+                return Err(DEError::InvalidConfig {
+                    message: format!(
+                        "DE requires at least {minimum_evaluations} objective evaluations for a complete search unit; requested budget is {limit}"
+                    ),
+                });
+            }
+        }
         let max_nfev = if is_lshade {
             self.config.maxiter * npop
         } else {
@@ -246,8 +277,7 @@ where
         }
 
         // Timing toggle via env var
-        let timing_enabled = std::env::var("AUTOEQ_DE_TIMING")
-            .is_ok_and(|v| v != "0");
+        let timing_enabled = std::env::var("AUTOEQ_DE_TIMING").is_ok_and(|v| v != "0");
 
         // RNG
         let mut rng: ChaCha12Rng = if let Some(state) = resume {
@@ -464,9 +494,7 @@ where
         let pop_mean = energies.mean().unwrap_or(0.0);
         let pop_std = energies.std(0.0);
         if self.config.disp {
-            eprintln!(
-                "  Initial population: mean={pop_mean:.6e}, std={pop_std:.6e}"
-            );
+            eprintln!("  Initial population: mean={pop_mean:.6e}, std={pop_std:.6e}");
         }
 
         // If x0 provided, override the best member
@@ -501,9 +529,7 @@ where
         };
 
         if self.config.disp {
-            eprintln!(
-                "  Initial best: fitness={best_f:.6e} at index {best_idx}"
-            );
+            eprintln!("  Initial best: fitness={best_f:.6e} at index {best_idx}");
             let param_summary: Vec<String> = (0..best_x.len() / 3)
                 .map(|i| {
                     let freq = 10f64.powf(best_x[i * 3]);
@@ -562,7 +588,9 @@ where
 
         // Main loop
         let mut terminal_state = resume.and_then(|state| state.terminal.clone());
-        let mut termination = DETermination::MaxIterations;
+        let mut termination = terminal_state
+            .as_ref()
+            .map_or(DETermination::MaxIterations, |state| state.termination);
         let mut plateau_streak = 0usize;
         let mut success = terminal_state.as_ref().is_some_and(|state| state.success);
         let mut message = terminal_state
@@ -1112,8 +1140,23 @@ where
                     message = format!("Maximum iterations reached: {}", self.config.maxiter);
                 }
 
-                if callback_stopped || success || iter == self.config.maxiter {
+                let evaluation_limited = !success
+                    && iter < self.config.maxiter
+                    && self
+                        .config
+                        .maxeval
+                        .is_some_and(|limit| npop > limit.saturating_sub(nfev));
+                if evaluation_limited {
+                    termination = DETermination::EvaluationLimit;
+                    message = format!(
+                        "Evaluation limit reached after {nfev} evaluations; the next complete generation requires {npop}"
+                    );
+                }
+
+                if callback_stopped || success || iter == self.config.maxiter || evaluation_limited
+                {
                     terminal_state = Some(DETerminalCheckpoint {
+                        termination,
                         success,
                         message: message.clone(),
                         finalized: false,
@@ -1158,6 +1201,7 @@ where
             success = false;
             message = format!("Maximum iterations reached: {}", self.config.maxiter);
             terminal_state = Some(DETerminalCheckpoint {
+                termination,
                 success,
                 message: message.clone(),
                 finalized: false,
@@ -1216,16 +1260,14 @@ where
                 terminal.polish_evaluations,
             )
         } else {
-            let (final_x, final_f, polish_nfev) = if let Some(ref polish_cfg) = self.config.polish {
-                if polish_cfg.enabled {
-                    self.polish(&best_x)
-                } else {
-                    (best_x.clone(), best_f, 0)
-                }
-            } else {
-                (best_x.clone(), best_f, 0)
-            };
+            let remaining_evaluations = self
+                .config
+                .maxeval
+                .map_or(usize::MAX, |limit| limit.saturating_sub(nfev));
+            let (final_x, final_f, polish_nfev) =
+                self.polish(&best_x, best_f, remaining_evaluations);
             terminal_state = Some(DETerminalCheckpoint {
+                termination,
                 success,
                 message: message.clone(),
                 finalized: true,
@@ -1465,6 +1507,27 @@ where
                 checkpoint.evaluations, checkpoint.generation, expected_evaluations
             )));
         }
+        if let Some(limit) = self.config.maxeval {
+            let polish_evaluations = checkpoint
+                .terminal
+                .as_ref()
+                .map_or(0, |terminal| terminal.polish_evaluations);
+            if checkpoint.evaluations > limit
+                || polish_evaluations > limit.saturating_sub(checkpoint.evaluations)
+            {
+                return Err(invalid(
+                    "saved evaluations exceed the configured cap".into(),
+                ));
+            }
+            if checkpoint.terminal.is_none()
+                && checkpoint.generation < self.config.maxiter
+                && expected_population > limit.saturating_sub(checkpoint.evaluations)
+            {
+                return Err(invalid(
+                    "nonterminal checkpoint cannot fund its next complete generation".into(),
+                ));
+            }
+        }
         if checkpoint.population.len() != expected_population
             || checkpoint.population_fitness.len() != expected_population
         {
@@ -1644,6 +1707,7 @@ where
             config.penalty_eq.len(),
         );
         append_fingerprint_float(&mut fingerprint, "tol", config.tol);
+        fingerprint.push_str(&format!(";maxeval={:?}", config.maxeval));
         if config.min_convergence_iter != 0 {
             fingerprint.push_str(&format!(
                 ";min_convergence_iter={}",
@@ -1691,4 +1755,3 @@ where
         fingerprint
     }
 }
-
