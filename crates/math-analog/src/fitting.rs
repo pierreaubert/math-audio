@@ -380,8 +380,11 @@ pub fn fit_hammerstein(
     let lm_config = LMConfigBuilder::new()
         .x0(de.x.clone())
         .maxiter(options.lm_max_iterations)
-        .tol(1e-10)
-        .atol(1e-14)
+        .tol(1e-8)
+        .atol(1e-12)
+        // HammersteinModel renders in f32 (1 ULP at 2 kHz is 2.4e-4 Hz), so
+        // the default f64 1e-8 finite-difference step rounds to zero on cast.
+        .jacobian_epsilon(1e-4)
         .build();
     let lm = levenberg_marquardt(&residual, &bounds, lm_config)
         .map_err(|error| FittingError::LevenbergMarquardt(error.to_string()))?;
@@ -553,15 +556,14 @@ fn spectral_residuals(
         .map(|value| value.norm() / scale)
         .fold(0.0_f64, f64::max);
     let threshold = (target_peak * 1e-7).max(1e-12);
-    let mut residuals = Vec::new();
+    let mut residuals = Vec::with_capacity(fft_size);
     for bin in 1..=fft_size / 2 {
         let actual_value = actual[bin] / scale;
         let target_value = target[bin] / scale;
         let actual_magnitude = actual_value.norm();
         let target_magnitude = target_value.norm();
-        if actual_magnitude <= threshold && target_magnitude <= threshold {
-            continue;
-        }
+        // Always emit fixed-length residuals for every positive frequency bin
+        // so Levenberg-Marquardt finite-difference Jacobians stay index-aligned.
         residuals.push((actual_magnitude - target_magnitude) * magnitude_weight);
         let phase_error = if actual_magnitude > threshold && target_magnitude > threshold {
             (actual_value * target_value.conj()).arg()
