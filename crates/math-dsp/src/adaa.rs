@@ -81,67 +81,95 @@ impl Adaa1 {
 // Second-order ADAA
 // ============================================================================
 
-/// Second-order Antiderivative Anti-Aliasing processor.
+/// Second-order Antiderivative Anti-Aliasing processor (Parker et al., DAFx-2016).
 ///
-/// Uses the second antiderivative for even better alias suppression,
-/// at the cost of one additional sample of latency and slight HF rolloff.
+/// Convolves `f(x(t))` over linearly interpolated segments `[x[n-2], x[n-1]]` and
+/// `[x[n-1], x[n]]` with the continuous-time triangular tent kernel `max(0, 1 - |t|)`.
+/// Introduces 1.0 sample of group delay with linear small-signal response
+/// `z^-1 * (2 + cos(w)) / 3` (strictly positive up to Nyquist, with no in-band nulls).
 #[derive(Debug, Clone, Copy)]
 pub struct Adaa2 {
     /// The nonlinearity f(x)
     f: fn(f64) -> f64,
-    /// First antiderivative
+    /// First antiderivative AD1(x) = integral of f(x)
     ad1: fn(f64) -> f64,
     /// Second antiderivative AD2(x) = integral of AD1(x)
     ad2: fn(f64) -> f64,
-    /// Two previous samples
-    x_prev1: f64,
-    x_prev2: f64,
-    /// Previous D1 value for the second-order finite difference
-    d1_prev: f64,
+    /// Previous input sample x[n-1]
+    x_prev: f64,
+    /// Cached AD1(x[n-1])
+    ad1_prev: f64,
+    /// Cached AD2(x[n-1])
+    ad2_prev: f64,
+    /// Cached trailing-half tent integral I^-(x[n-2], x[n-1]) from the previous step
+    prev_tail: f64,
 }
+
+const ADAA2_EPSILON: f64 = 1e-4;
 
 impl Adaa2 {
     pub fn new(f: fn(f64) -> f64, ad1: fn(f64) -> f64, ad2: fn(f64) -> f64) -> Self {
+        let ad1_0 = ad1(0.0);
+        let ad2_0 = ad2(0.0);
+        let half_f0 = 0.5 * f(0.0);
         Self {
             f,
             ad1,
             ad2,
-            x_prev1: 0.0,
-            x_prev2: 0.0,
-            d1_prev: 0.0,
+            x_prev: 0.0,
+            ad1_prev: ad1_0,
+            ad2_prev: ad2_0,
+            prev_tail: half_f0,
         }
     }
 
+    /// Leading-half tent integral `I^+(a, b) = \int_0^1 (1 - t) f(a + t(b - a)) dt`
+    /// and trailing-half tent integral `I^-(a, b) = \int_0^1 t f(a + t(b - a)) dt`.
     #[inline]
-    fn compute_d1(&self, x: f64, x_prev: f64) -> f64 {
-        let diff = x - x_prev;
-        if diff.abs() < EPSILON {
-            (self.ad1)((x + x_prev) * 0.5)
+    fn segment_integrals(
+        &self,
+        a: f64,
+        ad1_a: f64,
+        ad2_a: f64,
+        b: f64,
+        ad1_b: f64,
+        ad2_b: f64,
+    ) -> (f64, f64) {
+        let delta = b - a;
+        if delta.abs() < ADAA2_EPSILON {
+            let lead = 0.5 * (self.f)((2.0 * a + b) / 3.0);
+            let tail = 0.5 * (self.f)((a + 2.0 * b) / 3.0);
+            (lead, tail)
         } else {
-            ((self.ad2)(x) - (self.ad2)(x_prev)) / diff
+            let inv_delta_sq = 1.0 / (delta * delta);
+            let d_ad2 = ad2_b - ad2_a;
+            let lead = (d_ad2 - ad1_a * delta) * inv_delta_sq;
+            let tail = (ad1_b * delta - d_ad2) * inv_delta_sq;
+            (lead, tail)
         }
     }
 
-    /// Process one sample. Introduces one sample of latency (see the struct
-    /// docs: ADAA2's centered second difference reproduces x[n-1] for a
-    /// linear input).
+    /// Process one sample. Introduces 1.0 sample of group delay.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         let x = x as f64;
-        let x_prev1 = self.x_prev1;
+        let ad1_x = (self.ad1)(x);
+        let ad2_x = (self.ad2)(x);
 
-        let d1 = self.compute_d1(x, x_prev1);
+        let (lead, next_tail) = self.segment_integrals(
+            self.x_prev,
+            self.ad1_prev,
+            self.ad2_prev,
+            x,
+            ad1_x,
+            ad2_x,
+        );
+        let result = self.prev_tail + lead;
 
-        let diff = (x - self.x_prev2) * 0.5;
-        let result = if diff.abs() < EPSILON {
-            (self.f)((x + x_prev1 + self.x_prev2) / 3.0)
-        } else {
-            (d1 - self.d1_prev) / diff
-        };
-
-        self.x_prev2 = self.x_prev1;
-        self.x_prev1 = x;
-        self.d1_prev = d1;
+        self.x_prev = x;
+        self.ad1_prev = ad1_x;
+        self.ad2_prev = ad2_x;
+        self.prev_tail = next_tail;
 
         result as f32
     }
@@ -153,9 +181,10 @@ impl Adaa2 {
     }
 
     pub fn reset(&mut self) {
-        self.x_prev1 = 0.0;
-        self.x_prev2 = 0.0;
-        self.d1_prev = 0.0;
+        self.x_prev = 0.0;
+        self.ad1_prev = (self.ad1)(0.0);
+        self.ad2_prev = (self.ad2)(0.0);
+        self.prev_tail = 0.5 * (self.f)(0.0);
     }
 }
 
@@ -464,25 +493,57 @@ mod tests {
     }
 
     #[test]
-    fn test_adaa2_fallback_uses_three_sample_centroid() {
+    fn test_adaa2_tent_kernel_crest_continuity_and_no_fs_over_3_null() {
         fn f(x: f64) -> f64 {
-            x
+            x * x * x
         }
         fn ad1(x: f64) -> f64 {
-            0.5 * x * x
+            0.25 * x * x * x * x
         }
         fn ad2(x: f64) -> f64 {
-            x * x * x / 6.0
+            0.05 * x * x * x * x * x
         }
 
-        let mut adaa = Adaa2::new(f, ad1, ad2);
-        adaa.x_prev1 = 2.0;
-        adaa.x_prev2 = 0.0;
+        // Symmetric peak [0.0, 2.0, 0.0] where x[n] == x[n-2]:
+        // Exact tent integral of (2t)^3 over [0,1] twice is 2 * (8 / 5) * (1/4)? Wait:
+        // int_0^1 t * (2t)^3 dt + int_0^1 (1-t) * (2(1-t))^3 dt = 2 * 8 * (1/5) = 3.2.
+        let mut exact = Adaa2::new(f, ad1, ad2);
+        let _ = exact.process(0.0);
+        let _ = exact.process(2.0);
+        let y_exact = exact.process(0.0);
 
-        let y = adaa.process(0.0);
+        let mut perturbed = Adaa2::new(f, ad1, ad2);
+        let _ = perturbed.process(0.0);
+        let _ = perturbed.process(2.0);
+        let y_perturbed = perturbed.process(1e-4);
+
         assert!(
-            (y - (2.0_f32 / 3.0)).abs() < 1e-6,
-            "ADAA2 fallback must evaluate the three-sample centroid, got {y}"
+            (y_exact - 3.2).abs() < 1e-5,
+            "Tent-kernel ADAA2 on [0, 2, 0] for x^3 must equal 16/5 = 3.2, got {y_exact}"
+        );
+        assert!(
+            (y_exact - y_perturbed).abs() < 1e-3,
+            "ADAA2 must be continuous across symmetric waveform crests: {y_exact} vs {y_perturbed}"
+        );
+
+        // At f = fs / 3 (16 kHz at 48 kHz), linear response must be (2 + cos(2*pi/3))/3 = 0.5 (-6 dB),
+        // NOT 0.0 (-inf dB)!
+        let mut tanh2 = adaa2_tanh();
+        let amp = 1e-3_f64;
+        let mut energy = 0.0_f64;
+        let n = 1024;
+        for i in 0..n {
+            let x = (amp * (2.0 * std::f64::consts::PI * i as f64 / 3.0).sin()) as f32;
+            let y = tanh2.process(x) as f64;
+            if i >= 16 {
+                energy += y * y;
+            }
+        }
+        let rms = (energy / (n - 16) as f64).sqrt();
+        let expected_rms = 0.5 * amp / std::f64::consts::SQRT_2;
+        assert!(
+            (rms - expected_rms).abs() / expected_rms < 0.02,
+            "ADAA2 at fs/3 must have gain 0.5, got rms={rms} vs expected={expected_rms}"
         );
     }
 
