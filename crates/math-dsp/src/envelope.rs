@@ -19,24 +19,34 @@ pub struct DualRelease {
     sustain_tracker: f32,
     /// Coefficient for the sustain tracker's own smoothing.
     sustain_coeff: f32,
+    /// Sample-rate-scaled derivative threshold in dB/sample (480 dB/s).
+    steady_delta_threshold: f32,
     /// Previous gain reduction value for derivative estimation.
     prev_gr: f32,
 }
 
 impl DualRelease {
+    /// Derivative threshold in dB/second below which active GR is treated as sustained.
+    /// Equivalent to 0.01 dB/sample at 48 kHz.
+    const STEADY_DB_PER_SEC: f64 = 480.0;
+    /// Minimum active gain reduction (dB) required to accumulate sustain.
+    const ACTIVE_GR_DB: f32 = 0.1;
+
     /// Create a new dual-release envelope.
     ///
     /// * `fast_ms` — fast release time (e.g., 50ms)
     /// * `slow_ms` — slow release time (e.g., 500ms)
     /// * `sample_rate` — audio sample rate
     pub fn new(fast_ms: f32, slow_ms: f32, sample_rate: impl Into<f64>) -> Self {
-        let sample_rate = sample_rate.into();
+        let sample_rate = sample_rate.into().max(1.0);
+        let fast_coeff = Self::time_to_coeff(fast_ms, sample_rate);
         Self {
-            fast_coeff: Self::time_to_coeff(fast_ms, sample_rate),
+            fast_coeff,
             slow_coeff: Self::time_to_coeff(slow_ms, sample_rate),
-            current_coeff: Self::time_to_coeff(fast_ms, sample_rate),
+            current_coeff: fast_coeff,
             sustain_tracker: 0.0,
             sustain_coeff: Self::time_to_coeff(200.0, sample_rate), // 200ms integration
+            steady_delta_threshold: (Self::STEADY_DB_PER_SEC / sample_rate) as f32,
             prev_gr: 0.0,
         }
     }
@@ -58,10 +68,14 @@ impl DualRelease {
         let delta = (gain_reduction_db - self.prev_gr).abs();
         self.prev_gr = gain_reduction_db;
 
-        // Fast changes → low sustain, steady → high sustain
-        // Absolute threshold: if delta < 0.01 dB/sample, treat as sustained.
-        // Typical compressor attack: 6 dB over 480 samples = 0.0125 dB/sample.
-        let sustained = if delta < 0.01 { 1.0 } else { 0.0 };
+        // Fast changes or silence → low sustain; steady active GR → high sustain.
+        let sustained = if gain_reduction_db > Self::ACTIVE_GR_DB
+            && delta < self.steady_delta_threshold
+        {
+            1.0
+        } else {
+            0.0
+        };
         self.sustain_tracker = sustained + self.sustain_coeff * (self.sustain_tracker - sustained);
 
         // Blend between fast and slow based on sustain level
@@ -79,9 +93,13 @@ impl DualRelease {
 
     /// Update the fast and slow release times.
     pub fn set_times(&mut self, fast_ms: f32, slow_ms: f32, sample_rate: impl Into<f64>) {
-        let sample_rate = sample_rate.into();
+        let sample_rate = sample_rate.into().max(1.0);
         self.fast_coeff = Self::time_to_coeff(fast_ms, sample_rate);
         self.slow_coeff = Self::time_to_coeff(slow_ms, sample_rate);
+        self.sustain_coeff = Self::time_to_coeff(200.0, sample_rate);
+        self.steady_delta_threshold = (Self::STEADY_DB_PER_SEC / sample_rate) as f32;
+        let blend = self.sustain_tracker.clamp(0.0, 1.0);
+        self.current_coeff = self.fast_coeff * (1.0 - blend) + self.slow_coeff * blend;
     }
 
     pub fn reset(&mut self) {

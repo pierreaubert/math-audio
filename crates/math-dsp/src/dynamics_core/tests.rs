@@ -499,6 +499,67 @@ fn test_gate_state_multichannel_independence() {
 }
 
 #[test]
+fn test_expand_gate_attack_opens_faster_than_release_closes() {
+    let mut core = DynamicsCore::new(DynamicsMode::Expand, 1, SR);
+    core.set_attack_release(1.0, 200.0); // fast 1ms open, slow 200ms close
+
+    // Close gate from 0 dB toward 20 dB GR for 10 samples (should move slowly: release)
+    for _ in 0..10 {
+        core.apply_envelope(0, 20.0);
+    }
+    let closed_step = core.envelope_db(0);
+
+    // Now open gate from 20 dB toward 0 dB for 10 samples (should move fast: attack)
+    core.envelope[0] = 20.0;
+    for _ in 0..10 {
+        core.apply_envelope(0, 0.0);
+    }
+    let opened_step = 20.0 - core.envelope_db(0);
+
+    assert!(
+        opened_step > closed_step * 5.0,
+        "Gate opening (attack=1ms) must be much faster than closing (release=200ms): open={opened_step}, close={closed_step}"
+    );
+}
+
+#[test]
+fn test_gate_hold_does_not_drain_in_hysteresis_band() {
+    let mut core = DynamicsCore::new(DynamicsMode::Expand, 1, SR);
+    core.set_expand_params(3.0, 10.0, 40.0); // 480 samples hold, close_th = -23 dB
+    let threshold = -20.0;
+
+    // Enter Hold inside hysteresis band [-23, -20)
+    core.process_gate_state(0, -21.0, threshold, 4.0, 0.0);
+    assert_eq!(core.gate_state(0), GateState::Hold);
+    let initial_hold = core.hold_counter[0];
+
+    // Hover in hysteresis band for 1000 samples: hold counter must not drain
+    for _ in 0..1000 {
+        let atten = core.process_gate_state(0, -21.5, threshold, 4.0, 0.0);
+        assert_eq!(atten, 0.0);
+    }
+    assert_eq!(core.hold_counter[0], initial_hold);
+}
+
+#[test]
+fn test_dual_release_silence_stays_fast_for_transients() {
+    let mut core = DynamicsCore::new(DynamicsMode::Compress, 1, SR);
+    core.set_attack_release(1.0, 50.0);
+    core.set_program_dependent_release(true);
+
+    // 1 second of silence must NOT saturate sustain_tracker to slow release
+    for _ in 0..48_000 {
+        core.apply_envelope(0, 0.0);
+    }
+    let coeff_after_silence = core.dual_release[0].coeff();
+    let expected_fast = (-1.0_f32 / (50.0 * 0.001 * 48_000.0)).exp();
+    assert!(
+        (coeff_after_silence - expected_fast).abs() < 1e-4,
+        "Silence should keep fast release ready: got {coeff_after_silence}, expected {expected_fast}"
+    );
+}
+
+#[test]
 fn test_apply_envelope_attack_release_selection() {
     let mut core = DynamicsCore::new(DynamicsMode::Compress, 1, SR);
     core.set_attack_release(1.0, 50.0);

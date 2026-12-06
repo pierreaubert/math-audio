@@ -437,16 +437,31 @@ impl DynamicsCore {
         if !target_gr.is_finite() {
             return self.envelope[ch];
         }
-        let coeff = if target_gr > self.envelope[ch] {
-            // Attack phase: target is higher gain reduction
-            self.attack_coeff
-        } else {
-            // Release phase
-            match self.mode {
-                DynamicsMode::Compress if self.program_dependent_release => {
-                    self.dual_release[ch].process(target_gr)
+        // Always update DualRelease in Compress mode so it tracks sustained
+        // compression buildup during attack/steady-state as well as release.
+        let program_release_coeff =
+            if self.mode == DynamicsMode::Compress && self.program_dependent_release {
+                Some(self.dual_release[ch].process(target_gr))
+            } else {
+                None
+            };
+
+        let coeff = match self.mode {
+            DynamicsMode::Expand => {
+                // In gate/expand mode, decreasing GR opens the gate (attack)
+                // and increasing GR closes the gate (release).
+                if target_gr < self.envelope[ch] {
+                    self.attack_coeff
+                } else {
+                    self.release_coeff
                 }
-                _ => self.release_coeff,
+            }
+            DynamicsMode::Compress => {
+                if target_gr > self.envelope[ch] {
+                    self.attack_coeff
+                } else {
+                    program_release_coeff.unwrap_or(self.release_coeff)
+                }
             }
         };
 
@@ -488,13 +503,16 @@ impl DynamicsCore {
                     self.gate_state[ch] = GateState::Open;
                     self.hold_counter[ch] = 0;
                     0.0
-                } else if self.hold_counter[ch] > 0 {
-                    self.hold_counter[ch] -= 1;
-                    0.0
                 } else if input_db < close_th {
-                    self.gate_state[ch] = GateState::Closing;
-                    self.calculate_gain_reduction(input_db, threshold, ratio, knee_db)
+                    if self.hold_counter[ch] > 0 {
+                        self.hold_counter[ch] -= 1;
+                        0.0
+                    } else {
+                        self.gate_state[ch] = GateState::Closing;
+                        self.calculate_gain_reduction(input_db, threshold, ratio, knee_db)
+                    }
                 } else {
+                    // Inside hysteresis band [close_th, open_th): preserve hold counter.
                     0.0
                 }
             }
