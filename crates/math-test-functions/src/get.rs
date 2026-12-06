@@ -1877,19 +1877,19 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         },
     );
 
-    println!(
-        "📊 Loaded metadata for {} test functions (explicit definitions)",
-        metadata.len()
-    );
     metadata
 }
+
+static METADATA_CACHE: std::sync::LazyLock<HashMap<String, FunctionMetadata>> =
+    std::sync::LazyLock::new(get_function_metadata);
 
 /// Helper function to get bounds for a specific function from metadata
 /// Returns None if function is not found in metadata
 #[must_use]
 pub fn get_function_bounds(function_name: &str) -> Option<Vec<(f64, f64)>> {
-    let metadata = get_function_metadata();
-    metadata.get(function_name).map(|meta| meta.bounds.clone())
+    METADATA_CACHE
+        .get(function_name)
+        .map(|meta| meta.bounds.clone())
 }
 
 /// Helper function to get bounds as a 2D array for optimization (compatible with existing tests)
