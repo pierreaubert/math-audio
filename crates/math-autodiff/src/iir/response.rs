@@ -288,7 +288,8 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     }
 
     h.fill(Complex::from(T::one()));
-    let mut has_zero_b = false;
+    let mut pair_has_zero_b = vec![false; n_out * n_in];
+    let mut pair_nonzero_b_count = vec![0usize; n_out * n_in];
 
     // Precompute raw pointers and strides for all arrays used in both passes.
     // `b` and `a` share the shape `(K, 3, N_out, N_in)`; `b_response` and
@@ -395,7 +396,12 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                         }
                         num_chunk[i] *= numerator;
                         den_chunk[i] *= denominator;
-                        has_zero_b |= numerator == Complex::new(T::zero(), T::zero());
+                        let pair_idx = out_ch * n_in + in_ch;
+                        if numerator == Complex::new(T::zero(), T::zero()) {
+                            pair_has_zero_b[pair_idx] = true;
+                        } else {
+                            pair_nonzero_b_count[pair_idx] += 1;
+                        }
                     }
                 }
                 // SAFETY: h_base + (bin_start+i)*h_bin_stride stays inside h.
@@ -453,7 +459,12 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                     }
                     num_val *= numerator;
                     den_val *= denominator;
-                    has_zero_b |= numerator == Complex::new(T::zero(), T::zero());
+                    let pair_idx = out_ch * n_in + in_ch;
+                    if numerator == Complex::new(T::zero(), T::zero()) {
+                        pair_has_zero_b[pair_idx] = true;
+                    } else {
+                        pair_nonzero_b_count[pair_idx] += 1;
+                    }
                 }
                 // SAFETY: h_base + bin*h_bin_stride is in bounds.
                 unsafe {
@@ -466,13 +477,18 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     let mut db = Array4::zeros((n_sections, 3, n_out, n_in));
     let mut da = Array4::zeros((n_sections, 3, n_out, n_in));
 
-    if has_zero_b {
-        // Rare path: a section numerator is exactly zero somewhere, so we
-        // must compute other_sections explicitly to avoid 0/0 NaNs.
-        for section in 0..n_sections {
-            for tap in 0..3 {
-                for out_ch in 0..n_out {
-                    for in_ch in 0..n_in {
+    for out_ch in 0..n_out {
+        for in_ch in 0..n_in {
+            let pair_idx = out_ch * n_in + in_ch;
+            // For multi-channel diagonal EQs, off-diagonal MIMO pairs have all
+            // section numerators == 0; with >= 2 sections, every other_sections
+            // product is identically zero, so both db and da are zero in O(1).
+            if n_sections >= 2 && pair_nonzero_b_count[pair_idx] == 0 {
+                continue;
+            }
+            if pair_has_zero_b[pair_idx] {
+                for section in 0..n_sections {
+                    for tap in 0..3 {
                         let mut numerator_gradient = T::zero();
                         let mut denominator_gradient = T::zero();
                         for bin in 0..n_bins {
@@ -497,17 +513,8 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                         da[[section, tap, out_ch, in_ch]] = denominator_gradient;
                     }
                 }
-            }
-        }
-    } else {
-        // Common path: every section numerator is non-zero, so h*A_s/B_s is
-        // safe and avoids the per-section product. Reduce the six per-bin
-        // complex divisions to two reciprocals, use real-only accumulation for
-        // the real-valued tap-0 basis, and walk the bin lanes with raw pointers
-        // following the arrays' natural strides.
-        for section in 0..n_sections {
-            for out_ch in 0..n_out {
-                for in_ch in 0..n_in {
+            } else {
+                for section in 0..n_sections {
                     let mut g0_num = T::zero();
                     let mut g0_den = T::zero();
                     let mut g1_num = T::zero();
@@ -535,14 +542,11 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                             let h_bin = *h_ptr.add(h_base + bin * h_bin_stride);
                             let loss_gradient = (*dl_ptr.add(dl_base + bin * dl_bin_stride)).conj();
 
-                            // One reciprocal per coefficient instead of
-                            // dividing each tap contribution separately.
                             let inv_b = Complex::from(T::one()) / b_bin;
                             let inv_a = Complex::from(T::one()) / a_bin;
                             let cb = loss_gradient * h_bin * inv_b;
                             let ca = -loss_gradient * h_bin * inv_a;
 
-                            // Tap 0 basis is real-valued; avoid a complex multiply.
                             let freq0_re = (*basis_ptr.add(bin)).re;
                             g0_num += cb.re * freq0_re;
                             g0_den += ca.re * freq0_re;

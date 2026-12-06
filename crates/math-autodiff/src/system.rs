@@ -450,6 +450,40 @@ impl<T: Scalar> DiffModule<T> for Parallel<T> {
     }
 }
 
+struct ShellCache<T> {
+    input_fingerprint: u64,
+    output_fingerprint: u64,
+    parameter_fingerprint: u64,
+    x1: DiffTensor<T>,
+    x2: DiffTensor<T>,
+    x3: DiffTensor<T>,
+}
+
+fn shell_parameter_fingerprint<T: Scalar + 'static>(
+    input_layer: &dyn DiffModule<T>,
+    core: &dyn DiffModule<T>,
+    output_layer: &dyn DiffModule<T>,
+) -> u64 {
+    let mut hash = fnv1a_init();
+    for layer in [input_layer, core, output_layer] {
+        for parameter in layer.parameters() {
+            for &dim in parameter.shape() {
+                hash = fnv1a_step(hash, dim as u64);
+            }
+            if let Some(slice) = parameter.as_slice() {
+                for &value in slice {
+                    hash = fnv1a_step(hash, value.hash_bits());
+                }
+            } else {
+                for &value in parameter {
+                    hash = fnv1a_step(hash, value.hash_bits());
+                }
+            }
+        }
+    }
+    hash
+}
+
 /// Shell composition: input layer, core, and output layer.
 pub struct Shell<T: 'static = f64> {
     /// Input transformation layer.
@@ -458,6 +492,7 @@ pub struct Shell<T: 'static = f64> {
     pub core: Box<dyn DiffModule<T>>,
     /// Output transformation layer.
     pub output_layer: Box<dyn DiffModule<T>>,
+    forward_cache: RefCell<Option<ShellCache<T>>>,
 }
 
 impl<T> std::fmt::Debug for Shell<T> {
@@ -513,6 +548,7 @@ impl<T: Scalar> Shell<T> {
             input_layer,
             core,
             output_layer,
+            forward_cache: RefCell::new(None),
         })
     }
 
@@ -524,13 +560,26 @@ impl<T: Scalar> Shell<T> {
     pub fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
         let x1 = self.input_layer.forward(input)?;
         let x2 = self.core.forward(&x1)?;
-        self.output_layer.forward(&x2)
+        let x3 = self.output_layer.forward(&x2)?;
+        *self.forward_cache.borrow_mut() = Some(ShellCache {
+            input_fingerprint: tensor_fingerprint(input),
+            output_fingerprint: tensor_fingerprint(&x3),
+            parameter_fingerprint: shell_parameter_fingerprint(
+                self.input_layer.as_ref(),
+                self.core.as_ref(),
+                self.output_layer.as_ref(),
+            ),
+            x1,
+            x2,
+            x3: x3.clone(),
+        });
+        Ok(x3)
     }
 
     /// Backward pass through the shell.
     ///
-    /// Recomputes forward intermediates internally and backpropagates through
-    /// `output_layer`, `core`, and `input_layer` in that order.
+    /// Reuses cached forward intermediates when input, output, and parameters
+    /// match the last `forward` call; otherwise recomputes and warms the cache.
     ///
     /// # Errors
     ///
@@ -538,12 +587,38 @@ impl<T: Scalar> Shell<T> {
     pub fn backward(
         &mut self,
         input: &DiffTensor<T>,
-        _output: &DiffTensor<T>,
+        output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
-        let x1 = self.input_layer.forward(input)?;
-        let x2 = self.core.forward(&x1)?;
-        let x3 = self.output_layer.forward(&x2)?;
+        let param_fp = shell_parameter_fingerprint(
+            self.input_layer.as_ref(),
+            self.core.as_ref(),
+            self.output_layer.as_ref(),
+        );
+        let cache = self.forward_cache.borrow_mut().take();
+        let cached = cache
+            .filter(|c| {
+                c.input_fingerprint == tensor_fingerprint(input)
+                    && c.output_fingerprint == tensor_fingerprint(output)
+                    && c.parameter_fingerprint == param_fp
+            })
+            .map(|c| (c.x1, c.x2, c.x3));
+        let (x1, x2, x3) = if let Some(tensors) = cached {
+            tensors
+        } else {
+            let x1 = self.input_layer.forward(input)?;
+            let x2 = self.core.forward(&x1)?;
+            let x3 = self.output_layer.forward(&x2)?;
+            *self.forward_cache.borrow_mut() = Some(ShellCache {
+                input_fingerprint: tensor_fingerprint(input),
+                output_fingerprint: tensor_fingerprint(&x3),
+                parameter_fingerprint: param_fp,
+                x1: x1.clone(),
+                x2: x2.clone(),
+                x3: x3.clone(),
+            });
+            (x1, x2, x3)
+        };
 
         let grad_x2 = self.output_layer.backward(&x2, &x3, grad_output)?;
         let grad_x1 = self.core.backward(&x1, &x2, &grad_x2)?;
