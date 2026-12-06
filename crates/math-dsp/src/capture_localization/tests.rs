@@ -708,3 +708,43 @@ use super::types::loo_diagnostics;
         assert!(joint_self_calibrate(&source_seeds, &mic_seeds, &ranges).is_none());
     }
 
+    #[test]
+    fn edm_consistency_passes_exact_3d_and_flags_reflection_outlier() {
+        let mics: [[f64; 3]; 5] = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.1],
+            [0.5, 0.9, 0.2],
+            [0.2, 0.3, 0.85],
+            [0.8, 0.6, 0.75],
+        ];
+        let src: [f64; 3] = [0.4, 1.8, 0.5];
+        let mut ranges: Vec<Option<(f64, f64)>> = mics
+            .iter()
+            .map(|m| {
+                let dx = m[0] - src[0];
+                let dy = m[1] - src[1];
+                let dz = m[2] - src[2];
+                Some(((dx * dx + dy * dy + dz * dz).sqrt(), 0.005))
+            })
+            .collect();
+        let clean = super::edm_consistency(&mics, &ranges).unwrap();
+        assert!(
+            clean.euclidean_consistent && clean.rank_residual < 1e-10,
+            "exact 3D ranges must be Euclidean-consistent: {clean:?}"
+        );
+        assert_eq!(super::edm_leave_one_out_outlier(&mics, &ranges), None);
+
+        // Inject a +1.2 m early-reflection outlier on microphone #2.
+        ranges[2] = ranges[2].map(|(r, s)| (r + 1.2, s));
+        let corrupt = super::edm_consistency(&mics, &ranges).unwrap();
+        assert!(
+            !corrupt.euclidean_consistent,
+            "corrupted range must violate 3D EDM rank: {corrupt:?}"
+        );
+        assert_eq!(
+            super::edm_leave_one_out_outlier(&mics, &ranges),
+            Some(2),
+            "EDM leave-one-out must pinpoint the corrupted microphone"
+        );
+    }
+
