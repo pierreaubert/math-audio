@@ -325,23 +325,42 @@ pub fn weighted_mse_loss_backward<T: Scalar>(
     Ok(DiffTensor::from_array(grad))
 }
 
-fn validate_loss_freqs<T: Scalar>(
+fn expand_perceptual_weights<T: Scalar>(
     pred: &DiffTensor<T>,
     target: &DiffTensor<T>,
     freqs: &[T],
-) -> Result<(), AutodiffError> {
+    weight_fn: fn(&[T]) -> Vec<T>,
+) -> Result<Vec<T>, AutodiffError> {
     validate_loss_inputs(pred, target)?;
-    if freqs.len() != pred.data.len() {
-        return Err(AutodiffError::Message(format!(
-            "loss: freqs length {} does not match tensor length {}",
-            freqs.len(),
-            pred.data.len()
-        )));
+    let n_total = pred.data.len();
+    if freqs.len() == n_total {
+        return Ok(weight_fn(freqs));
     }
-    Ok(())
+    let (batch, n_bins, channels) = spectral_axis_dims(pred.data.shape());
+    if freqs.len() == n_bins {
+        let bin_w = weight_fn(freqs);
+        let mut expanded = Vec::with_capacity(n_total);
+        for _ in 0..batch {
+            for &w in &bin_w {
+                for _ in 0..channels {
+                    expanded.push(w);
+                }
+            }
+        }
+        return Ok(expanded);
+    }
+    Err(AutodiffError::Message(format!(
+        "loss: freqs length {} does not match tensor length {} or frequency axis length {}",
+        freqs.len(),
+        n_total,
+        n_bins
+    )))
 }
 
 /// Bark-weighted complex MSE: [`weighted_mse_loss`] with [`bark_weights`].
+///
+/// Accepts `freqs` of length `pred.data.len()` (flat) or length `n_bins`
+/// (broadcast along batch and channel axes).
 ///
 /// # Errors
 ///
@@ -352,8 +371,8 @@ pub fn bark_weighted_loss<T: Scalar>(
     target: &DiffTensor<T>,
     freqs: &[T],
 ) -> Result<T, AutodiffError> {
-    validate_loss_freqs(pred, target, freqs)?;
-    weighted_mse_loss(pred, target, &bark_weights(freqs))
+    let weights = expand_perceptual_weights(pred, target, freqs, bark_weights)?;
+    weighted_mse_loss(pred, target, &weights)
 }
 
 /// Gradient of [`bark_weighted_loss`] with respect to `pred`.
@@ -366,11 +385,14 @@ pub fn bark_weighted_loss_backward<T: Scalar>(
     target: &DiffTensor<T>,
     freqs: &[T],
 ) -> Result<DiffTensor<T>, AutodiffError> {
-    validate_loss_freqs(pred, target, freqs)?;
-    weighted_mse_loss_backward(pred, target, &bark_weights(freqs))
+    let weights = expand_perceptual_weights(pred, target, freqs, bark_weights)?;
+    weighted_mse_loss_backward(pred, target, &weights)
 }
 
 /// ERB-weighted complex MSE: [`weighted_mse_loss`] with [`erb_weights`].
+///
+/// Accepts `freqs` of length `pred.data.len()` (flat) or length `n_bins`
+/// (broadcast along batch and channel axes).
 ///
 /// # Errors
 ///
@@ -381,8 +403,8 @@ pub fn erb_weighted_loss<T: Scalar>(
     target: &DiffTensor<T>,
     freqs: &[T],
 ) -> Result<T, AutodiffError> {
-    validate_loss_freqs(pred, target, freqs)?;
-    weighted_mse_loss(pred, target, &erb_weights(freqs))
+    let weights = expand_perceptual_weights(pred, target, freqs, erb_weights)?;
+    weighted_mse_loss(pred, target, &weights)
 }
 
 /// Gradient of [`erb_weighted_loss`] with respect to `pred`.
@@ -395,8 +417,8 @@ pub fn erb_weighted_loss_backward<T: Scalar>(
     target: &DiffTensor<T>,
     freqs: &[T],
 ) -> Result<DiffTensor<T>, AutodiffError> {
-    validate_loss_freqs(pred, target, freqs)?;
-    weighted_mse_loss_backward(pred, target, &erb_weights(freqs))
+    let weights = expand_perceptual_weights(pred, target, freqs, erb_weights)?;
+    weighted_mse_loss_backward(pred, target, &weights)
 }
 
 /// Spectral convergence loss between magnitude spectra.

@@ -332,8 +332,8 @@ impl AnalogProcessor for TriodeStageModel {
 
 #[derive(Debug)]
 struct TriodeChannelState {
-    input_filter: Biquad<f32>,
-    output_filter: Biquad<f32>,
+    input_filter: Biquad<f64>,
+    output_filter: Biquad<f64>,
     plate_ac: f32,
     defects: DefectState,
     dc_blocker: DcBlocker,
@@ -343,18 +343,19 @@ struct TriodeChannelState {
 
 impl TriodeChannelState {
     fn new(sample_rate: f32, defects: DefectConfig) -> Self {
+        let sr = f64::from(sample_rate);
         Self {
             input_filter: Biquad::new(
                 BiquadFilterType::Highpass,
-                COUPLING_HP_HZ,
-                sample_rate,
+                f64::from(COUPLING_HP_HZ),
+                sr,
                 0.707,
                 0.0,
             ),
             output_filter: Biquad::new(
                 BiquadFilterType::Highpass,
-                COUPLING_HP_HZ,
-                sample_rate,
+                f64::from(COUPLING_HP_HZ),
+                sr,
                 0.707,
                 0.0,
             ),
@@ -436,10 +437,12 @@ impl TriodeChannelState {
         gain_magnitude: f32,
         crosstalk_input: f32,
     ) -> f32 {
-        let coupled = self.input_filter.process(input);
+        let coupled = self.input_filter.process(f64::from(input)) as f32;
         let grid_ac = coupled * input_gain * GRID_VOLTS_PER_DBFS;
         let plate_ac = self.solve_plate(grid_ac);
-        let normalized = self.output_filter.process(plate_ac / gain_magnitude);
+        let normalized = self
+            .output_filter
+            .process(f64::from(plate_ac / gain_magnitude)) as f32;
         let output = self.defects.process(normalized, crosstalk_input);
         finite_output(self.dc_blocker.process(output) * output_gain)
     }
