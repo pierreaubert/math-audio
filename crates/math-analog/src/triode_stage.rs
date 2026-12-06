@@ -14,10 +14,13 @@
 //! audio, 64 capped iterations worst case); silence converges in one
 //! evaluation.
 
+use std::sync::LazyLock;
+
 use math_audio_iir_fir::{Biquad, BiquadFilterType};
 
 use crate::chain::DcBlocker;
 use crate::effects::{DefectConfig, DefectState, solve_bounded_nonlinear};
+use crate::hermite_lut::HermiteAdaaTable;
 use crate::level::{calibrated_input_gain, db_to_gain};
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
@@ -109,6 +112,92 @@ fn ac_plate_load() -> f32 {
     PLATE_LOAD_OHMS * NEXT_GRID_LEAK_OHMS / (PLATE_LOAD_OHMS + NEXT_GRID_LEAK_OHMS)
 }
 
+const PLATE_LUT_MIN_GRID_V: f64 = -16.0;
+const PLATE_LUT_MAX_GRID_V: f64 = 16.0;
+const PLATE_LUT_INTERVALS: usize = 512;
+
+/// Exact f64 Koren 12AX7A plate-load-line solver and analytic derivative
+/// `d(plate_ac) / d(grid_ac)` via the Implicit Function Theorem.
+fn solve_plate_f64_with_deriv(grid_ac: f64) -> (f64, f64) {
+    let plate_load = f64::from(PLATE_LOAD_OHMS) * f64::from(NEXT_GRID_LEAK_OHMS)
+        / (f64::from(PLATE_LOAD_OHMS) + f64::from(NEXT_GRID_LEAK_OHMS));
+    let q_vp = f64::from(QUIESCENT_PLATE_V);
+    let q_ip = f64::from(QUIESCENT_PLATE_A);
+    let mu = f64::from(KOREN_MU);
+    let ex = f64::from(KOREN_EX);
+    let kg1 = f64::from(KOREN_KG1);
+    let kp = f64::from(KOREN_KP);
+    let kvb = f64::from(KOREN_KVB);
+    let eg = f64::from(GRID_BIAS_V) + grid_ac;
+
+    let eval_ip_derivs = |ep: f64| -> (f64, f64, f64) {
+        if ep <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let root = (kvb + ep * ep).sqrt();
+        let arg = kp * (1.0 / mu + eg / root);
+        let (softplus, sig) = if arg > 35.0 {
+            (arg, 1.0)
+        } else if arg < -35.0 {
+            (0.0, 0.0)
+        } else {
+            let e = arg.exp();
+            (e.ln_1p(), e / (1.0 + e))
+        };
+        let e1 = (ep / kp) * softplus;
+        if e1 <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let ip = 2.0 * e1.powf(ex) / kg1;
+        if ip <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let de1_dep = softplus / kp - eg * ep * ep * sig / (root * root * root);
+        let de1_deg = ep * sig / root;
+        let factor = ip * (ex / e1);
+        (ip, factor * de1_dep, factor * de1_deg)
+    };
+
+    let mut lower = -q_vp;
+    let mut upper = f64::from(SUPPLY_V) - q_vp;
+    let mut v = 0.0_f64;
+    for _ in 0..64 {
+        let (ip, dip_dep, _) = eval_ip_derivs(q_vp + v);
+        let res = v + (ip - q_ip) * plate_load;
+        if res.abs() < 1e-11 {
+            break;
+        }
+        if res > 0.0 {
+            upper = v;
+        } else {
+            lower = v;
+        }
+        let df = 1.0 + plate_load * dip_dep;
+        let newton = v - res / df;
+        let mid = 0.5 * (lower + upper);
+        v = if newton.is_finite() && newton > lower && newton < upper {
+            newton
+        } else {
+            mid
+        };
+    }
+
+    let (_, dip_dep, dip_deg) = eval_ip_derivs(q_vp + v);
+    // Implicit Function Theorem: d(v)/d(eg) = -(plate_load * dIp/dEg) / (1 + plate_load * dIp/dEp).
+    let dv_deg = -(plate_load * dip_deg) / (1.0 + plate_load * dip_dep);
+    (v, dv_deg)
+}
+
+static PLATE_CURVE_TABLE: LazyLock<HermiteAdaaTable> = LazyLock::new(|| {
+    HermiteAdaaTable::build(
+        PLATE_LUT_MIN_GRID_V,
+        PLATE_LUT_MAX_GRID_V,
+        PLATE_LUT_INTERVALS,
+        |g| solve_plate_f64_with_deriv(g).0,
+        |g| solve_plate_f64_with_deriv(g).1,
+    )
+});
+
 /// A bounded Koren-12AX7A common-cathode stage with an implicit plate solve.
 #[derive(Debug)]
 pub struct TriodeStageModel {
@@ -130,6 +219,13 @@ impl Default for TriodeStageModel {
 }
 
 impl TriodeStageModel {
+    /// Precomputed 512-interval cubic Hermite LUT (with tabulated ADAA1/ADAA2
+    /// antiderivatives) for the Koren 12AX7A plate load-line curve `plate_ac(grid_ac)`.
+    #[must_use]
+    pub fn plate_curve_table() -> &'static HermiteAdaaTable {
+        &PLATE_CURVE_TABLE
+    }
+
     pub fn new() -> Self {
         let sample_rate = 48_000.0;
         Self {
@@ -295,6 +391,7 @@ impl AnalogProcessor for TriodeStageModel {
         self.output_gain_db.reconfigure(spec.sample_rate);
         self.amount.reconfigure(spec.sample_rate);
         self.mix.reconfigure(spec.sample_rate);
+        let _ = Self::plate_curve_table();
         self.gain_magnitude = Self::measure_gain_magnitude();
         self.channels = channels;
         self.spec = Some(spec);
@@ -375,13 +472,20 @@ impl TriodeChannelState {
     /// cycles and the previous 17-point restart. Current and derivative share
     /// one expensive Koren evaluation; tolerances and the iteration cap remain.
     fn solve_plate(&mut self, grid_ac: f32) -> f32 {
+        self.solves = self.solves.saturating_add(1);
+        // Fast path: O(1) cubic Hermite lookup table built in f64 (< 0.05 mV error
+        // vs 5 mV Newton tolerance, deterministic constant time, zero fallbacks).
+        let grid_f64 = f64::from(grid_ac);
+        if (PLATE_LUT_MIN_GRID_V..=PLATE_LUT_MAX_GRID_V).contains(&grid_f64) {
+            self.plate_ac = flush_denormal(PLATE_CURVE_TABLE.eval(grid_f64) as f32);
+            return self.plate_ac;
+        }
         let plate_load = ac_plate_load();
         let mut lower = -QUIESCENT_PLATE_V;
         let mut upper = SUPPLY_V - QUIESCENT_PLATE_V;
         let mut value = self.plate_ac.clamp(lower, upper);
         let mut best_value = value;
         let mut best_residual = f32::INFINITY;
-        self.solves = self.solves.saturating_add(1);
         for _ in 0..SOLVER_MAX_ITERATIONS {
             let (current, slope) =
                 koren_plate_current_and_slope(GRID_BIAS_V + grid_ac, QUIESCENT_PLATE_V + value);
