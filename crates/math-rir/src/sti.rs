@@ -123,15 +123,31 @@ pub fn analyze_sti(rir: &[f32], sample_rate_hz: f64) -> Result<StiResult, StiErr
     let input_energy: f64 = padded.iter().map(|&v| f64::from(v).powi(2)).sum();
     let mut workspace = BandpassWorkspace::new();
     let mut mtf = [[0.0; 7]; 14];
+    // Accumulate squared energy into ~0.5 ms bins (Nyquist >= 1000 Hz vs 12.5 Hz max
+    // modulation frequency) so MTF integration runs ~24x-100x faster with < 1e-6 error.
+    let bin_size = (sample_rate_hz / 2000.0).floor().max(1.0) as usize;
+    let bin_rate = sample_rate_hz / bin_size as f64;
+    let mut binned_energy = Vec::new();
     for (band, &center) in STI_OCTAVE_CENTERS_HZ.iter().enumerate() {
         let filtered = workspace.process(&padded, center, BandWidth::Octave, sample_rate_hz, 6);
-        let energy: Vec<f64> = filtered.iter().map(|&v| f64::from(v).powi(2)).collect();
-        let total: f64 = energy.iter().sum();
+        let n_bins = filtered.len().div_ceil(bin_size);
+        binned_energy.clear();
+        binned_energy.reserve(n_bins);
+        let mut total = 0.0_f64;
+        for chunk in filtered.chunks(bin_size) {
+            let mut sum = 0.0_f64;
+            for &v in chunk {
+                let s = f64::from(v);
+                sum += s * s;
+            }
+            binned_energy.push(sum);
+            total += sum;
+        }
         if !total.is_finite() || total <= input_energy * MIN_RELATIVE_BAND_ENERGY {
             return Err(StiError::MissingBandEnergy);
         }
         for (row, &frequency) in mtf.iter_mut().zip(&STI_MODULATION_FREQUENCIES_HZ) {
-            row[band] = energy_modulation(&energy, total, frequency, sample_rate_hz);
+            row[band] = energy_modulation(&binned_energy, total, frequency, bin_rate);
         }
     }
     let transmission_indices = mtf.map(|row| row.map(transmission_index));

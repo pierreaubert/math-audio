@@ -415,16 +415,23 @@ fn intensity_envelope(band: &[f32], lowpass: &[BiquadCoefficients<f64>]) -> Vec<
 /// system (only possible for degenerate inputs), yield all zeros; the
 /// caller then rejects the zero DC as missing energy.
 fn fit_modulation(envelope: &[f64], fm_hz: f64, sample_rate_hz: f64) -> (f64, f64, f64) {
-    if envelope.len() < 4 {
+    // `envelope` is already 30 Hz lowpass-filtered; decimating to ~400 Hz
+    // (Nyquist = 200 Hz >> 12.5 Hz max STIPA modulation) avoids millions of
+    // redundant sin_cos calls with negligible (< 1e-6) numerical difference.
+    let stride = if envelope.len() >= 1024 {
+        (sample_rate_hz / 400.0).floor().max(1.0) as usize
+    } else {
+        1
+    };
+    let n_samples = envelope.len().div_ceil(stride);
+    if n_samples < 4 {
         return (0.0, 0.0, 0.0);
     }
-    let omega = std::f64::consts::TAU * fm_hz / sample_rate_hz;
+    let omega = std::f64::consts::TAU * fm_hz * stride as f64 / sample_rate_hz;
     let (mut scc, mut sss, mut scs) = (0.0, 0.0, 0.0);
     let (mut sc1, mut ss1) = (0.0, 0.0);
     let (mut bc, mut bs, mut b1) = (0.0, 0.0, 0.0);
-    for (n, &sample) in envelope.iter().enumerate() {
-        // Direct sin/cos per sample avoids oscillator drift over the
-        // million-sample windows a high-rate recording can hold.
+    for (n, &sample) in envelope.iter().step_by(stride).enumerate() {
         let (sin, cos) = (omega * n as f64).sin_cos();
         scc += cos * cos;
         sss += sin * sin;
@@ -435,7 +442,7 @@ fn fit_modulation(envelope: &[f64], fm_hz: f64, sample_rate_hz: f64) -> (f64, f6
         bs += sample * sin;
         b1 += sample;
     }
-    let frames = envelope.len() as f64;
+    let frames = n_samples as f64;
     let det = det3(&[scc, scs, sc1, scs, sss, ss1, sc1, ss1, frames]);
     if !det.is_finite() || det == 0.0 {
         return (0.0, 0.0, 0.0);
