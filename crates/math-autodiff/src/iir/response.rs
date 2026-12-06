@@ -82,10 +82,18 @@ fn resolve_gamma<T: Scalar>(gamma: Option<&[T; 3]>) -> [T; 3] {
 fn tap_frequency_response<T: Scalar>(nfft: usize, gamma: &[T; 3]) -> Array2<Complex<T>> {
     let n_bins = nfft / 2 + 1;
     let mut response = Array2::zeros((3, n_bins));
+    let even_nfft = nfft.is_multiple_of(2);
     for bin in 0..n_bins {
-        let angle = fconst::<T>(-std::f64::consts::TAU) * fconst::<T>(bin as f64)
-            / fconst::<T>(nfft as f64);
-        let z1 = Complex::new(angle.cos(), angle.sin());
+        let z1 = if bin == 0 {
+            Complex::new(T::one(), T::zero())
+        } else if even_nfft && bin == n_bins - 1 {
+            // Exact -1 + 0i at Nyquist so realfft c2r never fails on sin(-pi) != 0.
+            Complex::new(-T::one(), T::zero())
+        } else {
+            let angle = fconst::<T>(-std::f64::consts::TAU) * fconst::<T>(bin as f64)
+                / fconst::<T>(nfft as f64);
+            Complex::new(angle.cos(), angle.sin())
+        };
         response[[0, bin]] = Complex::from(gamma[0]);
         response[[1, bin]] = z1 * gamma[1];
         response[[2, bin]] = z1 * z1 * gamma[2];
