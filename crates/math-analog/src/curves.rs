@@ -9,7 +9,7 @@
 pub fn normalized_soft_clip(x: f32, drive: f32) -> f32 {
     let driven = x * drive;
     let tanh_drive = drive.tanh();
-    if tanh_drive < 1e-6 {
+    if tanh_drive.abs() < 1e-6 {
         x
     } else {
         driven.tanh() / tanh_drive

@@ -444,9 +444,14 @@ where
             };
         }
         let step = (value.abs() + 1.0) * 1e-4;
-        let plus = function((value + step).min(hi));
-        let minus = function((value - step).max(lo));
-        let derivative = (plus - minus) / (2.0 * step);
+        let x_plus = (value + step).min(hi);
+        let x_minus = (value - step).max(lo);
+        let span = x_plus - x_minus;
+        let derivative = if span > 0.0 {
+            (function(x_plus) - function(x_minus)) / span
+        } else {
+            0.0
+        };
         let candidate = if derivative.is_finite() && derivative.abs() > 1e-8 {
             value - residual / derivative
         } else {

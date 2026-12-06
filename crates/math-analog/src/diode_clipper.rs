@@ -378,19 +378,25 @@ impl ClipperChannelState {
             SOLVER_TOLERANCE_V,
         );
         self.solves = self.solves.saturating_add(1);
-        let solved = if solve.converged {
-            solve.value
+        let (solved, held_previous) = if solve.converged {
+            (solve.value, false)
         } else {
             self.fallbacks = self.fallbacks.saturating_add(1);
             if solve.residual.is_finite() && solve.residual.abs() <= LOOSE_ACCEPT_V {
-                solve.value
+                (solve.value, false)
             } else {
-                self.capacitor_voltage
+                (self.capacitor_voltage, true)
             }
         };
         self.capacitor_voltage = flush_denormal(solved);
-        self.capacitor_current =
-            flush_denormal(self.trap_conductance * self.capacitor_voltage - equivalent_current);
+        if held_previous {
+            // Holding Vc constant corresponds to zero capacitor current rather
+            // than flipping Ic -> -Ic at Nyquist.
+            self.capacitor_current = 0.0;
+        } else {
+            self.capacitor_current =
+                flush_denormal(self.trap_conductance * self.capacitor_voltage - equivalent_current);
+        }
         self.capacitor_voltage
     }
 
