@@ -121,17 +121,37 @@ fn compute_iso3382_metrics(
         return EMPTY_METRICS;
     }
 
-    // C50 / C80 / D50 / Ts: integrate h² from `start` onwards.
+    // Schroeder decay -> Lundeby noise cutoff, EDT / T20 / T30.
+    let curve = decay_ws.compute(rir, sample_rate, start, None);
+    let end = if curve.noise_cutoff_sample > start {
+        curve.noise_cutoff_sample.min(rir.len())
+    } else {
+        rir.len()
+    };
+    let (edt_s, edt_r2) = match curve.fit_db_range(0.0, -10.0) {
+        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
+        _ => (f64::NAN, 0.0),
+    };
+    let (t20_s, t20_r2) = match curve.fit_db_range(-5.0, -25.0) {
+        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
+        _ => (f64::NAN, 0.0),
+    };
+    let (t30_s, t30_r2) = match curve.fit_db_range(-5.0, -35.0) {
+        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
+        _ => (f64::NAN, 0.0),
+    };
+
+    // C50 / C80 / D50 / Ts: integrate h^2 from `start` up to the Lundeby noise cutoff `end`.
     let ms = sample_rate / 1000.0;
-    let i50 = (start + (50.0 * ms) as usize).min(rir.len());
-    let i80 = (start + (80.0 * ms) as usize).min(rir.len());
+    let i50 = (start + (50.0 * ms) as usize).min(end);
+    let i80 = (start + (80.0 * ms) as usize).min(end);
 
     let mut e_total = 0.0_f64;
     let mut e_50 = 0.0_f64;
     let mut e_80 = 0.0_f64;
     let mut ts_num = 0.0_f64;
     let dt = 1.0 / sample_rate;
-    for (i, &s) in rir[start..].iter().enumerate() {
+    for (i, &s) in rir[start..end].iter().enumerate() {
         let v = f64::from(s);
         let e = v * v;
         e_total += e;
@@ -155,21 +175,6 @@ fn compute_iso3382_metrics(
         (c50, c80, d50, ts)
     } else {
         (f64::NAN, f64::NAN, f64::NAN, f64::NAN)
-    };
-
-    // Schroeder decay → EDT / T20 / T30.
-    let curve = decay_ws.compute(rir, sample_rate, start, None);
-    let (edt_s, edt_r2) = match curve.fit_db_range(0.0, -10.0) {
-        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
-        _ => (f64::NAN, 0.0),
-    };
-    let (t20_s, t20_r2) = match curve.fit_db_range(-5.0, -25.0) {
-        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
-        _ => (f64::NAN, 0.0),
-    };
-    let (t30_s, t30_r2) = match curve.fit_db_range(-5.0, -35.0) {
-        Some((slope, _, r2)) if slope < 0.0 => (-60.0 / slope, r2),
-        _ => (f64::NAN, 0.0),
     };
 
     Iso3382Metrics {
