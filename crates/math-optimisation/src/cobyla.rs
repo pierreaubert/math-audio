@@ -96,11 +96,8 @@ pub struct CobylaStopTols {
 
 impl Default for CobylaStopTols {
     fn default() -> Self {
-        // Match NLopt-via-autoeq settings (the previous `optim/nlopt.rs`
-        // before the C-FFI dep was dropped):
-        //   set_stopval(1e-4); set_ftol_rel(1e-6); set_xtol_rel(1e-4);
         Self {
-            stopval: 1e-4,
+            stopval: f64::NEG_INFINITY,
             ftol_abs: 0.0,
             ftol_rel: 1e-6,
             xtol_abs: 0.0,
@@ -262,7 +259,7 @@ where
 
     // Stop criteria — hand-port honours these directly (no wrapper bugs to
     // work around).
-    let stopval = if config.stop_tol.stopval > 0.0 {
+    let stopval = if config.stop_tol.stopval.is_finite() {
         config.stop_tol.stopval
     } else {
         f64::NEG_INFINITY

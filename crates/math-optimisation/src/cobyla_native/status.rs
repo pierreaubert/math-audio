@@ -679,17 +679,18 @@ where
                     state = BodyState::IdentifyBest;
                     continue;
                 }
-                // Convergence check.
-                let fbest = if ifull == 1 {
-                    f
-                } else {
-                    datmat[idx2(m, np - 1, mpp)]
-                };
+                // Convergence check using the best simplex vertex (PostTrial already
+                // promoted accepted trial points into column `np - 1`).
+                let fbest = datmat[idx2(m, np - 1, mpp)];
                 if fbest < *minf
                     && stop.ftol_rel > 0.0
                     && relstop(fbest, *minf, stop.ftol_rel, stop.ftol_abs)
                 {
                     *minf = fbest;
+                    // Copy best vertex to x before returning FtolReached.
+                    for ii in 0..n {
+                        x[ii] = sim[idx2(ii, np - 1, n)];
+                    }
                     break Status::FtolReached;
                 }
                 *minf = fbest;
@@ -729,17 +730,17 @@ where
                     state = BodyState::IdentifyBest;
                     continue;
                 }
-                // rho ≤ rhoend → terminate.
+                // rho ≤ rhoend → copy best vertex to x and terminate.
                 let exit = if rhoend > 0.0 {
                     Status::XtolReached
                 } else {
                     Status::RoundoffLimited
                 };
-                if ifull == 1 {
-                    *minf = f;
-                    break exit;
+                for ii in 0..n {
+                    x[ii] = sim[idx2(ii, np - 1, n)];
                 }
-                state = BodyState::CleanExit;
+                *minf = datmat[idx2(m, np - 1, mpp)];
+                break exit;
             }
 
             // -----------------------------------------------------------
@@ -932,7 +933,7 @@ pub(super) fn trstlp(
                 // Need to delete one active constraint to make room.
                 let mut ratio = -1.0_f64;
                 let mut k_iter: i32 = nact as i32;
-                let _iout: Option<usize> = None;
+                let mut iout: Option<usize> = None;
                 while k_iter > 0 {
                     let kix = (k_iter - 1) as usize;
                     let mut zdotv = 0.0_f64;
@@ -950,6 +951,7 @@ pub(super) fn trstlp(
                             let tempa = vmultc[kix] / temp;
                             if ratio < 0.0 || tempa < ratio {
                                 ratio = tempa;
+                                iout = Some(kix);
                             }
                         }
                         if k_iter >= 2 {
@@ -964,19 +966,19 @@ pub(super) fn trstlp(
                     }
                     k_iter -= 1;
                 }
-                if ratio < 0.0 {
+                let Some(iout_idx) = iout else {
                     state = TrLoopState::L490Dispatch;
                     continue;
-                }
+                };
 
-                // Revise multipliers.
+                // Revise multipliers and delete outgoing active constraint `iout_idx`.
                 for kk in 0..nact {
                     vmultc[kk] = (vmultc[kk] - ratio * vmultd[kk]).max(0.0);
                 }
-                if icon < nact {
-                    let isave = iact[icon];
-                    let vsave = vmultc[icon];
-                    let mut k = icon;
+                {
+                    let isave = iact[iout_idx];
+                    let vsave = vmultc[iout_idx];
+                    let mut k = iout_idx;
                     while k < nact - 1 {
                         let kp = k + 1;
                         let kw = iact[kp];
@@ -1001,6 +1003,7 @@ pub(super) fn trstlp(
                     }
                     iact[k] = isave;
                     vmultc[k] = vsave;
+                    nact -= 1;
                 }
                 let kk_new = iact[icon];
                 let mut temp = 0.0_f64;
