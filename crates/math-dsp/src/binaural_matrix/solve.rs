@@ -164,6 +164,13 @@ pub fn solve_minimax_regularized_inverse_bin(
             let ratio = (error / worst).clamp(0.0, 1.0);
             *weight = (*weight * (1.0 + 2.0 * ratio * ratio)).clamp(1e-6, 1e6);
         }
+        // Renormalize weights to mean 1.0 so Tikhonov regularization beta stays invariant.
+        let mean_weight = weights.iter().sum::<f64>() / weights.len() as f64;
+        if mean_weight > 0.0 && mean_weight.is_finite() {
+            for weight in &mut weights {
+                *weight /= mean_weight;
+            }
+        }
         let candidate =
             solve_weighted_regularized_inverse_bin(positions, &weights, target, beta, max_gain_db)?;
         if candidate.worst_position_error < best.worst_position_error {

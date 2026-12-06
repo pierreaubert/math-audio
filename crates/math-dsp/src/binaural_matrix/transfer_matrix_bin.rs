@@ -78,17 +78,23 @@ pub fn position_errors(
 /// Estimate the condition number using singular values.
 pub fn condition_number(matrix: &TransferMatrixBin) -> f64 {
     let svd = matrix.as_matrix().svd(false, false);
+    if svd.singular_values.is_empty() {
+        return f64::INFINITY;
+    }
     let mut min_sv = f64::INFINITY;
     let mut max_sv = 0.0;
     for sv in svd.singular_values.iter().copied() {
+        if !sv.is_finite() {
+            return f64::INFINITY;
+        }
         if sv > max_sv {
             max_sv = sv;
         }
-        if sv > 0.0 && sv < min_sv {
+        if sv < min_sv {
             min_sv = sv;
         }
     }
-    if min_sv.is_finite() && min_sv > 0.0 {
+    if min_sv > 0.0 {
         max_sv / min_sv
     } else {
         f64::INFINITY

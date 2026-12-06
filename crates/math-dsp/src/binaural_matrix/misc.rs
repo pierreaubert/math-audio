@@ -35,7 +35,11 @@ pub fn half_spectrum_to_fir(
         let phase = -2.0 * PI * bin as f64 * bulk_delay_samples / fft_size as f64;
         spectrum[bin] = *value * Complex64::from_polar(1.0, phase);
     }
-    for bin in 1..(half_spectrum.len() - 1) {
+    // Enforce conjugate (real-valued) symmetry at DC and Nyquist.
+    spectrum[0] = Complex64::new(spectrum[0].re, 0.0);
+    let nyquist_bin = half_spectrum.len() - 1;
+    spectrum[nyquist_bin] = Complex64::new(spectrum[nyquist_bin].re, 0.0);
+    for bin in 1..nyquist_bin {
         spectrum[fft_size - bin] = spectrum[bin].conj();
     }
 
