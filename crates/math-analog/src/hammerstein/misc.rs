@@ -29,17 +29,20 @@ pub(super) fn dilog_neg(z: f64) -> f64 {
         return -std::f64::consts::PI.powi(2) / 12.0;
     }
     if z <= 1.0 {
-        let mut result = 0.0;
-        let mut power = 1.0;
-        for k in 1..=200 {
-            power *= z;
-            let term = power / f64::from(k * k);
-            result += if k % 2 == 0 { term } else { -term };
-            if term.abs() < 1e-15 {
+        // Landen identity: Li_2(-z) = -Li_2(w) - 0.5 * ln(1 + z)^2, w = z / (1 + z) <= 0.5.
+        let w = z / (1.0 + z);
+        let ln1pz = z.ln_1p();
+        let mut sum = 0.0;
+        let mut w_pow = 1.0;
+        for k in 1..=64 {
+            w_pow *= w;
+            let term = w_pow / f64::from(k * k);
+            sum += term;
+            if term < 1e-17 * w {
                 break;
             }
         }
-        result
+        -sum - 0.5 * ln1pz * ln1pz
     } else {
         let log_z = z.ln();
         -dilog_neg(1.0 / z) - std::f64::consts::PI.powi(2) / 6.0 - 0.5 * log_z * log_z
