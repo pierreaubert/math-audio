@@ -141,6 +141,7 @@ where
     let mut message = format!("max iterations ({}) reached", config.maxiter);
     let mut callback = config.callback;
     let mut nit: usize = 0;
+    let mut cached_normal: Option<(Array2<f64>, Array1<f64>, Array1<f64>)> = None;
 
     for iter in 0..config.maxiter {
         nit = iter + 1;
@@ -168,31 +169,30 @@ where
             break;
         }
 
-        // --- Jacobian: analytic hook when supplied, else central finite differences ---
-        let jac = match analytic_jacobian {
-            Some(ref jac_fn) => {
-                let jac = jac_fn(&x);
-                if jac.nrows() != n_residuals || jac.ncols() != n_params {
-                    return Err(LMError::JacobianDimensionMismatch {
-                        expected_rows: n_residuals,
-                        expected_cols: n_params,
-                        got_rows: jac.nrows(),
-                        got_cols: jac.ncols(),
-                    });
+        // --- Jacobian & normal equations: reuse across rejected damping steps ---
+        if cached_normal.is_none() {
+            let jac = match analytic_jacobian {
+                Some(ref jac_fn) => {
+                    let jac = jac_fn(&x);
+                    if jac.nrows() != n_residuals || jac.ncols() != n_params {
+                        return Err(LMError::JacobianDimensionMismatch {
+                            expected_rows: n_residuals,
+                            expected_cols: n_params,
+                            got_rows: jac.nrows(),
+                            got_cols: jac.ncols(),
+                        });
+                    }
+                    jac
                 }
-                jac
-            }
-            None => compute_jacobian(residual_fn, &x, &r, n_residuals, eps, &mut nfev)?,
-        };
+                None => compute_jacobian(residual_fn, &x, &r, n_residuals, eps, &mut nfev)?,
+            };
 
-        // --- Form damped normal equations ---
-        // LM step solves: (J^T W J + λ·D) δ = −J^T W r
-        // where D = diag(J^T W J) (Marquardt scaling).
-        let jtwj = jtw_j(&jac, &w);
-        let jtwr = jtw_r(&jac, &w, &r); // gradient direction
-
-        // Marquardt diagonal scaling
-        let diag: Array1<f64> = (0..n_params).map(|j| jtwj[[j, j]].max(1e-20)).collect();
+            let jtwj = jtw_j(&jac, &w);
+            let jtwr = jtw_r(&jac, &w, &r);
+            let diag: Array1<f64> = (0..n_params).map(|j| jtwj[[j, j]].max(1e-20)).collect();
+            cached_normal = Some((jtwj, jtwr, diag));
+        }
+        let (jtwj, jtwr, diag) = cached_normal.as_ref().expect("normal equations populated");
 
         // H = J^T W J + λ·diag(D)
         let mut h = jtwj.clone();
@@ -262,6 +262,7 @@ where
             x = x_trial;
             r = r_trial;
             f_val = f_trial;
+            cached_normal = None;
             lambda = (lambda / 2.0).max(1e-15);
 
             // Convergence check

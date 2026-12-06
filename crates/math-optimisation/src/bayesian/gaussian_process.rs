@@ -1,6 +1,5 @@
 use super::cholesky::cholesky_solve;
 use super::cholesky::cholesky_with_jitter;
-use super::cholesky::sample_multivariate_normal;
 use super::misc::kernel_matrix;
 use super::misc::matern52;
 use super::misc::normalize;
@@ -125,9 +124,10 @@ pub(super) fn q_expected_improvement_mc(
         return 0.0;
     }
     let (means, cov) = gp.predict_joint(batch_norm);
+    let factor = super::cholesky::MvnFactor::new(&cov);
     let mut total = 0.0;
     for z in normals {
-        let sample = sample_multivariate_normal(&means, &cov, z);
+        let sample = factor.sample(&means, z);
         let batch_min = sample.into_iter().fold(f64::INFINITY, f64::min);
         total += (best_y - batch_min - xi.max(0.0)).max(0.0);
     }

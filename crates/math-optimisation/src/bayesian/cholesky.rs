@@ -81,37 +81,62 @@ pub(super) fn cholesky_solve(l: &DMatrix<f64>, b: &DVector<f64>) -> DVector<f64>
     solve_upper_from_lower(l, &y)
 }
 
+/// Pre-factored multivariate normal sampler that computes Cholesky once and
+/// reuses `L` across all Monte Carlo draws.
+pub(super) struct MvnFactor {
+    l: Option<DMatrix<f64>>,
+    diag_std: Vec<f64>,
+}
+
+impl MvnFactor {
+    pub(super) fn new(cov: &DMatrix<f64>) -> Self {
+        let q = cov.nrows();
+        let mut sym = DMatrix::zeros(q, q);
+        for i in 0..q {
+            for j in 0..q {
+                sym[(i, j)] = 0.5 * (cov[(i, j)] + cov[(j, i)]);
+            }
+        }
+        let l = cholesky_with_jitter(&sym, 1e-12).map(|(factor, _)| factor);
+        let diag_std = (0..q).map(|i| cov[(i, i)].max(1e-14).sqrt()).collect();
+        Self { l, diag_std }
+    }
+
+    pub(super) fn sample(&self, mean: &[f64], normals: &[f64]) -> Vec<f64> {
+        let q = mean.len();
+        if q == 0 {
+            return Vec::new();
+        }
+        if normals.len() != q || self.diag_std.len() != q {
+            return mean.to_vec();
+        }
+        if let Some(ref l) = self.l {
+            let z = DVector::from_column_slice(normals);
+            let correlated = l * z;
+            return mean
+                .iter()
+                .enumerate()
+                .map(|(i, m)| m + correlated[i])
+                .collect();
+        }
+        mean.iter()
+            .enumerate()
+            .map(|(i, m)| m + self.diag_std[i] * normals[i])
+            .collect()
+    }
+}
+
+#[allow(dead_code)]
 pub(super) fn sample_multivariate_normal(
     mean: &[f64],
     cov: &DMatrix<f64>,
     normals: &[f64],
 ) -> Vec<f64> {
-    let q = mean.len();
-    if q == 0 {
+    if mean.is_empty() {
         return Vec::new();
     }
-    if normals.len() != q || cov.nrows() != q || cov.ncols() != q {
+    if normals.len() != mean.len() || cov.nrows() != mean.len() || cov.ncols() != mean.len() {
         return mean.to_vec();
     }
-
-    let mut sym = DMatrix::zeros(q, q);
-    for i in 0..q {
-        for j in 0..q {
-            sym[(i, j)] = 0.5 * (cov[(i, j)] + cov[(j, i)]);
-        }
-    }
-    if let Some((l, _)) = cholesky_with_jitter(&sym, 1e-12) {
-        let z = DVector::from_column_slice(normals);
-        let correlated = l * z;
-        return mean
-            .iter()
-            .enumerate()
-            .map(|(i, m)| m + correlated[i])
-            .collect();
-    }
-
-    mean.iter()
-        .enumerate()
-        .map(|(i, m)| m + cov[(i, i)].max(1e-14).sqrt() * normals[i])
-        .collect()
+    MvnFactor::new(cov).sample(mean, normals)
 }

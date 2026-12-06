@@ -1,4 +1,3 @@
-use super::cholesky::sample_multivariate_normal;
 use super::gaussian_process::GaussianProcess;
 use super::hypervolume::hypervolume_improvement_from_samples;
 use super::hypervolume_samples::HypervolumeSamples;
@@ -28,13 +27,17 @@ pub(super) fn expected_hypervolume_improvement_mc(
 
     let joint = gps
         .iter()
-        .map(|gp| gp.predict_joint(batch_norm))
+        .map(|gp| {
+            let (means, cov) = gp.predict_joint(batch_norm);
+            let factor = super::cholesky::MvnFactor::new(&cov);
+            (means, factor)
+        })
         .collect::<Vec<_>>();
     let mut total = 0.0;
     for draw in normals {
         let mut sampled_points = vec![vec![0.0; gps.len()]; batch_norm.len()];
-        for (objective, (means, cov)) in joint.iter().enumerate() {
-            let sample = sample_multivariate_normal(means, cov, &draw[objective]);
+        for (objective, (means, factor)) in joint.iter().enumerate() {
+            let sample = factor.sample(means, &draw[objective]);
             for i in 0..batch_norm.len() {
                 sampled_points[i][objective] = sample[i];
             }
