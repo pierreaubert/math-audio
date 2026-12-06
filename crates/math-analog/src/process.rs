@@ -138,11 +138,22 @@ impl ControlSmoother {
     }
 
     #[inline]
+    fn settle_tolerance(&self) -> f32 {
+        1e-6_f32.max(4.0 * f32::EPSILON * self.target.abs())
+    }
+
+    #[inline]
     pub(crate) fn advance(&mut self) -> f32 {
-        if self.coeff == 0.0 || (self.current - self.target).abs() < 1e-6 {
+        let tol = self.settle_tolerance();
+        if self.coeff == 0.0 || (self.current - self.target).abs() <= tol {
             self.current = self.target;
         } else {
-            self.current = self.target + self.coeff * (self.current - self.target);
+            let next = self.target + self.coeff * (self.current - self.target);
+            if next == self.current {
+                self.current = self.target;
+            } else {
+                self.current = next;
+            }
         }
         self.current
     }
@@ -156,7 +167,7 @@ impl ControlSmoother {
     }
 
     pub(crate) fn is_settled(&self) -> bool {
-        self.coeff == 0.0 || (self.current - self.target).abs() < 1e-6
+        self.coeff == 0.0 || (self.current - self.target).abs() <= self.settle_tolerance()
     }
 }
 
