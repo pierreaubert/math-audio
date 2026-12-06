@@ -513,6 +513,12 @@ impl<T: FilterFloat> Fir<T> {
             return unsafe { self.process_block_symmetric_f64_neon(samples) };
         }
 
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<f32>() {
+            // SAFETY: `T` is `f32` and NEON is enabled at compile time.
+            return unsafe { self.process_block_symmetric_f32_neon(samples) };
+        }
+
         self.process_block_symmetric_linearized(samples);
     }
 
@@ -522,19 +528,15 @@ impl<T: FilterFloat> Fir<T> {
         }
     }
 
-    /// Scalar linearized symmetric block convolution.
-    ///
-    /// Copies the previous `n_taps - 1` samples followed by the whole input
-    /// block into a contiguous scratch buffer, then computes each output as a
-    /// simple slice dot-product with the reversed coefficients.
+    /// Scalar linearized symmetric block convolution with symmetric tap folding
+    /// (halves multiplications for linear-phase symmetric kernels).
     fn process_block_symmetric_linearized(&mut self, samples: &mut [T]) {
         let n_taps = self.coeffs.len();
         let len = samples.len();
         if len == 0 {
             return;
         }
-
-        self.ensure_coeffs_rev();
+        let half = n_taps / 2;
 
         let scratch_len = n_taps - 1 + len;
         self.scratch.resize(scratch_len, T::zero());
@@ -544,12 +546,14 @@ impl<T: FilterFloat> Fir<T> {
 
         for (i, sample) in samples.iter_mut().enumerate().take(len) {
             let window = &self.scratch[i..i + n_taps];
-            *sample = self
-                .coeffs_rev
-                .iter()
-                .zip(window.iter())
-                .map(|(&c, &s)| c * s)
-                .sum();
+            let mut acc = T::zero();
+            for k in 0..half {
+                acc += self.coeffs[k] * (window[k] + window[n_taps - 1 - k]);
+            }
+            if n_taps % 2 == 1 {
+                acc += self.coeffs[half] * window[half];
+            }
+            *sample = acc;
         }
 
         let tail_start = len;
@@ -1022,6 +1026,92 @@ impl<T: FilterFloat> Fir<T> {
     /// Must only be called when `T` is `f64` (checked by the caller via
     /// `TypeId::of::<T>() == TypeId::of::<f64>()`) and when NEON is available on the host.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[target_feature(enable = "neon")]
+    #[inline(never)]
+    unsafe fn process_block_symmetric_f32_neon(&mut self, samples: &mut [T]) {
+        // SAFETY: caller verified `T` is `f32` and NEON is enabled.
+        unsafe {
+            use std::arch::aarch64::{
+                vaddq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vst1q_f32,
+            };
+
+            let n_taps = self.coeffs.len();
+            let len = samples.len();
+            if len == 0 {
+                return;
+            }
+            let half = n_taps / 2;
+
+            let scratch_len = n_taps - 1 + len;
+            self.scratch.resize(scratch_len, T::zero());
+            let prev_start = self.state_pos - n_taps + 1;
+            self.scratch[..n_taps - 1].copy_from_slice(&self.state[prev_start..self.state_pos]);
+            self.scratch[n_taps - 1..].copy_from_slice(samples);
+
+            let coeffs_ptr = self.coeffs.as_ptr().cast::<f32>();
+            let scratch_ptr = self.scratch.as_ptr().cast::<f32>();
+            let out_ptr = samples.as_mut_ptr().cast::<f32>();
+
+            let mut j = 0;
+            while j + 7 < len {
+                let mut acc0 = vdupq_n_f32(0.0);
+                let mut acc1 = vdupq_n_f32(0.0);
+                for i in 0..half {
+                    let c = vdupq_n_f32(*coeffs_ptr.add(i));
+                    let old0 = vld1q_f32(scratch_ptr.add(j + i));
+                    let new0 = vld1q_f32(scratch_ptr.add(j + n_taps - 1 - i));
+                    acc0 = vfmaq_f32(acc0, c, vaddq_f32(old0, new0));
+
+                    let old1 = vld1q_f32(scratch_ptr.add(j + 4 + i));
+                    let new1 = vld1q_f32(scratch_ptr.add(j + 4 + n_taps - 1 - i));
+                    acc1 = vfmaq_f32(acc1, c, vaddq_f32(old1, new1));
+                }
+                if n_taps % 2 == 1 {
+                    let c_mid = vdupq_n_f32(*coeffs_ptr.add(half));
+                    acc0 = vfmaq_f32(acc0, c_mid, vld1q_f32(scratch_ptr.add(j + half)));
+                    acc1 = vfmaq_f32(acc1, c_mid, vld1q_f32(scratch_ptr.add(j + 4 + half)));
+                }
+                vst1q_f32(out_ptr.add(j), acc0);
+                vst1q_f32(out_ptr.add(j + 4), acc1);
+                j += 8;
+            }
+            while j + 3 < len {
+                let mut acc = vdupq_n_f32(0.0);
+                for i in 0..half {
+                    let c = vdupq_n_f32(*coeffs_ptr.add(i));
+                    let old = vld1q_f32(scratch_ptr.add(j + i));
+                    let new = vld1q_f32(scratch_ptr.add(j + n_taps - 1 - i));
+                    acc = vfmaq_f32(acc, c, vaddq_f32(old, new));
+                }
+                if n_taps % 2 == 1 {
+                    let c_mid = vdupq_n_f32(*coeffs_ptr.add(half));
+                    acc = vfmaq_f32(acc, c_mid, vld1q_f32(scratch_ptr.add(j + half)));
+                }
+                vst1q_f32(out_ptr.add(j), acc);
+                j += 4;
+            }
+            while j < len {
+                let mut acc = 0.0_f32;
+                for i in 0..half {
+                    acc += *coeffs_ptr.add(i)
+                        * (*scratch_ptr.add(j + i) + *scratch_ptr.add(j + n_taps - 1 - i));
+                }
+                if n_taps % 2 == 1 {
+                    acc += *coeffs_ptr.add(half) * *scratch_ptr.add(j + half);
+                }
+                *out_ptr.add(j) = acc;
+                j += 1;
+            }
+
+            let tail_start = len;
+            self.state[1..n_taps]
+                .copy_from_slice(&self.scratch[tail_start..tail_start + n_taps - 1]);
+            self.state[0] = T::zero();
+            self.state_pos = n_taps;
+        }
+    }
+
     #[target_feature(enable = "neon")]
     #[inline(never)]
     unsafe fn process_block_symmetric_f64_neon(&mut self, samples: &mut [T]) {
