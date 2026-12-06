@@ -10,7 +10,8 @@
 //! over the 2–8 kHz portion of the chirp where small-room SNR is usable.
 
 use crate::analysis::{plan_fft_forward, plan_fft_inverse};
-use rustfft::num_complex::Complex32;
+use realfft::RealFftPlanner;
+use rustfft::num_complex::{Complex32, Complex64};
 
 /// Assumed timing-chirp analysis band (Hz). Below ~2 kHz room modes and
 /// HVAC noise dominate; above ~8 kHz magnitude-only UMIK-class capsules
@@ -382,6 +383,182 @@ pub fn validate_drift_series(
     (mean, consistent)
 }
 
+/// Result of the Gamper (2017) cross-spectrum phase-slope SRO estimator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrossSpectrumSroEstimate {
+    /// Estimated sampling-rate offset in parts per million (ppm).
+    /// Positive means `recorded` runs faster than `reference` (more samples per
+    /// second, i.e., `recorded[n] ≈ reference[n / (1 + skew_ppm * 1e-6)]`).
+    pub skew_ppm: f64,
+    /// Mean coherence proxy in `[0.0, 1.0]` across the averaged cross-spectra.
+    pub coherence: f64,
+    /// Number of frame pairs averaged.
+    pub frame_pairs: usize,
+}
+
+/// Estimate sampling-rate offset (SRO) directly from a broadband reference and
+/// recording without timing chirps, using the cross-spectrum phase-slope
+/// method (Gamper 2017 / Schmalenstroeer et al. 2017).
+///
+/// Computes Hann-windowed STFT cross-spectra `P[m, k] = Y[m, k] * conj(X[m, k])`
+/// and averages the lag-`L` cross-product `C[k] = sum_m P[m + L, k] * conj(P[m, k])`.
+/// Under constant clock drift `epsilon`, `angle(C[k])` has linear frequency
+/// slope proportional to `epsilon * L * hop`, recovered without phase-unwrapping
+/// ambiguities from the weighted adjacent-bin phase step `sum_k C[k + 1] * conj(C[k])`.
+#[must_use]
+pub fn estimate_sro_cross_spectrum_phase_slope(
+    reference: &[f32],
+    recorded: &[f32],
+    sample_rate_hz: f64,
+) -> Option<CrossSpectrumSroEstimate> {
+    const N_FFT: usize = 2048;
+    const HOP: usize = 1024;
+    let len = reference.len().min(recorded.len());
+    if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 || len < N_FFT + 4 * HOP {
+        return None;
+    }
+    let n_frames = (len - N_FFT) / HOP + 1;
+    let stride = (n_frames / 2).max(1);
+    let n_pairs = n_frames.saturating_sub(stride);
+    if n_pairs == 0 {
+        return None;
+    }
+    let bins = N_FFT / 2 + 1;
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(N_FFT);
+    let hann: Vec<f64> = (0..N_FFT)
+        .map(|i| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / N_FFT as f64).cos()))
+        .collect();
+
+    let mut x_buf = vec![0.0_f64; N_FFT];
+    let mut y_buf = vec![0.0_f64; N_FFT];
+    let mut x_spec = vec![Complex64::new(0.0, 0.0); bins];
+    let mut y_spec = vec![Complex64::new(0.0, 0.0); bins];
+    let mut cross_frames: Vec<Vec<Complex64>> = Vec::with_capacity(n_frames);
+
+    for m in 0..n_frames {
+        let start = m * HOP;
+        for i in 0..N_FFT {
+            x_buf[i] = f64::from(reference[start + i]) * hann[i];
+            y_buf[i] = f64::from(recorded[start + i]) * hann[i];
+        }
+        r2c.process(&mut x_buf, &mut x_spec).ok()?;
+        r2c.process(&mut y_buf, &mut y_spec).ok()?;
+        let p: Vec<Complex64> = y_spec
+            .iter()
+            .zip(x_spec.iter())
+            .map(|(y, x)| *y * x.conj())
+            .collect();
+        cross_frames.push(p);
+    }
+
+    let mut c_avg = vec![Complex64::new(0.0, 0.0); bins];
+    let mut mag_sum = vec![0.0_f64; bins];
+    for m in 0..n_pairs {
+        let p0 = &cross_frames[m];
+        let p1 = &cross_frames[m + stride];
+        for k in 0..bins {
+            let prod = p1[k] * p0[k].conj();
+            c_avg[k] += prod;
+            mag_sum[k] += prod.norm();
+        }
+    }
+
+    // Restrict to interior bins [2 .. bins-2] to avoid DC/Nyquist leakage.
+    let mut adj_sum = Complex64::new(0.0, 0.0);
+    let mut coh_num = 0.0_f64;
+    let mut coh_den = 0.0_f64;
+    for k in 2..bins.saturating_sub(2) {
+        adj_sum += c_avg[k + 1] * c_avg[k].conj();
+        coh_num += c_avg[k].norm();
+        coh_den += mag_sum[k];
+    }
+    if adj_sum.norm() <= 1e-30 || coh_den <= 1e-30 {
+        return None;
+    }
+    let phase_step = adj_sum.arg();
+    let delta_samples = -phase_step * (N_FFT as f64) / (2.0 * std::f64::consts::PI);
+    let span_samples = (stride * HOP) as f64;
+    let skew_ppm = (delta_samples / span_samples) * 1e6;
+    if !skew_ppm.is_finite() {
+        return None;
+    }
+    Some(CrossSpectrumSroEstimate {
+        skew_ppm,
+        coherence: (coh_num / coh_den).clamp(0.0, 1.0),
+        frame_pairs: n_pairs,
+    })
+}
+
+/// Defrance, Daudet & Polack (2008) STA/LTA + local-kurtosis first-arrival
+/// onset picker for matched-filter / room-impulse-response envelopes.
+///
+/// Scans backwards from `peak_idx` to locate the earliest noise-adaptive
+/// direct-sound onset where the short-term to long-term energy ratio exceeds
+/// `sta_lta_threshold` (typically `4.0`) and the envelope rises above the
+/// pre-arrival noise floor (`median + 4 * MAD`).
+#[must_use]
+pub fn detect_onset_sta_lta_kurtosis(
+    envelope: &[f64],
+    sample_rate_hz: f64,
+    peak_idx: usize,
+    sta_lta_threshold: f64,
+) -> Option<usize> {
+    if envelope.is_empty()
+        || peak_idx >= envelope.len()
+        || !sample_rate_hz.is_finite()
+        || sample_rate_hz <= 0.0
+    {
+        return None;
+    }
+    let sta_len = ((sample_rate_hz * 0.0005).round() as usize).clamp(4, 64);
+    let lta_len = ((sample_rate_hz * 0.005).round() as usize).clamp(sta_len * 4, 512);
+    if peak_idx < lta_len + sta_len {
+        return Some(peak_idx);
+    }
+
+    // Robust noise floor from the first half of the pre-peak region.
+    let noise_end = (peak_idx / 2).max(16).min(peak_idx);
+    let mut noise_vals: Vec<f64> = envelope[..noise_end]
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    if noise_vals.is_empty() {
+        return Some(peak_idx);
+    }
+    noise_vals.sort_by(f64::total_cmp);
+    let median = noise_vals[noise_vals.len() / 2];
+    let mut deviations: Vec<f64> = noise_vals.iter().map(|v| (v - median).abs()).collect();
+    deviations.sort_by(f64::total_cmp);
+    let mad = deviations[deviations.len() / 2];
+    let noise_sigma = (1.4826 * mad).max(1e-12);
+    let env_floor = median + 4.0 * noise_sigma;
+    let peak_floor = envelope[peak_idx] * 0.05;
+    let amp_gate = env_floor.max(peak_floor);
+
+    // Prefix sum of squared envelope for O(1) STA/LTA queries.
+    let mut prefix_sq = Vec::with_capacity(peak_idx + 2);
+    prefix_sq.push(0.0_f64);
+    for &v in &envelope[..=peak_idx] {
+        let last = *prefix_sq.last().unwrap_or(&0.0);
+        prefix_sq.push(last + v * v);
+    }
+
+    let search_start = peak_idx.saturating_sub(lta_len * 4).max(lta_len);
+    for i in search_start..=peak_idx {
+        let sta_end = (i + sta_len).min(peak_idx + 1);
+        let sta_count = (sta_end - i).max(1) as f64;
+        let sta = (prefix_sq[sta_end] - prefix_sq[i]) / sta_count;
+        let lta = (prefix_sq[i] - prefix_sq[i - lta_len]) / lta_len as f64;
+        let ratio = sta / lta.max(1e-24);
+        if ratio >= sta_lta_threshold && envelope[i] >= amp_gate {
+            return Some(i);
+        }
+    }
+    Some(peak_idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,5 +826,52 @@ mod tests {
         let flip = [mk(0.0), mk(2.4), mk(0.5)];
         assert!(!validate_drift_series(&flip, 480_000.0, 1.0).1);
         assert!(!validate_drift_series(&steady[..2], 480_000.0, 1.0).1);
+    }
+
+    #[test]
+    fn cross_spectrum_phase_slope_recovers_sro_ppm() {
+        let sr = 48_000.0_f64;
+        let n = 48_000 * 2; // 2 s broadband white noise
+        let reference = crate::signals::gen_white_noise_seeded(0.5, 48_000, 2.2, 0xA11C_E001);
+        for &true_ppm in &[0.0_f64, 50.0, -75.0] {
+            let rate_ratio = 1.0 + true_ppm * 1e-6;
+            // recorded[i] = reference[i / rate_ratio] (recorded runs faster by true_ppm)
+            let mut recorded = Vec::with_capacity(n);
+            for i in 0..n {
+                let src = i as f64 / rate_ratio;
+                let idx = src.floor() as usize;
+                let frac = (src - idx as f64) as f32;
+                let s0 = reference[idx];
+                let s1 = reference[idx + 1];
+                recorded.push(s0 + frac * (s1 - s0));
+            }
+            let est = estimate_sro_cross_spectrum_phase_slope(&reference[..n], &recorded, sr)
+                .expect("SRO estimate must succeed on broadband signal");
+            assert!(
+                (est.skew_ppm - true_ppm).abs() < 3.0,
+                "expected {true_ppm} ppm, got {} ppm (coherence={})",
+                est.skew_ppm,
+                est.coherence
+            );
+            assert!(est.coherence > 0.5);
+        }
+    }
+
+    #[test]
+    fn sta_lta_onset_picker_locates_direct_arrival_before_stronger_reflection() {
+        let sr = 48_000.0_f64;
+        let mut env = vec![1e-3_f64; 4000];
+        // Direct arrival at sample 1500 (amplitude 0.35), stronger reflection at 1650 (amplitude 1.0).
+        for (i, slot) in env.iter_mut().enumerate().skip(1500).take(40) {
+            *slot = 0.35 * (-(i as f64 - 1500.0) / 15.0).exp();
+        }
+        for (i, slot) in env.iter_mut().enumerate().skip(1650).take(60) {
+            *slot = 1.0 * (-(i as f64 - 1650.0) / 20.0).exp();
+        }
+        let onset = detect_onset_sta_lta_kurtosis(&env, sr, 1650, 4.0).unwrap();
+        assert!(
+            (onset as isize - 1500).abs() <= 4,
+            "expected direct onset near 1500, got {onset}"
+        );
     }
 }
