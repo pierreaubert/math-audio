@@ -390,9 +390,10 @@ impl<T: Scalar> DiffModule<T> for Parallel<T> {
             // does not pay the recompute again.
             let out_a = self.branch_a.forward(input)?;
             let out_b = self.branch_b.forward(input)?;
+            let recomputed_output = DiffTensor::from_array(&out_a.data + &out_b.data);
             *self.forward_cache.borrow_mut() = Some(ParallelCache {
                 input_fingerprint: tensor_fingerprint(input),
-                output_fingerprint: tensor_fingerprint(output),
+                output_fingerprint: tensor_fingerprint(&recomputed_output),
                 parameter_fingerprint,
                 output_a: out_a.clone(),
                 output_b: out_b.clone(),

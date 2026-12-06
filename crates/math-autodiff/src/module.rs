@@ -6,7 +6,6 @@ use crate::error::AutodiffError;
 use crate::tensor::DiffTensor;
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Initial FNV-1a hash state for cache-validation fingerprints.
 ///
@@ -18,10 +17,17 @@ pub(crate) const fn fnv1a_init() -> u64 {
     FNV_OFFSET_BASIS
 }
 
-/// Fold one `u64` into an FNV-1a hash state.
+/// Fold one `u64` into a 64-bit cache-validation fingerprint with full bit avalanche.
+///
+/// Unlike byte-wise FNV-1a applied to a full `u64` (where bit 63 — the IEEE-754 `f64`
+/// sign bit — cannot propagate downward and cancels deterministically on any even
+/// number of sign flips), rotating and mixing with a SplitMix64 multiplier avalanches
+/// all 64 bits including the sign bit.
 #[inline]
 pub(crate) fn fnv1a_step(hash: u64, value: u64) -> u64 {
-    (hash ^ value).wrapping_mul(FNV_PRIME)
+    let mut x = hash.rotate_left(13) ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^ (x >> 27)
 }
 
 /// Cast an `f64` constant to generic float code. Infallible for `f32`/`f64`,
@@ -45,14 +51,17 @@ pub trait HashBits: Copy {
 impl HashBits for f32 {
     #[inline]
     fn hash_bits(self) -> u64 {
-        u64::from(self.to_bits())
+        // Canonicalize -0.0 to +0.0 so equivalent zeroes hash identically.
+        let canonical = if self == 0.0 { 0.0 } else { self };
+        u64::from(canonical.to_bits())
     }
 }
 
 impl HashBits for f64 {
     #[inline]
     fn hash_bits(self) -> u64 {
-        self.to_bits()
+        let canonical = if self == 0.0 { 0.0 } else { self };
+        canonical.to_bits()
     }
 }
 
