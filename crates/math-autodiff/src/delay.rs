@@ -376,9 +376,10 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
         let (n_out, n_in) = param.dim();
         validate_spectral_gradient_shape("Delay::backward", input_shape, grad_shape, n_out)?;
         let n_bins = input_shape[1];
-        if n_bins != self.n_bins() {
+        if n_bins != self.n_bins() || input_shape[2] != n_in {
             return Err(AutodiffError::Message(format!(
-                "Delay::backward: input shape {input_shape:?} is incompatible with the module"
+                "Delay::backward: input shape {input_shape:?} is incompatible with expected bins {} and input channels {n_in}",
+                self.n_bins()
             )));
         }
 
