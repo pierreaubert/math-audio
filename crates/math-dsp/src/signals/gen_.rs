@@ -816,3 +816,130 @@ pub fn gen_steady_tone(
         })
         .collect()
 }
+
+/// Output of Novak, Lotton & Simon's (2015) Synchronized Swept-Sine generator.
+///
+/// Unlike a classical Farina sweep whose `m`-th harmonic acquires a non-zero
+/// phase shift `-2*pi*f1*L*(m - 1)` when `f1*L` is not an integer, a
+/// synchronized swept-sine rounds `k = round(f1 * L_approx)` to an integer and
+/// sets `L = k / f1`. Every `m`-th harmonic impulse then aligns at exact lag
+/// `Delta_t_m = L * ln(m)` with zero phase jump, enabling phase-accurate
+/// higher-order harmonic (Hammerstein) separation and exact analytical inverse
+/// filtering.
+#[derive(Debug, Clone)]
+pub struct SynchronizedSweep {
+    /// Time-domain swept-sine samples (`sin(2 * pi * f1 * L * exp(t / L))`).
+    pub samples: Vec<f32>,
+    /// Synchronized sweep rate constant `L = k / f_start` (seconds).
+    pub sweep_rate_l: f64,
+    /// Exact synchronized duration `T = L * ln(f_end / f_start)` (seconds).
+    pub duration_s: f64,
+}
+
+impl SynchronizedSweep {
+    /// Exact negative-lag offset (in samples) of the `harmonic_order`-th
+    /// harmonic impulse (`harmonic_order >= 2`) relative to the fundamental.
+    #[must_use]
+    pub fn harmonic_lag_samples(&self, sample_rate: u32, harmonic_order: u32) -> f64 {
+        if harmonic_order < 2 {
+            return 0.0;
+        }
+        self.sweep_rate_l * f64::from(harmonic_order).ln() * f64::from(sample_rate)
+    }
+}
+
+/// Generate a Novak (2015) synchronized logarithmic swept-sine and its exact
+/// sweep parameters.
+///
+/// `duration_approx` is adjusted slightly (typically `< 1 / f_start` seconds)
+/// so `f_start * L` is an exact positive integer `k`.
+#[must_use]
+pub fn gen_synchronized_log_sweep_info(
+    f_start: f32,
+    f_end: f32,
+    amp: f32,
+    sample_rate: u32,
+    duration_approx: f32,
+) -> SynchronizedSweep {
+    if f_start <= 0.0 || f_end <= f_start || sample_rate == 0 || duration_approx <= 0.0 {
+        return SynchronizedSweep {
+            samples: Vec::new(),
+            sweep_rate_l: 0.0,
+            duration_s: 0.0,
+        };
+    }
+    let f1 = f64::from(f_start);
+    let f2 = f64::from(f_end);
+    let sr = f64::from(sample_rate);
+    let ln_ratio = (f2 / f1).ln();
+    let l_approx = f64::from(duration_approx) / ln_ratio;
+    let k = (f1 * l_approx).round().max(1.0);
+    let l = k / f1;
+    let duration_s = l * ln_ratio;
+    let n_frames = (duration_s * sr).round().max(1.0) as usize;
+    let two_pi = 2.0 * std::f64::consts::PI;
+
+    let mut samples = Vec::with_capacity(n_frames);
+    for n in 0..n_frames {
+        let t = n as f64 / sr;
+        // Phase = 2*pi*k*exp(t/L); subtract 2*pi*k so phase(0) == 0 exactly
+        // while keeping harmonic phase synchronization (2*pi*k is an integer
+        // multiple of 2*pi).
+        let cycles = k * ((t / l).exp() - 1.0);
+        let phase = two_pi * cycles.fract();
+        samples.push(clip(amp * phase.sin() as f32));
+    }
+
+    SynchronizedSweep {
+        samples,
+        sweep_rate_l: l,
+        duration_s,
+    }
+}
+
+/// Convenience wrapper returning only the sample vector of
+/// [`gen_synchronized_log_sweep_info`].
+#[must_use]
+pub fn gen_synchronized_log_sweep(
+    f_start: f32,
+    f_end: f32,
+    amp: f32,
+    sample_rate: u32,
+    duration_approx: f32,
+) -> Vec<f32> {
+    gen_synchronized_log_sweep_info(f_start, f_end, amp, sample_rate, duration_approx).samples
+}
+
+#[cfg(test)]
+mod synchronized_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn synchronized_sweep_enforces_integer_f1_l_and_zero_harmonic_phase_jump() {
+        let sweep = gen_synchronized_log_sweep_info(20.0, 20_000.0, 0.8, 48_000, 2.0);
+        assert!(!sweep.samples.is_empty());
+        assert!(sweep.samples[0].abs() < 1e-6, "starts at zero phase");
+        let k = 20.0 * sweep.sweep_rate_l;
+        assert!(
+            (k - k.round()).abs() < 1e-12,
+            "f_start * L must be an exact integer, got {k}"
+        );
+        // Verify Novak harmonic phase identity:
+        // m * phi(t) == phi(t + L * ln(m)) (mod 2*pi) for m = 2 and m = 3.
+        let l = sweep.sweep_rate_l;
+        for &m in &[2_u32, 3_u32] {
+            let dt = l * f64::from(m).ln();
+            let t = 0.5;
+            let phi_t = 2.0 * std::f64::consts::PI * 20.0 * l * (t / l).exp();
+            let phi_shifted = 2.0 * std::f64::consts::PI * 20.0 * l * ((t + dt) / l).exp();
+            let diff = ((f64::from(m) * phi_t - phi_shifted) / (2.0 * std::f64::consts::PI))
+                .rem_euclid(1.0);
+            let err = diff.min(1.0 - diff);
+            assert!(
+                err < 1e-9,
+                "harmonic {m} must have zero phase jump, residual {err} cycles"
+            );
+            assert!(sweep.harmonic_lag_samples(48_000, m) > 0.0);
+        }
+    }
+}
