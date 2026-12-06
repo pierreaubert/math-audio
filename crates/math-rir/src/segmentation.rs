@@ -86,9 +86,10 @@ pub(crate) fn build_segments(
             refined_onsets[seg_idx + 1]
         } else {
             // Last segment: extend by final_segment_ms past the last onset,
-            // but don't exceed mixing time + final segment allowance
+            // capped by mixing_time + final_segment while guaranteeing end >= onset.
             (onset_sample + final_segment)
                 .min(mixing_time_samples + final_segment)
+                .max(onset_sample)
                 .min(rir.len())
         };
 

@@ -41,12 +41,12 @@ pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
         return default_mixing_time_samples(sample_rate);
     }
 
-    // Compute echo density in sliding windows.
-    // Echo density = ratio of samples whose magnitude exceeds the local RMS.
-    // In sparse early reflections, density is low.
-    // In the diffuse tail, density approaches ~0.67 (Gaussian distribution).
+    // Compute normalized echo density in sliding windows (Abel & Huang 2006).
+    // For a Gaussian diffuse tail X ~ N(0, sigma^2), P(|X| > sigma) = erfc(1/sqrt(2)) ≈ 0.3173.
+    // Dividing the raw above-RMS fraction by erfc(1/sqrt(2)) normalizes diffuse tails to ~1.0.
+    const GAUSSIAN_TAIL_PROB: f64 = 0.317_310_507_862_914_15;
     let hop = window_samples / 2;
-    let density_threshold = 0.55; // Transition threshold
+    let density_threshold = 0.85; // Normalized echo density transition threshold
 
     let positions: Vec<usize> = std::iter::successors(Some(analysis_start), |pos| {
         let next = pos.saturating_add(hop);
@@ -69,9 +69,9 @@ pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
                 return false;
             }
 
-            // Count samples above RMS (echo density)
+            // Normalized echo density (Abel & Huang 2006)
             let above_count = window.iter().filter(|&&x| (x as f64).abs() > rms).count();
-            let density = above_count as f64 / window_samples as f64;
+            let density = (above_count as f64 / window_samples as f64) / GAUSSIAN_TAIL_PROB;
 
             density >= density_threshold
         })
