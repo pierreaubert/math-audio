@@ -301,10 +301,14 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
         }
 
         if scratch.visible_face_indices.is_empty() {
-            // Shouldn't happen, but handle gracefully
-            hull_faces[face_idx]
-                .outside_points
-                .retain(|&p| p != point_idx);
+            // Shouldn't happen, but handle gracefully: remove the point and
+            // clear the cached furthest_point so the loop cannot spin forever.
+            let face = &mut hull_faces[face_idx];
+            face.outside_points.retain(|&p| p != point_idx);
+            if face.furthest_point == Some(point_idx) {
+                face.furthest_point = None;
+                face.furthest_distance = 0.0;
+            }
             continue;
         }
 
@@ -426,10 +430,11 @@ fn assign_points_parallel(hull_faces: &mut [HullFace], vertices: &[Vertex], poin
         }
     }
 
-    // Sequential: actually assign points (to maintain deterministic order)
+    // Sequential: actually assign points (maintaining deterministic order and furthest_point)
     for (i, &point_idx) in points.iter().enumerate() {
         if let Some(face_idx) = assignments[i] {
-            hull_faces[face_idx].outside_points.push(point_idx);
+            let distance = hull_faces[face_idx].signed_distance(&vertices[point_idx]);
+            hull_faces[face_idx].assign_point(point_idx, distance);
         }
     }
 }
