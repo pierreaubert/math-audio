@@ -95,6 +95,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "approx"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
+dependencies = [
+ "paste",
+]
+
+[[package]]
 name = "askama"
 version = "0.15.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1009,7 +1018,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "math-analog"
 version = "0.5.7"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "criterion",
  "libc",
  "math-dsp",
@@ -1026,7 +1035,7 @@ dependencies = [
 name = "math-autodiff"
 version = "0.6.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "criterion",
  "math-dsp",
  "math-iir-fir",
@@ -1067,7 +1076,7 @@ dependencies = [
 name = "math-dsp"
 version = "0.5.38"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "clap",
  "criterion",
  "hound",
@@ -1362,6 +1371,12 @@ dependencies = [
  "libc",
  "winapi",
 ]
+
+[[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "percent-encoding"
@@ -1876,7 +1891,7 @@ version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1a7200d82ff1c7b4235efd12f11e2537a402c91cf83a5cb97ce80eef787fde7"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "num-complex",
  "num-traits",
  "wide",
@@ -1893,7 +1908,7 @@ name = "sotf-nalgebra"
 version = "0.35.0"
 source = "git+https://github.com/pierreaubert/sotf-3rdparties#05f47ae9a5cede49d35f85b311c63459c2722130"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "glam",
  "matrixmultiply",
  "num-complex",

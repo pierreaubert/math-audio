@@ -61,7 +61,7 @@ math-test-functions = { path = "crates/math-test-functions", version = "0.5", de
 plotly = { version = "0.14.1" }
 
 # Utilities
-approx = "0.5"
+approx = "0.7"
 toml = "1.1"
 
 # Audio file I/O
