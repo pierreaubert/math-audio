@@ -107,24 +107,149 @@ pub(super) fn centroid_init(cells: &Cells) -> Vector3<f64> {
     }
 }
 
-/// Huber-IRLS Gauss-Newton from one seed. Returns the fixpoint and its robust
-/// cost, or `None` when a modelled distance collapses, the step diverges, the
-/// normal matrix stays singular under damping, or the iteration cap exhausts.
+/// Beck–Stoica–Li (2008) Squared-Range WLS (SR-LS) global seed via the
+/// 1D Generalized Trust-Region Subproblem (GTRS) secular equation.
+///
+/// Solves `min ||W^{1/2}(A y - b)||^2` subject to `y = [x_0, x_1, x_2, ||x||^2]`,
+/// i.e. `y^T D y + 2 f^T y = 0`, by bisecting the unique Lagrange multiplier
+/// `lambda` on the positive-definite branch `H + lambda D > 0`.
+pub(super) fn srels_init(cells: &Cells) -> Option<Vector3<f64>> {
+    use nalgebra::{Matrix4, Vector4};
+
+    let mut h = Matrix4::<f64>::zeros();
+    let mut g = Vector4::<f64>::zeros();
+    for cell in 0..cells.len() {
+        let m = cells.mics[cell];
+        let m_sq = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+        let a = Vector4::new(-2.0 * m[0], -2.0 * m[1], -2.0 * m[2], 1.0);
+        let b = cells.dist[cell] * cells.dist[cell] - m_sq;
+        let w = 1.0 / (cells.sig[cell] * cells.sig[cell]).max(1e-12);
+        h += (a * a.transpose()) * w;
+        g += a * (b * w);
+    }
+    let mut d = Matrix4::<f64>::zeros();
+    d[(0, 0)] = 1.0;
+    d[(1, 1)] = 1.0;
+    d[(2, 2)] = 1.0;
+    let f = Vector4::new(0.0, 0.0, 0.0, -0.5);
+
+    let eval_phi = |lambda: f64| -> Option<(f64, Vector4<f64>)> {
+        let m = h + d * lambda + Matrix4::identity() * 1e-12;
+        let y = m.try_inverse()? * (g - f * lambda);
+        let phi = y[0] * y[0] + y[1] * y[1] + y[2] * y[2] - y[3];
+        phi.is_finite().then_some((phi, y))
+    };
+
+    // Find a bracket [lo, hi] around phi(lambda) = 0 on the PD branch.
+    // As lambda -> +inf, x -> 0 and y[3] -> mean(d_i^2 - ||m_i||^2), so phi(hi) <= 0
+    // for typical positive ranges; bracket dynamically around 0.
+    let (phi0, y0) = eval_phi(0.0)?;
+    if phi0.abs() < 1e-10 {
+        return Some(Vector3::new(y0[0], y0[1], y0[2]));
+    }
+    let (mut lo, mut hi) = if phi0 > 0.0 {
+        let mut step = 1.0_f64;
+        let mut right = 0.0;
+        let mut found = false;
+        for _ in 0..40 {
+            if let Some((p, _)) = eval_phi(step)
+                && p <= 0.0
+            {
+                right = step;
+                found = true;
+                break;
+            }
+            step *= 2.0;
+        }
+        if !found {
+            return Some(Vector3::new(y0[0], y0[1], y0[2]));
+        }
+        (0.0, right)
+    } else {
+        let mut step = -1.0_f64;
+        let mut left = 0.0;
+        let mut found = false;
+        for _ in 0..40 {
+            if let Some((p, _)) = eval_phi(step)
+                && p >= 0.0
+            {
+                left = step;
+                found = true;
+                break;
+            }
+            step *= 2.0;
+        }
+        if !found {
+            return Some(Vector3::new(y0[0], y0[1], y0[2]));
+        }
+        (left, 0.0)
+    };
+
+    let mut best_y = y0;
+    for _ in 0..48 {
+        let mid = 0.5 * (lo + hi);
+        let Some((phi_mid, y_mid)) = eval_phi(mid) else {
+            break;
+        };
+        best_y = y_mid;
+        if phi_mid.abs() < 1e-10 {
+            break;
+        }
+        if phi_mid > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let pos = Vector3::new(best_y[0], best_y[1], best_y[2]);
+    pos.iter().all(|c| c.is_finite()).then_some(pos)
+}
+
+/// Huber-IRLS Levenberg-Marquardt from one seed. Returns the fixpoint and its
+/// robust cost, or `None` when a modelled distance collapses, the step diverges,
+/// the normal matrix stays singular under damping, or the iteration cap exhausts.
 pub(super) fn refine(seed: Vector3<f64>, cells: &Cells) -> Option<(Vector3<f64>, f64)> {
     if !seed.iter().all(|c| c.is_finite()) {
         return None;
     }
     let mut position = seed;
+    let mut current_cost = robust_cost(&position, cells)?;
+    let mut lambda = LEVENBERG_DAMPING;
     let mut converged = false;
     for _ in 0..MAX_REFINEMENT_ITERATIONS {
         let (normal, gradient) = weighted_normal_system(&position, cells)?;
-        let damped = normal + Matrix3::identity() * LEVENBERG_DAMPING;
-        let step = damped.try_inverse().map(|inverse| inverse * (-gradient))?;
-        position += step;
-        if !position.iter().all(|c| c.is_finite()) || position.norm() > 1.0e9 {
-            return None;
+        let mut accepted = false;
+        let mut step_norm = 0.0;
+        for _ in 0..12 {
+            let damped = normal + Matrix3::identity() * lambda;
+            let Some(inverse) = damped.try_inverse() else {
+                lambda = (lambda * 10.0).min(1.0e8);
+                continue;
+            };
+            let step = inverse * (-gradient);
+            let candidate = position + step;
+            if !candidate.iter().all(|c| c.is_finite()) || candidate.norm() > 1.0e9 {
+                lambda = (lambda * 10.0).min(1.0e8);
+                continue;
+            }
+            if let Some(trial_cost) = robust_cost(&candidate, cells)
+                && trial_cost <= current_cost + 1.0e-12
+            {
+                step_norm = step.norm();
+                position = candidate;
+                current_cost = trial_cost;
+                lambda = (lambda * 0.3).max(LEVENBERG_DAMPING);
+                accepted = true;
+                break;
+            }
+            lambda = (lambda * 5.0).min(1.0e8);
         }
-        if step.norm() < CONVERGENCE_STEP_M {
+        if !accepted {
+            // Stationary point reached within numerical damping tolerance.
+            converged = true;
+            break;
+        }
+        if step_norm < CONVERGENCE_STEP_M {
             converged = true;
             break;
         }
@@ -132,7 +257,7 @@ pub(super) fn refine(seed: Vector3<f64>, cells: &Cells) -> Option<(Vector3<f64>,
     if !converged {
         return None;
     }
-    robust_cost(&position, cells).map(|cost| (position, cost))
+    Some((position, current_cost))
 }
 
 /// Weighted normal system `(J'WJ, J'Wr)` with Huber IRLS weights. `None` when

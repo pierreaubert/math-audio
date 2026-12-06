@@ -189,7 +189,9 @@ pub(super) fn classify(positions_m: &[[f64; 3]]) -> Classification {
     let mut rank_count = 0_usize;
     let mut min_index = 0_usize;
     for (index, lambda) in eigen.eigenvalues.iter().enumerate() {
-        if lambda.max(0.0).sqrt() > GEOMETRY_SINGULAR_THRESHOLD_M {
+        // Normalize scatter eigenvalues by count so the threshold measures
+        // physical RMS spread in meters regardless of microphone count.
+        if (lambda / count as f64).max(0.0).sqrt() > GEOMETRY_SINGULAR_THRESHOLD_M {
             rank_count += 1;
         }
         if *lambda < eigen.eigenvalues[min_index] {

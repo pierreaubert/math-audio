@@ -7,6 +7,7 @@ use super::cells::finish;
 use super::cells::linear_init;
 use super::cells::refine;
 use super::cells::residuals_at;
+use super::cells::srels_init;
 use super::consts::MIN_RANGES_FOR_FIX;
 use super::consts::OUTLIER_SIGMA_MULTIPLE;
 use super::types::PositionEstimate;
@@ -60,12 +61,17 @@ pub(super) fn solve_cells(
     if class.rank.collinear {
         return None;
     }
-    let mut seeds = Vec::with_capacity(2);
-    if class.rank.coplanar {
-        let mean_distance = cells.dist.iter().sum::<f64>() / cells.len() as f64;
-        seeds.push(class.centroid + class.min_axis * mean_distance);
-        seeds.push(class.centroid - class.min_axis * mean_distance);
-    } else {
+    let mut seeds = Vec::with_capacity(5);
+    let mean_distance = cells.dist.iter().sum::<f64>() / cells.len() as f64;
+    // Always seed both sides of the principal plane (even for near-planar
+    // couch arrays with 1-3 cm z-spread) so the solver cannot get trapped in
+    // an underground mirror basin.
+    seeds.push(class.centroid + class.min_axis * mean_distance);
+    seeds.push(class.centroid - class.min_axis * mean_distance);
+    if !class.rank.coplanar {
+        if let Some(srels) = srels_init(&cells) {
+            seeds.push(srels);
+        }
         if let Some(linear) = linear_init(&cells) {
             seeds.push(linear);
         }
@@ -83,20 +89,38 @@ pub(super) fn solve_cells(
             }
         }
     }
-    let (position, _) = best?;
+    let (position, best_cost) = best?;
     if allow_exclusion {
         let residuals = residuals_at(&position, &cells)?;
-        let mut excluded = false;
-        for (cell, residual) in residuals.iter().enumerate() {
-            if residual.abs() > OUTLIER_SIGMA_MULTIPLE * cells.sig[cell] {
-                used[cells.index[cell]] = false;
-                excluded = true;
-            }
-        }
-        if excluded {
-            return solve_cells(microphones_m, ranges_m, used, false);
+        // Drop at most the single worst outlier per pass instead of wiping out
+        // all inliers simultaneously on a temporarily pulled fit.
+        let worst = residuals
+            .iter()
+            .enumerate()
+            .filter_map(|(cell, residual)| {
+                let ratio = residual.abs() / cells.sig[cell];
+                (ratio > OUTLIER_SIGMA_MULTIPLE).then_some((cell, ratio))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((worst_cell, _)) = worst {
+            used[cells.index[worst_cell]] = false;
+            return solve_cells(microphones_m, ranges_m, used, cells.len() > MIN_RANGES_FOR_FIX + 1);
         }
     }
-    finish(position, &cells, class.rank.coplanar, used)
+    // Detect near-planar mirror ambiguity by reflecting the solution across
+    // `(centroid, min_axis)` and checking whether the mirror basin achieves a
+    // statistically indistinguishable cost.
+    let mut mirror_ambiguous = class.rank.coplanar;
+    if !mirror_ambiguous {
+        let offset = position - class.centroid;
+        let reflected = position - 2.0 * offset.dot(&class.min_axis) * class.min_axis;
+        if let Some((mirror_pos, mirror_cost)) = refine(reflected, &cells)
+            && (mirror_pos - position).norm() > 0.05
+            && mirror_cost <= best_cost * 1.5 + 1.0e-6
+        {
+            mirror_ambiguous = true;
+        }
+    }
+    finish(position, &cells, mirror_ambiguous, used)
 }
 
