@@ -74,8 +74,47 @@ fn invert_complex_matrix<T: Scalar>(
     mat: &Array2<Complex<T>>,
     bin: usize,
 ) -> Result<Array2<Complex<T>>, AutodiffError> {
-    // The inverse runs in f64 (nalgebra implements ComplexField only for
-    // concrete f32/f64) and is cast once each way.
+    let n = mat.nrows();
+    // Closed-form fast paths for 1x1 (mono) and 2x2 (stereo) avoid 5 heap
+    // allocations per frequency bin.
+    if n == 1 {
+        let a = Complex::new(to_f64(mat[[0, 0]].re), to_f64(mat[[0, 0]].im));
+        if a.norm_sqr() <= 1e-30 {
+            return Err(AutodiffError::Message(format!(
+                "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+            )));
+        }
+        let inv = Complex::new(1.0, 0.0) / a;
+        let mut out = Array2::zeros((1, 1));
+        out[[0, 0]] = Complex::new(fconst::<T>(inv.re), fconst::<T>(inv.im));
+        return Ok(out);
+    }
+    if n == 2 {
+        let m00 = Complex::new(to_f64(mat[[0, 0]].re), to_f64(mat[[0, 0]].im));
+        let m01 = Complex::new(to_f64(mat[[0, 1]].re), to_f64(mat[[0, 1]].im));
+        let m10 = Complex::new(to_f64(mat[[1, 0]].re), to_f64(mat[[1, 0]].im));
+        let m11 = Complex::new(to_f64(mat[[1, 1]].re), to_f64(mat[[1, 1]].im));
+        let det = m00 * m11 - m01 * m10;
+        if det.norm_sqr() <= 1e-30 {
+            return Err(AutodiffError::Message(format!(
+                "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+            )));
+        }
+        let inv_det = Complex::new(1.0, 0.0) / det;
+        let mut out = Array2::zeros((2, 2));
+        let e00 = m11 * inv_det;
+        let e01 = -m01 * inv_det;
+        let e10 = -m10 * inv_det;
+        let e11 = m00 * inv_det;
+        out[[0, 0]] = Complex::new(fconst::<T>(e00.re), fconst::<T>(e00.im));
+        out[[0, 1]] = Complex::new(fconst::<T>(e01.re), fconst::<T>(e01.im));
+        out[[1, 0]] = Complex::new(fconst::<T>(e10.re), fconst::<T>(e10.im));
+        out[[1, 1]] = Complex::new(fconst::<T>(e11.re), fconst::<T>(e11.im));
+        return Ok(out);
+    }
+
+    // General NxN inverse runs in f64 (nalgebra implements ComplexField only
+    // for concrete f32/f64) and is cast once each way.
     let mat64 = mat
         .to_owned()
         .mapv(|c| Complex::new(to_f64(c.re), to_f64(c.im)));
