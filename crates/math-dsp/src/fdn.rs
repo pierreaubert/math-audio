@@ -10,18 +10,32 @@
 //! Reference: Jot, J.M. & Chaigne, A. (1991). "Digital Delay Networks for
 //! Designing Artificial Reverberators."
 
+/// Unitary scattering matrix family used by [`Fdn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FeedbackMatrixKind {
+    /// Sylvester–Hadamard matrix applied via $O(N \log N)$ Fast Walsh–Hadamard Transform.
+    #[default]
+    Hadamard,
+    /// Unitary Householder reflection `I - (2/N) * 1 * 1^T` applied in $O(N)$.
+    Householder,
+}
+
 /// Feedback Delay Network for late reverb synthesis.
 ///
-/// N delay lines (default 8) with a Hadamard mixing matrix for energy-preserving
-/// feedback, per-line lowpass absorption for frequency-dependent decay, and
-/// stereo output tapping.
+/// N delay lines (default 8) with a unitary Hadamard ($O(N \log N)$ FWHT) or
+/// Householder ($O(N)$) mixing matrix for energy-preserving feedback, per-line
+/// lowpass absorption for frequency-dependent decay, and stereo output tapping.
 pub struct Fdn {
     num_lines: usize,
     delay_lines: Vec<Vec<f32>>,
     delay_lengths: Vec<usize>,
     write_positions: Vec<usize>,
-    /// Hadamard feedback matrix (flattened NxN, row-major)
+    /// Unitary feedback matrix (flattened NxN, row-major) for inspection/validation
     feedback_matrix: Vec<f32>,
+    /// Active fast scattering transform
+    matrix_kind: FeedbackMatrixKind,
+    /// Pre-computed `1 / sqrt(N)` normalization factor for FWHT
+    hadamard_scale: f32,
     /// Per-line feedback gains (< 1.0 for stability)
     feedback_gains: Vec<f32>,
     /// Per-line 1-pole lowpass absorption: state
@@ -34,6 +48,8 @@ pub struct Fdn {
     output_gains: Vec<[f32; 2]>,
     /// Pre-allocated scratch for reading delay line outputs before feedback
     scratch: Vec<f32>,
+    /// Pre-allocated scratch for fast mixed feedback vector
+    mixed: Vec<f32>,
     /// Latch set when the ±4.0 output safety clamp engages. Sticky until
     /// cleared with [`reset`][Self::reset] or [`clear_saturation`][Self::clear_saturation];
     /// a set flag means the tail was clamped (possible instability), not clean.
@@ -72,15 +88,33 @@ impl Fdn {
             delay_lengths: base_delays,
             write_positions: vec![0; num_lines],
             feedback_matrix,
+            matrix_kind: FeedbackMatrixKind::Hadamard,
+            hadamard_scale: scale,
             feedback_gains: vec![0.7; num_lines],
             absorption_state: vec![0.0; num_lines],
             absorption_coeff: vec![0.3; num_lines],
             input_gains,
             output_gains,
             scratch: vec![0.0; num_lines],
+            mixed: vec![0.0; num_lines],
             saturated: false,
             saturated_count: 0,
         }
+    }
+
+    /// Select the unitary feedback scattering matrix (`Hadamard` FWHT or `Householder`).
+    pub fn set_feedback_matrix_kind(&mut self, kind: FeedbackMatrixKind) {
+        self.matrix_kind = kind;
+        self.feedback_matrix = match kind {
+            FeedbackMatrixKind::Hadamard => hadamard_flat(self.num_lines),
+            FeedbackMatrixKind::Householder => householder_flat(self.num_lines),
+        };
+    }
+
+    /// Active feedback scattering matrix family.
+    #[must_use]
+    pub const fn feedback_matrix_kind(&self) -> FeedbackMatrixKind {
+        self.matrix_kind
     }
 
     /// Configure room parameters.
@@ -142,24 +176,31 @@ impl Fdn {
             self.scratch[i] = self.delay_lines[i][pos];
         }
 
-        // Compute feedback: new_input[i] = sum_j(matrix[i][j] * scratch[j]) * feedback_gains[i]
-        // Plus input contribution
-        for i in 0..n {
-            let mut feedback_sum = 0.0;
-            for j in 0..n {
-                feedback_sum += self.feedback_matrix[i * n + j] * self.scratch[j];
+        // Apply unitary feedback scattering in O(N log N) (FWHT) or O(N) (Householder).
+        self.mixed.copy_from_slice(&self.scratch);
+        match self.matrix_kind {
+            FeedbackMatrixKind::Hadamard => {
+                fwht_in_place(&mut self.mixed, self.hadamard_scale);
             }
+            FeedbackMatrixKind::Householder => {
+                householder_in_place(&mut self.mixed);
+            }
+        }
+
+        // Apply per-line feedback gain, 1-pole absorption, and write back to delay lines.
+        for i in 0..n {
             let input = mono_in * self.input_gains[i];
-            let fb = feedback_sum * self.feedback_gains[i];
+            let fb = self.mixed[i] * self.feedback_gains[i];
 
             // 1-pole absorption: lowpass the feedback
             let alpha = self.absorption_coeff[i];
             self.absorption_state[i] = alpha * self.absorption_state[i] + (1.0 - alpha) * fb;
 
-            // Write to delay line
+            // Write to delay line (branchless wrap avoids integer division)
             let pos = self.write_positions[i];
             self.delay_lines[i][pos] = input + self.absorption_state[i];
-            self.write_positions[i] = (pos + 1) % self.delay_lengths[i];
+            let next = pos + 1;
+            self.write_positions[i] = if next == self.delay_lengths[i] { 0 } else { next };
         }
 
         // Tap outputs (stereo)
@@ -234,6 +275,52 @@ impl Fdn {
         self.saturated = false;
         self.saturated_count = 0;
     }
+}
+
+/// In-place normalized Fast Walsh–Hadamard Transform in O(N log N).
+/// `buf.len()` must be a power of 2.
+#[inline]
+fn fwht_in_place(buf: &mut [f32], scale: f32) {
+    let n = buf.len();
+    let mut half = 1;
+    while half < n {
+        let step = half << 1;
+        let mut base = 0;
+        while base < n {
+            for j in 0..half {
+                let u = buf[base + j];
+                let v = buf[base + j + half];
+                buf[base + j] = u + v;
+                buf[base + j + half] = u - v;
+            }
+            base += step;
+        }
+        half = step;
+    }
+    for v in buf.iter_mut() {
+        *v *= scale;
+    }
+}
+
+/// In-place unitary Householder reflection `y_i = x_i - (2/N) * sum(x)` in O(N).
+#[inline]
+fn householder_in_place(buf: &mut [f32]) {
+    let n = buf.len();
+    let sum: f32 = buf.iter().copied().sum();
+    let shift = (2.0 / n as f32) * sum;
+    for v in buf.iter_mut() {
+        *v -= shift;
+    }
+}
+
+/// Generate a unitary Householder matrix `I - (2/N) * 1 * 1^T` (flattened, row-major).
+fn householder_flat(n: usize) -> Vec<f32> {
+    let off = -2.0 / n as f32;
+    let mut h = vec![off; n * n];
+    for i in 0..n {
+        h[i * n + i] += 1.0;
+    }
+    h
 }
 
 /// Generate a Hadamard matrix of size N (flattened, row-major).
@@ -524,5 +611,39 @@ mod tests {
         for &d in &delays {
             assert!((960..=3840).contains(&d), "Delay {d} out of range");
         }
+    }
+
+    #[test]
+    fn test_fwht_and_householder_match_dense_matrices() {
+        let x = [0.3_f32, -0.7, 0.5, 0.9, -0.2, 0.1, -0.4, 0.6];
+        let n = x.len();
+
+        let h_dense = hadamard_flat(n);
+        let mut y_fwht = x;
+        fwht_in_place(&mut y_fwht, 1.0 / (n as f32).sqrt());
+        for i in 0..n {
+            let mut dot = 0.0_f32;
+            for j in 0..n {
+                dot += h_dense[i * n + j] * x[j];
+            }
+            assert!((y_fwht[i] - dot).abs() < 1e-6);
+        }
+
+        let hh_dense = householder_flat(n);
+        let mut y_hh = x;
+        householder_in_place(&mut y_hh);
+        for i in 0..n {
+            let mut dot = 0.0_f32;
+            for j in 0..n {
+                dot += hh_dense[i * n + j] * x[j];
+            }
+            assert!((y_hh[i] - dot).abs() < 1e-6);
+        }
+
+        let mut fdn = Fdn::new(8, 48_000);
+        fdn.set_feedback_matrix_kind(FeedbackMatrixKind::Householder);
+        assert!(fdn.is_feedback_matrix_unitary(1e-5));
+        let (l, r) = fdn.process_stereo(1.0, 1.0);
+        assert!(l.is_finite() && r.is_finite());
     }
 }
