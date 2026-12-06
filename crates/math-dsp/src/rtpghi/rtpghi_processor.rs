@@ -168,30 +168,53 @@ impl RtpghiProcessor {
             };
         }
 
-        // Build sorted list by magnitude descending (reuse pre-allocated vec)
+        // Dynamic max-heap frontier (Prusa & Holighaus 2017, Alg. 1):
+        // Seed bins with reliable time support (prev_log_mag > prev_tol), or
+        // the single loudest active bin after silence, then expand frequency
+        // neighbors dynamically by descending magnitude without allocating.
         self.scratch_heap.clear();
+        let mut in_heap = vec![false; spectrum_size];
+        let mut seeded_any = false;
+        let mut loudest_bin: Option<(usize, f64)> = None;
         for (k, &mag) in log_mag.iter().enumerate() {
             if mag > tol {
-                self.scratch_heap.push(HeapEntry {
-                    magnitude: mag,
-                    bin: k,
-                });
+                if loudest_bin.is_none_or(|(_, best)| mag > best) {
+                    loudest_bin = Some((k, mag));
+                }
+                if self.prev_log_mag[k] > prev_tol {
+                    heap_push(
+                        &mut self.scratch_heap,
+                        HeapEntry {
+                            magnitude: mag,
+                            bin: k,
+                        },
+                    );
+                    in_heap[k] = true;
+                    seeded_any = true;
+                }
             }
         }
-        // Sort descending by magnitude (highest first) while reusing scratch storage.
-        // This preserves the priority integration order without allocating a BinaryHeap.
-        self.scratch_heap.sort_unstable_by(|a, b| b.cmp(a));
+        if !seeded_any && let Some((k, mag)) = loudest_bin {
+            heap_push(
+                &mut self.scratch_heap,
+                HeapEntry {
+                    magnitude: mag,
+                    bin: k,
+                },
+            );
+            in_heap[k] = true;
+        }
 
-        // Integrate phases starting from loudest bins
-        for idx in 0..self.scratch_heap.len() {
-            let k = self.scratch_heap[idx].bin;
+        let wrap_pi = |x: f64| {
+            (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI
+        };
+
+        // Integrate phases dynamically from the max-heap frontier
+        while let Some(entry) = heap_pop(&mut self.scratch_heap) {
+            let k = entry.bin;
             if integrated[k] {
                 continue;
             }
-
-            let wrap_pi = |x: f64| {
-                (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI
-            };
 
             let phase_from_time = wrap_pi(self.prev_phase[k] + d_phase_time[k]);
 
@@ -246,6 +269,32 @@ impl RtpghiProcessor {
             // long-running streams.
             phases[k] = wrap_pi(phase);
             integrated[k] = true;
+
+            // Expand unintegrated active frequency neighbors into the frontier.
+            if k > 0 && !integrated[k - 1] && !in_heap[k - 1] && log_mag[k - 1] > tol {
+                heap_push(
+                    &mut self.scratch_heap,
+                    HeapEntry {
+                        magnitude: log_mag[k - 1],
+                        bin: k - 1,
+                    },
+                );
+                in_heap[k - 1] = true;
+            }
+            if k + 1 < spectrum_size
+                && !integrated[k + 1]
+                && !in_heap[k + 1]
+                && log_mag[k + 1] > tol
+            {
+                heap_push(
+                    &mut self.scratch_heap,
+                    HeapEntry {
+                        magnitude: log_mag[k + 1],
+                        bin: k + 1,
+                    },
+                );
+                in_heap[k + 1] = true;
+            }
         }
 
         // Bins below threshold get zero phase
@@ -278,6 +327,51 @@ impl RtpghiProcessor {
     pub fn latency_samples(&self) -> usize {
         self.fft_size
     }
+}
+
+/// Push an entry onto a reusable `Vec<HeapEntry>` max-heap.
+#[inline]
+fn heap_push(heap: &mut Vec<HeapEntry>, entry: HeapEntry) {
+    heap.push(entry);
+    let mut idx = heap.len() - 1;
+    while idx > 0 {
+        let parent = (idx - 1) / 2;
+        if heap[idx] > heap[parent] {
+            heap.swap(idx, parent);
+            idx = parent;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Pop the highest-magnitude entry from a reusable `Vec<HeapEntry>` max-heap.
+#[inline]
+fn heap_pop(heap: &mut Vec<HeapEntry>) -> Option<HeapEntry> {
+    if heap.is_empty() {
+        return None;
+    }
+    let top = heap.swap_remove(0);
+    let len = heap.len();
+    let mut idx = 0;
+    loop {
+        let left = 2 * idx + 1;
+        let right = left + 1;
+        let mut largest = idx;
+        if left < len && heap[left] > heap[largest] {
+            largest = left;
+        }
+        if right < len && heap[right] > heap[largest] {
+            largest = right;
+        }
+        if largest != idx {
+            heap.swap(idx, largest);
+            idx = largest;
+        } else {
+            break;
+        }
+    }
+    Some(top)
 }
 
 /// Convenience: time-stretch a signal using RTPGHI for phase reconstruction.

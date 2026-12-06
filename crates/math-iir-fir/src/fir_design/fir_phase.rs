@@ -68,13 +68,14 @@ pub(super) fn finalize_impulse_response(
     // Apply window: linear-phase IRs peak at n_taps / 2 (symmetric two-sided window),
     // while minimum-phase IRs peak at index 0 and require a right-half causal window
     // starting at 1.0 so the main impulse is not zeroed out.
+    let kaiser_beta = 5.0;
     if phase == FirPhase::Linear {
-        let window = generate_window(n_taps, *window_type, 0.0);
+        let window = generate_window(n_taps, *window_type, kaiser_beta);
         for (x, w) in final_ir.iter_mut().zip(window.iter()) {
             *x *= w;
         }
     } else if n_taps > 0 {
-        let full_window = generate_window(2 * n_taps - 1, *window_type, 0.0);
+        let full_window = generate_window(2 * n_taps - 1, *window_type, kaiser_beta);
         for (x, w) in final_ir.iter_mut().zip(full_window[n_taps - 1..].iter()) {
             *x *= w;
         }
