@@ -25,9 +25,10 @@ use super::types::CobraConstraint;
 use super::types::CobraIntermediate;
 use super::types::FittedModels;
 
-/// One evaluated point: location, objective, constraint values.
+/// One evaluated point: location, cached normalized location, objective, constraint values.
 pub(super) struct ArchiveEntry {
     pub(super) x: Array1<f64>,
+    pub(super) xn: Array1<f64>,
     pub(super) fun: f64,
     pub(super) cons: Vec<f64>,
 }
@@ -82,7 +83,11 @@ where
         Some(s) => StdRng::seed_from_u64(s),
         None => StdRng::from_rng(&mut rand::rng()),
     };
-    let n_starts = config.n_starts.max(1);
+    let n_starts = if config.n_starts == 0 {
+        8
+    } else {
+        config.n_starts
+    };
     let max_train = if config.max_train == 0 {
         400
     } else {
@@ -103,7 +108,7 @@ where
     let mut archive: Vec<ArchiveEntry> = Vec::with_capacity(config.maxeval);
     for point in &design {
         let x = Array1::from(point.clone());
-        archive.push(evaluate_point(f, constraints, &x));
+        archive.push(evaluate_point(f, constraints, &x, &config.bounds));
     }
     let mut nfev = n_init;
     let mut best = best_indices(&archive);
@@ -177,7 +182,7 @@ where
             // than aborting the optimisation.
             candidate.unwrap_or_else(|| random_point(&config.bounds, &mut rng))
         };
-        archive.push(evaluate_point(f, constraints, &x));
+        archive.push(evaluate_point(f, constraints, &x, &config.bounds));
         nfev += 1;
         best = best_indices(&archive);
         let merit = merit_of(&archive, best);
@@ -242,16 +247,18 @@ where
                 maxeval: remaining - 1,
                 ..Default::default()
             };
-            if let Ok(report) = cobyla(f, &model_cons, cfg) { archive.push(evaluate_point(f, constraints, &report.x)) } else {
+            if let Ok(report) = cobyla(f, &model_cons, cfg) {
+                archive.push(evaluate_point(f, constraints, &report.x, &config.bounds));
+            } else {
                 let x = random_point(&config.bounds, &mut rng);
-                archive.push(evaluate_point(f, constraints, &x));
+                archive.push(evaluate_point(f, constraints, &x, &config.bounds));
             }
             nfev = config.maxeval;
             best = best_indices(&archive);
         } else {
             while nfev < config.maxeval {
                 let x = random_point(&config.bounds, &mut rng);
-                archive.push(evaluate_point(f, constraints, &x));
+                archive.push(evaluate_point(f, constraints, &x, &config.bounds));
                 nfev += 1;
             }
             best = best_indices(&archive);
@@ -261,15 +268,22 @@ where
     Ok(finish_report(&archive, best, success, message, nfev, nit))
 }
 
-pub(super) fn evaluate_point<F>(f: &F, constraints: &[CobraConstraint], x: &Array1<f64>) -> ArchiveEntry
+pub(super) fn evaluate_point<F>(
+    f: &F,
+    constraints: &[CobraConstraint],
+    x: &Array1<f64>,
+    bounds: &[(f64, f64)],
+) -> ArchiveEntry
 where
     F: Fn(&Array1<f64>) -> f64 + Sync,
 {
     let fun = f(x);
     let fun = if fun.is_finite() { fun } else { f64::INFINITY };
     let cons = constraints.iter().map(|c| (c.fun)(x)).collect();
+    let xn = normalize_point(x, bounds);
     ArchiveEntry {
         x: x.clone(),
+        xn,
         fun,
         cons,
     }
@@ -477,9 +491,8 @@ pub(super) fn min_archive_distance(x: &Array1<f64>, archive: &[ArchiveEntry], bo
     archive
         .iter()
         .map(|e| {
-            let en = normalize_point(&e.x, bounds);
             xn.iter()
-                .zip(en.iter())
+                .zip(e.xn.iter())
                 .map(|(a, b)| (a - b) * (a - b))
                 .sum::<f64>()
                 .sqrt()

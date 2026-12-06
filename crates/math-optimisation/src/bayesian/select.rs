@@ -25,7 +25,7 @@ pub(super) fn select_batch(
     config: &BayesOptConfig,
     rng: &mut StdRng,
 ) -> Vec<Array1<f64>> {
-    if matches!(config.acquisition, BayesAcquisition::QExpectedImprovement) {
+    if matches!(config.acquisition, BayesAcquisition::QExpectedImprovement) && q > 1 {
         return select_qei_batch(gp, candidates, best_y, q, config, rng);
     }
 

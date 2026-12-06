@@ -656,8 +656,20 @@ fn select_constrained(
     selected
 }
 
+/// Stable `ln(Phi(z))` that avoids flushing to `-inf` / `0` in Phase I when `z < -8`.
+#[inline]
+fn log_normal_cdf(z: f64) -> f64 {
+    if z > -6.0 {
+        normal_cdf(z).max(f64::MIN_POSITIVE).ln()
+    } else {
+        // Asymptotic expansion: Phi(z) ~ exp(-z^2/2) / (-z * sqrt(2*pi)) * (1 - 1/z^2)
+        const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
+        -0.5 * z * z - (-z).ln() - HALF_LN_2PI + (1.0 - 1.0 / (z * z)).max(0.5).ln()
+    }
+}
+
 /// `EI * P(feasible)` once feasible (candidates are in normalised
-/// coordinates); pure feasibility probability otherwise.
+/// coordinates); log-probability of feasibility in Phase I to prevent underflow.
 fn constrained_score(
     gp_obj: &GaussianProcess,
     gp_cons: &[GaussianProcess],
@@ -665,14 +677,15 @@ fn constrained_score(
     feasible_best: f64,
     exploration: f64,
 ) -> f64 {
-    let mut p_feasible = 1.0;
+    let mut log_p_feasible = 0.0;
     for gp in gp_cons {
         let (mean, std) = gp.predict(x_norm);
-        p_feasible *= normal_cdf(-mean / std.max(1e-12));
+        log_p_feasible += log_normal_cdf(-mean / std.max(1e-12));
     }
     if !feasible_best.is_finite() {
-        return p_feasible;
+        return log_p_feasible;
     }
+    let p_feasible = log_p_feasible.exp();
     let (mean, std) = gp_obj.predict(x_norm);
     expected_improvement(feasible_best, mean, std, exploration) * p_feasible
 }

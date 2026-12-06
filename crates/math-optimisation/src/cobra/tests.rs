@@ -272,6 +272,7 @@ use std::sync::Arc;
         for i in 0..10 {
             archive.push(ArchiveEntry {
                 x: Array1::from(vec![f64::from(i)]),
+                xn: Array1::from(vec![f64::from(i) / 10.0]),
                 fun: f64::from(i),
                 cons: vec![],
             });

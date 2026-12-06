@@ -450,7 +450,7 @@ where
             }
         }
 
-        if best_fun <= config.target_f {
+        if (!constrained || found_feasible) && best_fun <= config.target_f {
             success = true;
             message = format!("target_f reached: {best_fun:.6e}");
             break;
@@ -494,7 +494,7 @@ where
                 gens_since_eig = eig_gap;
                 continue;
             }
-            success = true;
+            success = !constrained || found_feasible;
             message = match reason {
                 CmaStopReason::Stagnation => format!(
                     "stagnated for {} generations below f_tol={:.3e}",
