@@ -625,6 +625,49 @@ impl<T: Scalar> Shell<T> {
         self.input_layer.backward(input, &x1, &grad_x1)
     }
 
+    /// Backward pass that only populates parameter gradients, skipping
+    /// `input_layer.backward` (e.g. a parameterless `Fft` front-end) whenever
+    /// `input_layer` has no trainable parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any sub-module operation fails.
+    pub fn backward_params_only(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        let param_fp = shell_parameter_fingerprint(
+            self.input_layer.as_ref(),
+            self.core.as_ref(),
+            self.output_layer.as_ref(),
+        );
+        let cache = self.forward_cache.borrow_mut().take();
+        let cached = cache
+            .filter(|c| {
+                c.input_fingerprint == tensor_fingerprint(input)
+                    && c.output_fingerprint == tensor_fingerprint(output)
+                    && c.parameter_fingerprint == param_fp
+            })
+            .map(|c| (c.x1, c.x2, c.x3));
+        let (x1, x2, x3) = if let Some(tensors) = cached {
+            tensors
+        } else {
+            let x1 = self.input_layer.forward(input)?;
+            let x2 = self.core.forward(&x1)?;
+            let x3 = self.output_layer.forward(&x2)?;
+            (x1, x2, x3)
+        };
+
+        let grad_x2 = self.output_layer.backward(&x2, &x3, grad_output)?;
+        let grad_x1 = self.core.backward(&x1, &x2, &grad_x2)?;
+        if !self.input_layer.parameters().is_empty() {
+            let _ = self.input_layer.backward(input, &x1, &grad_x1)?;
+        }
+        Ok(())
+    }
+
     /// Zero gradients in all parameter-bearing sub-modules.
     pub fn zero_grad(&mut self) {
         self.input_layer.zero_grad();

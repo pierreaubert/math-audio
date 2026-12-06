@@ -89,6 +89,8 @@ pub(crate) struct ControlSmoother {
     current: f32,
     time_ms: f32,
     coeff: f32,
+    cached_db_input: f32,
+    cached_db_gain: f32,
 }
 
 impl fmt::Debug for ControlSmoother {
@@ -110,6 +112,8 @@ impl ControlSmoother {
             current: value,
             time_ms,
             coeff: Self::coefficient(time_ms, sample_rate),
+            cached_db_input: f32::NAN,
+            cached_db_gain: 1.0,
         }
     }
 
@@ -156,6 +160,16 @@ impl ControlSmoother {
             }
         }
         self.current
+    }
+
+    #[inline]
+    pub(crate) fn advance_db_gain(&mut self) -> f32 {
+        let db = self.advance();
+        if db != self.cached_db_input {
+            self.cached_db_input = db;
+            self.cached_db_gain = crate::level::db_to_gain(db);
+        }
+        self.cached_db_gain
     }
 
     pub(crate) fn reset(&mut self) {
