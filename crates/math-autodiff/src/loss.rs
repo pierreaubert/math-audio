@@ -467,7 +467,8 @@ pub fn spectral_convergence_loss_backward<T: Scalar>(
         ndarray::azip!((g in &mut grad, p in &pred.data, t in &target.data) {
             let mag = p.norm();
             *g = if mag > T::zero() {
-                *p * ((mag - t.norm()) / (mag * num * den))
+                // Factor divisions so mag * num * den cannot underflow to 0 in f32.
+                (*p / mag) * (((mag - t.norm()) / num) / den)
             } else {
                 Complex::new(T::zero(), T::zero())
             };
@@ -531,7 +532,8 @@ pub fn log_magnitude_loss_backward<T: Scalar>(
         let mag = p.norm();
         *g = if mag > T::zero() {
             let diff = (mag + eps).ln() - (t.norm() + eps).ln();
-            *p * (scale * diff / (mag * (mag + eps)))
+            // Factor divisions so mag * (mag + eps) cannot underflow to 0 in f32.
+            (*p / mag) * (scale * diff / (mag + eps))
         } else {
             Complex::new(T::zero(), T::zero())
         };
@@ -571,19 +573,41 @@ fn validate_spectral_scales<T: Scalar>(
 ///
 /// Returns an error if the tensors have different shapes, are empty, if
 /// `scales` is empty, or if any scale is zero.
+fn spectral_axis_dims(shape: &[usize]) -> (usize, usize, usize) {
+    match shape.len() {
+        0 => (1, 0, 1),
+        1 => (1, shape[0], 1),
+        2 => (1, shape[0], shape[1]),
+        _ => (shape[0], shape[1], shape[2..].iter().product()),
+    }
+}
+
 pub fn multi_scale_spectral_loss<T: Scalar>(
     pred: &DiffTensor<T>,
     target: &DiffTensor<T>,
     scales: &[usize],
 ) -> Result<T, AutodiffError> {
     validate_spectral_scales(pred, target, scales)?;
+    let (batch, n_bins, channels) = spectral_axis_dims(pred.data.shape());
     let pred_mag: Vec<T> = pred.data.iter().map(|c| c.norm()).collect();
     let target_mag: Vec<T> = target.data.iter().map(|c| c.norm()).collect();
-    let total: T = scales
-        .iter()
-        .map(|&s| pooled_magnitude_mse(&pred_mag, &target_mag, s))
-        .sum();
-    Ok(total / fconst::<T>(scales.len() as f64))
+    let mut slice_pred = vec![T::zero(); n_bins];
+    let mut slice_target = vec![T::zero(); n_bins];
+    let mut total = T::zero();
+    let n_slices = batch * channels;
+    for b in 0..batch {
+        for c in 0..channels {
+            for bin in 0..n_bins {
+                let idx = (b * n_bins + bin) * channels + c;
+                slice_pred[bin] = pred_mag[idx];
+                slice_target[bin] = target_mag[idx];
+            }
+            for &s in scales {
+                total += pooled_magnitude_mse(&slice_pred, &slice_target, s);
+            }
+        }
+    }
+    Ok(total / fconst::<T>((scales.len() * n_slices) as f64))
 }
 
 fn pooled_magnitude_mse<T: Scalar>(pred_mag: &[T], target_mag: &[T], window: usize) -> T {
@@ -616,24 +640,38 @@ pub fn multi_scale_spectral_loss_backward<T: Scalar>(
 ) -> Result<DiffTensor<T>, AutodiffError> {
     validate_spectral_scales(pred, target, scales)?;
     let n = pred.data.len();
+    let (batch, n_bins, channels) = spectral_axis_dims(pred.data.shape());
     let pred_mag: Vec<T> = pred.data.iter().map(|c| c.norm()).collect();
     let target_mag: Vec<T> = target.data.iter().map(|c| c.norm()).collect();
-    // Accumulate per-bin dL/d|pred_i| over scales, then chain through the
-    // magnitude with one pass over the tensors.
+    // Accumulate per-bin dL/d|pred_i| over scales along the frequency axis for
+    // each independent (batch, channel) slice, then chain through |pred_i|.
     let mut dmag = vec![T::zero(); n];
+    let n_slices = fconst::<T>((batch * channels) as f64);
     let n_scales = fconst::<T>(scales.len() as f64);
-    for &window in scales {
-        let n_pools = n.div_ceil(window);
-        for pool in 0..n_pools {
-            let start = pool * window;
-            let end = (start + window).min(n);
-            let len = fconst::<T>((end - start) as f64);
-            let mean_pred: T = pred_mag[start..end].iter().copied().sum::<T>() / len;
-            let mean_target: T = target_mag[start..end].iter().copied().sum::<T>() / len;
-            let coeff = fconst::<T>(2.0) * (mean_pred - mean_target)
-                / (n_scales * fconst::<T>(n_pools as f64) * len);
-            for slot in &mut dmag[start..end] {
-                *slot += coeff;
+    for b in 0..batch {
+        for c in 0..channels {
+            for &window in scales {
+                let n_pools = n_bins.div_ceil(window);
+                for pool in 0..n_pools {
+                    let start = pool * window;
+                    let end = (start + window).min(n_bins);
+                    let len = fconst::<T>((end - start) as f64);
+                    let mut mean_pred = T::zero();
+                    let mut mean_target = T::zero();
+                    for bin in start..end {
+                        let idx = (b * n_bins + bin) * channels + c;
+                        mean_pred += pred_mag[idx];
+                        mean_target += target_mag[idx];
+                    }
+                    mean_pred /= len;
+                    mean_target /= len;
+                    let coeff = fconst::<T>(2.0) * (mean_pred - mean_target)
+                        / (n_slices * n_scales * fconst::<T>(n_pools as f64) * len);
+                    for bin in start..end {
+                        let idx = (b * n_bins + bin) * channels + c;
+                        dmag[idx] += coeff;
+                    }
+                }
             }
         }
     }
@@ -642,7 +680,7 @@ pub fn multi_scale_spectral_loss_backward<T: Scalar>(
     let mut grad = ndarray::ArrayD::<Complex<T>>::zeros(pred.data.raw_dim());
     ndarray::azip!((g in &mut grad, p in &pred.data, &d in &dmag_array) {
         let mag = p.norm();
-        *g = if mag > T::zero() { *p * (d / mag) } else { Complex::new(T::zero(), T::zero()) };
+        *g = if mag > T::zero() { (*p / mag) * d } else { Complex::new(T::zero(), T::zero()) };
     });
     Ok(DiffTensor::from_array(grad))
 }
