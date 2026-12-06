@@ -110,26 +110,25 @@ pub fn instantaneous_frequency(signal: &[f32], sample_rate: f32) -> Instantaneou
 
     let analytic = analytic_signal(signal);
 
-    // Compute instantaneous phase and unwrap
-    let phases: Vec<f32> = analytic.iter().map(|z| z.im.atan2(z.re)).collect();
-
-    // Unwrap phase
-    let unwrapped = unwrap_phase(&phases);
-
-    // Instantaneous frequency = sample_rate / (2*pi) * d(phase)/dt
+    // Instantaneous frequency = sample_rate / (2*pi) * arg(z[n] * conj(z[n-1])).
+    // Computing wrapped phase differences directly from adjacent analytic samples
+    // avoids f32 cumulative precision loss on long signals.
     let factor = sample_rate / (2.0 * std::f32::consts::PI);
+    let phase_diff = |prev: Complex<f32>, curr: Complex<f32>| -> f32 {
+        let re = curr.re * prev.re + curr.im * prev.im;
+        let im = curr.im * prev.re - curr.re * prev.im;
+        im.atan2(re)
+    };
     let mut frequencies = Vec::with_capacity(n);
     // First sample uses forward difference (same as second sample)
     // to avoid the undefined backward difference at index 0
     if n >= 2 {
-        let df0 = (unwrapped[1] - unwrapped[0]) * factor;
-        frequencies.push(df0);
+        frequencies.push(phase_diff(analytic[0], analytic[1]) * factor);
     } else {
         frequencies.push(0.0);
     }
     for i in 1..n {
-        let df = (unwrapped[i] - unwrapped[i - 1]) * factor;
-        frequencies.push(df);
+        frequencies.push(phase_diff(analytic[i - 1], analytic[i]) * factor);
     }
 
     // Instantaneous amplitude = |z(n)|
@@ -145,6 +144,7 @@ pub fn instantaneous_frequency(signal: &[f32], sample_rate: f32) -> Instantaneou
 }
 
 /// Unwrap phase to remove 2*pi discontinuities.
+#[cfg(test)]
 fn unwrap_phase(phases: &[f32]) -> Vec<f32> {
     let mut unwrapped = Vec::with_capacity(phases.len());
     if phases.is_empty() {
