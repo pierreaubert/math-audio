@@ -511,10 +511,14 @@ where
             }
             let f0 = self.energy(&x0c);
             nfev += 1;
-            // find current best
-            let (best_idx, _best_f) = argmin(&energies);
-            pop.row_mut(best_idx).assign(&x0c.view());
-            energies[best_idx] = f0;
+            // Overwrite the worst initial member rather than discarding the best sample.
+            let worst_idx = energies
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map_or(0, |(idx, _)| idx);
+            pop.row_mut(worst_idx).assign(&x0c.view());
+            energies[worst_idx] = f0;
         }
 
         let (mut best_idx, mut best_f, mut best_x) = if let Some(state) = resume {

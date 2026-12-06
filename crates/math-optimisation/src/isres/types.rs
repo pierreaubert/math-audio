@@ -25,6 +25,9 @@ pub(super) fn max_violation_of(x: &Array1<f64>, constraints: &[IsresConstraint])
     let mut worst = 0.0_f64;
     for c in constraints {
         let v = (c.fun)(x);
+        if !v.is_finite() {
+            return f64::INFINITY;
+        }
         if v > worst {
             worst = v;
         }

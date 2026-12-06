@@ -215,6 +215,13 @@ where
 
         // --- Trial step with bounds projection ---
         let x_trial = project(&(&x + &delta), bounds);
+        let actual_step = &x_trial - &x;
+        let step_norm_sq: f64 = actual_step.iter().map(|v| v * v).sum();
+        if step_norm_sq <= 1e-30 {
+            success = true;
+            message = "converged: projected step is zero on active bounds".to_string();
+            break;
+        }
         let r_trial = residual_fn(&x_trial);
         nfev += 1;
 
@@ -227,17 +234,17 @@ where
 
         let f_trial = weighted_sos(&r_trial, &w);
 
-        // --- Gain ratio ---
-        // Model reduction for f(x) = r^T W r with step δ solving (JTWJ + λD)δ = −jtwr:
-        //   pred = δ^T JTWJ δ + 2λ δ^T D δ
+        // --- Gain ratio using the projected step `s = x_trial - x` ---
+        // Quadratic model reduction for f(x) = r^T W r:
+        //   pred = -2 s^T (J^T W r) - s^T (J^T W J) s
         let pred: f64 = {
             let mut p = 0.0;
             for j in 0..n_params {
-                let mut jtwj_delta_j = 0.0;
+                let mut jtwj_s_j = 0.0;
                 for k in 0..n_params {
-                    jtwj_delta_j += jtwj[[j, k]] * delta[k];
+                    jtwj_s_j += jtwj[[j, k]] * actual_step[k];
                 }
-                p += delta[j] * jtwj_delta_j + 2.0 * lambda * diag[j] * delta[j] * delta[j];
+                p += -2.0 * actual_step[j] * jtwr[j] - actual_step[j] * jtwj_s_j;
             }
             p
         };

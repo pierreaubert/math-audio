@@ -288,13 +288,20 @@ where
             order[..eval_budget].sort_by(|&a, &b| funs[a].total_cmp(&funs[b]));
         }
         let mu_used = coeffs.mu.min(eval_budget);
+        let weight_sum: f64 = coeffs.weights.iter().take(mu_used).sum();
+        let weight_inv = if weight_sum > 0.0 {
+            1.0 / weight_sum
+        } else {
+            1.0
+        };
 
-        // Recombine parents into the new mean.
+        // Recombine parents into the new mean (renormalizing when truncated by maxeval).
         mean.fill(0.0);
         for (&idx, &w) in order.iter().zip(coeffs.weights.iter()).take(mu_used) {
+            let wn = w * weight_inv;
             let y_i = &y_pool[idx];
             for j in 0..n {
-                mean[j] += w * y_i[j];
+                mean[j] += wn * y_i[j];
             }
         }
         clamp_unit_vector_inplace(&mut mean);
