@@ -65,12 +65,26 @@ fn raw_to_tau_derivative<T: Scalar>(raw: T) -> T {
 /// Bins between exact re-anchors in [`delay_response`]'s recurrence.
 const RECURRENCE_ANCHOR_BINS: usize = 256;
 
-/// Build the complex delay frequency response for one delay value.
+fn alias_ln_gamma<T: Scalar>(alias_decay_db: T, nfft: usize) -> T {
+    if alias_decay_db == T::zero() {
+        T::zero()
+    } else {
+        -alias_decay_db.abs() * fconst::<T>(std::f64::consts::LN_10 / 20.0)
+            / fconst::<T>(nfft as f64)
+    }
+}
+
+/// Build the complex delay frequency response for one delay value on the
+/// damped circle `|z| = gamma^{-1}` (`H_k(tau) = gamma^tau * exp(-j*2*pi*k*tau/nfft)`).
 ///
 /// Uses a complex-exponential recurrence (`h[k+1] = h[k] * step`) instead of
 /// one `cos`/`sin` pair per bin, re-anchoring to an exact evaluation every
 /// [`RECURRENCE_ANCHOR_BINS`] bins so floating-point drift stays bounded.
-fn delay_response<T: Scalar>(tau: T, nfft: usize) -> Result<Vec<Complex<T>>, AutodiffError> {
+fn delay_response<T: Scalar>(
+    tau: T,
+    nfft: usize,
+    alias_decay_db: T,
+) -> Result<Vec<Complex<T>>, AutodiffError> {
     if nfft == 0 {
         return Err(AutodiffError::Message(
             "Delay: nfft must be greater than 0".to_string(),
@@ -78,15 +92,16 @@ fn delay_response<T: Scalar>(tau: T, nfft: usize) -> Result<Vec<Complex<T>>, Aut
     }
     let n_bins = nfft / 2 + 1;
     let scale = fconst::<T>(-2.0 * std::f64::consts::PI) / fconst::<T>(nfft as f64);
+    let amp = (alias_ln_gamma(alias_decay_db, nfft) * tau).exp();
     let step_phase = scale * tau;
     let step = Complex::new(step_phase.cos(), step_phase.sin());
     let mut response = Vec::with_capacity(n_bins);
-    let mut current = Complex::new(T::one(), T::zero());
+    let mut current = Complex::new(amp, T::zero());
     for bin in 0..n_bins {
         if bin % RECURRENCE_ANCHOR_BINS == 0 {
             // Re-anchor: exact evaluation kills accumulated recurrence error.
             let phase = scale * fconst::<T>(bin as f64) * tau;
-            current = Complex::new(phase.cos(), phase.sin());
+            current = Complex::new(amp * phase.cos(), amp * phase.sin());
         }
         response.push(current);
         current *= step;
@@ -99,6 +114,7 @@ struct DelayResponseCache<T> {
     hash: u64,
     shape: Vec<usize>,
     tau_min_bits: u64,
+    alias_decay_bits: u64,
     responses: Vec<Vec<Complex<T>>>,
 }
 
@@ -107,6 +123,7 @@ fn with_cached_delay_responses<T: Scalar, R>(
     param: &ArrayD<T>,
     nfft: usize,
     tau_min: T,
+    alias_decay_db: T,
     operation: impl FnOnce(&[Vec<Complex<T>>]) -> R,
 ) -> Result<R, AutodiffError> {
     let mut hash = fnv1a_init();
@@ -124,22 +141,25 @@ fn with_cached_delay_responses<T: Scalar, R>(
     }
     let shape = param.shape().to_vec();
     let tau_min_bits = tau_min.hash_bits();
+    let alias_decay_bits = alias_decay_db.hash_bits();
     let mut cached = cache.borrow_mut();
     let stale = cached.as_ref().is_none_or(|entry| {
         entry.hash != hash
             || entry.shape != shape
             || entry.tau_min_bits != tau_min_bits
+            || entry.alias_decay_bits != alias_decay_bits
             || entry.responses.len() != param.len()
     });
     if stale {
         let responses = param
             .iter()
-            .map(|&raw| delay_response(raw_to_tau(raw, tau_min), nfft))
+            .map(|&raw| delay_response(raw_to_tau(raw, tau_min), nfft, alias_decay_db))
             .collect::<Result<Vec<_>, _>>()?;
         *cached = Some(DelayResponseCache {
             hash,
             shape,
             tau_min_bits,
+            alias_decay_bits,
             responses,
         });
     }
@@ -221,6 +241,8 @@ pub struct Delay<T = f64> {
     pub n_out: usize,
     pub n_in: usize,
     pub tau_min: T,
+    /// Anti-aliasing radial decay in dB (`0.0` = unit circle).
+    pub alias_decay_db: T,
     pub param: ArrayD<T>,
     pub param_grad: ArrayD<T>,
     response_cache: RefCell<Option<DelayResponseCache<T>>>,
@@ -253,10 +275,19 @@ impl<T: Scalar> Delay<T> {
             n_out,
             n_in,
             tau_min,
+            alias_decay_db: T::zero(),
             param: ArrayD::zeros(IxDyn(&[n_out, n_in])),
             param_grad: ArrayD::zeros(IxDyn(&[n_out, n_in])),
             response_cache: RefCell::new(None),
         })
+    }
+
+    /// Set the anti-aliasing radial decay in dB so `Delay` evaluates on the
+    /// exact same `|z| = gamma^{-1}` circle as `FftAntiAlias` and `SosFilter`.
+    #[must_use]
+    pub const fn with_alias_decay_db(mut self, alias_decay_db: T) -> Self {
+        self.alias_decay_db = alias_decay_db;
+        self
     }
 
     fn n_bins(&self) -> usize {
@@ -309,6 +340,7 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
             &self.param,
             self.nfft,
             self.tau_min,
+            self.alias_decay_db,
             |responses| {
                 if input_shape.len() == 3
                     && let Some(input_data) = input.data.as_slice()
@@ -393,6 +425,7 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
         }
 
         let scale = fconst::<T>(-2.0 * std::f64::consts::PI) / fconst::<T>(self.nfft as f64);
+        let ln_gamma = alias_ln_gamma(self.alias_decay_db, self.nfft);
         reset_buffer(grad_input_out, input_shape);
         let grad_input = &mut grad_input_out.data;
 
@@ -401,6 +434,7 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
             &self.param,
             self.nfft,
             self.tau_min,
+            self.alias_decay_db,
             |responses| {
                 if input_shape.len() == 3
                     && grad_shape.len() == 3
@@ -421,7 +455,7 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
                                     let x = input_data[frame * n_in + in_ch];
                                     let g = grad_data[frame * n_out + out_ch];
                                     let dh_dtau = h_val
-                                        * Complex::new(T::zero(), scale * fconst::<T>(bin as f64));
+                                        * Complex::new(ln_gamma, scale * fconst::<T>(bin as f64));
                                     accum += (g * x.conj() * dh_dtau.conj()).re;
                                     grad_input_data[frame * n_in + in_ch] += g * h_val.conj();
                                 }
@@ -439,7 +473,7 @@ impl<T: Scalar> DiffModule<T> for Delay<T> {
 
                         for (bin, &h_val) in h.iter().enumerate() {
                             let dh_dtau =
-                                h_val * Complex::new(T::zero(), scale * fconst::<T>(bin as f64));
+                                h_val * Complex::new(ln_gamma, scale * fconst::<T>(bin as f64));
 
                             let input_slice = input.data.index_axis(Axis(1), bin);
                             let input_bin = input_slice.index_axis(Axis(1), in_ch);
@@ -574,6 +608,7 @@ impl<T: Scalar> DiffModule<T> for ParallelDelay<T> {
             &self.param,
             self.nfft,
             self.tau_min,
+            T::zero(),
             |responses| {
                 for (ch, response) in responses.iter().take(n_channels).enumerate() {
                     for (bin, &h_val) in response.iter().enumerate() {
@@ -632,6 +667,7 @@ impl<T: Scalar> DiffModule<T> for ParallelDelay<T> {
             &self.param,
             self.nfft,
             self.tau_min,
+            T::zero(),
             |responses| {
                 for ch in 0..n_channels {
                     let raw = param[ch];
