@@ -113,8 +113,11 @@ pub fn fdw_complex_half_spectrum(
     if sample_rate <= 0.0 || !sample_rate.is_finite() {
         return Err("sample_rate must be positive and finite".to_string());
     }
+    const ANCHOR_STRIDE: usize = 256;
     let num_bins = fft_size / 2 + 1;
     let mut out = Vec::with_capacity(num_bins);
+    let center = direct_sample.min(ir.len() - 1) as isize;
+    let ir_len = ir.len() as isize;
     for bin in 0..num_bins {
         let freq = bin as f64 * sample_rate / fft_size as f64;
         // At DC (bin 0) cycles/freq is infinite, so the clamp selects
@@ -122,18 +125,27 @@ pub fn fdw_complex_half_spectrum(
         // same Hann-windowed segment around `direct_sample` as all other bins.
         let window_ms = ((cycles / freq) * 1000.0).clamp(min_window_ms, max_window_ms);
         let half = ((window_ms / 1000.0) * sample_rate * 0.5).round().max(1.0) as isize;
-        let center = direct_sample.min(ir.len() - 1) as isize;
+        let d_start = (-half).max(-center);
+        let d_end = half.min(ir_len - 1 - center);
         let mut sum = Complex64::new(0.0, 0.0);
-        for delta in -half..=half {
-            let idx = center + delta;
-            if idx < 0 || idx >= ir.len() as isize {
-                continue;
+        if d_start <= d_end {
+            let phase_step_rad = -2.0 * PI * bin as f64 / fft_size as f64;
+            let phase_step = Complex64::from_polar(1.0, phase_step_rad);
+            let win_step_rad = PI / half as f64;
+            let win_step = Complex64::from_polar(1.0, win_step_rad);
+            let mut phase_phasor = Complex64::new(1.0, 0.0);
+            let mut win_phasor = Complex64::new(1.0, 0.0);
+            for (step_idx, delta) in (d_start..=d_end).enumerate() {
+                let idx = (center + delta) as usize;
+                if step_idx % ANCHOR_STRIDE == 0 {
+                    phase_phasor = Complex64::from_polar(1.0, phase_step_rad * idx as f64);
+                    win_phasor = Complex64::from_polar(1.0, win_step_rad * delta as f64);
+                }
+                let w = 0.5 + 0.5 * win_phasor.re;
+                sum += phase_phasor * (ir[idx] * w);
+                phase_phasor *= phase_step;
+                win_phasor *= win_step;
             }
-            let t = idx as f64 / sample_rate;
-            let phase = -2.0 * PI * freq * t;
-            let x = delta as f64 / half as f64;
-            let w = 0.5 + 0.5 * (PI * x).cos();
-            sum += Complex64::from_polar(ir[idx as usize] * w, phase);
         }
         out.push(sum);
     }

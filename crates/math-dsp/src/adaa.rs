@@ -34,6 +34,8 @@ pub struct Adaa1 {
     ad1: fn(f64) -> f64,
     /// Previous input sample
     x_prev: f64,
+    /// Cached AD1(x_prev) to avoid evaluating ad1 twice per sample
+    ad1_prev: f64,
 }
 
 impl Adaa1 {
@@ -43,6 +45,7 @@ impl Adaa1 {
             f,
             ad1,
             x_prev: 0.0,
+            ad1_prev: ad1(0.0),
         }
     }
 
@@ -51,7 +54,10 @@ impl Adaa1 {
     pub fn process(&mut self, x: f32) -> f32 {
         let x = x as f64;
         let x_prev = self.x_prev;
+        let ad1_prev = self.ad1_prev;
+        let ad1_x = (self.ad1)(x);
         self.x_prev = x;
+        self.ad1_prev = ad1_x;
 
         let diff = x - x_prev;
         if diff.abs() < EPSILON {
@@ -59,7 +65,7 @@ impl Adaa1 {
             (self.f)((x + x_prev) * 0.5) as f32
         } else {
             // ADAA1: (AD1(x) - AD1(x_prev)) / (x - x_prev)
-            (((self.ad1)(x) - (self.ad1)(x_prev)) / diff) as f32
+            ((ad1_x - ad1_prev) / diff) as f32
         }
     }
 
@@ -74,6 +80,7 @@ impl Adaa1 {
     /// Reset state.
     pub fn reset(&mut self) {
         self.x_prev = 0.0;
+        self.ad1_prev = (self.ad1)(0.0);
     }
 }
 
