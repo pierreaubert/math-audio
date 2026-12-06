@@ -60,7 +60,10 @@ fn prototype_table(ratio: f64) -> Vec<f64> {
         .enumerate()
     {
         let frac = p as f64 / RESAMPLE_PHASES as f64;
-        for (t, tap) in row.iter_mut().enumerate() {
+        // Store taps in ascending input-index order so the inner dot product
+        // reads contiguous `&input[start..start + RESAMPLE_TAPS]` for SIMD.
+        for (idx, tap) in row.iter_mut().enumerate() {
+            let t = RESAMPLE_TAPS - 1 - idx;
             let x = t as f64 - center + frac;
             let sinc = if x.abs() < 1e-12 {
                 cutoff
@@ -161,25 +164,31 @@ impl CommonClockResampler {
             return None;
         }
         let center = ((RESAMPLE_TAPS - 1) / 2) as i64;
-        let at = |n: i64| {
-            if n < 0 || n >= input.len() as i64 {
-                0.0
-            } else {
-                f64::from(input[n as usize])
-            }
-        };
+        let input_len_i64 = input.len() as i64;
         for (m, sample) in output.iter_mut().enumerate() {
             let n = m as f64 * self.ratio + offset_samples;
             let floor = n.floor();
             let phase_position = (n - floor) * RESAMPLE_PHASES as f64;
             let phase = (phase_position.floor() as usize).min(RESAMPLE_PHASES - 1);
             let mix = phase_position - phase as f64;
+            let one_minus_mix = 1.0 - mix;
             let base = floor as i64;
             let lo = &self.table[phase * RESAMPLE_TAPS..(phase + 1) * RESAMPLE_TAPS];
             let hi = &self.table[(phase + 1) * RESAMPLE_TAPS..(phase + 2) * RESAMPLE_TAPS];
+            let start = base - center;
             let mut sum = 0.0;
-            for (tap, (&lo, &hi)) in lo.iter().zip(hi).enumerate() {
-                sum += (lo * (1.0 - mix) + hi * mix) * at(base - tap as i64 + center);
+            if start >= 0 && start + RESAMPLE_TAPS as i64 <= input_len_i64 {
+                let slice = &input[start as usize..start as usize + RESAMPLE_TAPS];
+                for ((&x, &l), &h) in slice.iter().zip(lo.iter()).zip(hi.iter()) {
+                    sum += (l * one_minus_mix + h * mix) * f64::from(x);
+                }
+            } else {
+                for (tap, (&l, &h)) in lo.iter().zip(hi.iter()).enumerate() {
+                    let idx = start + tap as i64;
+                    if idx >= 0 && idx < input_len_i64 {
+                        sum += (l * one_minus_mix + h * mix) * f64::from(input[idx as usize]);
+                    }
+                }
             }
             *sample = sum as f32;
         }

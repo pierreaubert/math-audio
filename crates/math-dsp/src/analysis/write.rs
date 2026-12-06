@@ -64,8 +64,9 @@ pub fn write_analysis_csv(
         return Err("Cannot write CSV: Analysis result has no frequency points!".to_string());
     }
 
-    let mut file =
+    let file =
         File::create(output_path).map_err(|e| format!("Failed to create CSV file: {}", e))?;
+    let mut file = std::io::BufWriter::with_capacity(64 * 1024, file);
 
     // Write header with all metrics
     writeln!(
