@@ -10,6 +10,7 @@ pub mod dual;
 pub mod error;
 pub mod fft;
 pub mod gain;
+pub mod graph;
 pub mod iir;
 pub mod implicit;
 pub mod loss;
