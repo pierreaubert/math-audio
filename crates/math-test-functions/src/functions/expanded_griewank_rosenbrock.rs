@@ -17,8 +17,8 @@ pub fn expanded_griewank_rosenbrock(x: &Array1<f64>) -> f64 {
         // Rosenbrock component
         let rosenbrock = 100.0 * (xi.powi(2) - xi_plus_1).powi(2) + (xi - 1.0).powi(2);
 
-        // Griewank transformation of Rosenbrock
-        let griewank_part = rosenbrock / 4000.0 - (rosenbrock).cos() + 1.0;
+        // Griewank transformation of Rosenbrock: F8(F2) = F2^2 / 4000 - cos(F2) + 1
+        let griewank_part = (rosenbrock * rosenbrock) / 4000.0 - rosenbrock.cos() + 1.0;
 
         sum += griewank_part;
     }

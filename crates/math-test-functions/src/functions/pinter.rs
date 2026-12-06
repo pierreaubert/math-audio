@@ -18,12 +18,12 @@ pub fn pinter(x: &Array1<f64>) -> f64 {
         let x_prev = if i == 0 { x[n - 1] } else { x[i - 1] };
         let x_next = if i == n - 1 { x[0] } else { x[i + 1] };
 
-        let ai = x_prev * xi.sin() + (x_next - xi).sin();
+        let ai = x_prev * xi.sin() + x_next.sin();
         let bi = x_prev.powi(2) - 2.0 * xi + 3.0 * x_next - xi.cos() + 1.0;
 
         sum1 += ii * xi.powi(2);
-        sum2 += 20.0 * ii * ai.powi(2).sin();
-        sum3 += ii * (1.0 + ii).ln() * bi.powi(2);
+        sum2 += 20.0 * ii * ai.sin().powi(2);
+        sum3 += ii * (1.0 + ii * bi.powi(2)).log10();
     }
 
     sum1 + sum2 + sum3

@@ -14,7 +14,7 @@ pub fn katsuura(x: &Array1<f64>) -> f64 {
         // Limit j to prevent overflow, 20 is sufficient for precision
         for j in 1..=20 {
             let power2j = (2.0_f64).powi(j);
-            let term = (power2j * xi).abs() - (power2j * xi).round().abs();
+            let term = (power2j * xi - (power2j * xi).round()).abs();
             sum += term / power2j;
         }
         product *= 1.0 + (i + 1) as f64 * sum;

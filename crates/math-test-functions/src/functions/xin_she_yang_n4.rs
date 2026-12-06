@@ -6,9 +6,10 @@ use ndarray::Array1;
 /// Global minimum: f(x) = -1 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-10, 10]
 pub fn xin_she_yang_n4(x: &Array1<f64>) -> f64 {
-    let sum_sin_sq: f64 = x.iter().map(|&xi| xi.powi(2).sin()).sum();
+    let sum_sin_sq: f64 = x.iter().map(|&xi| xi.sin().powi(2)).sum();
     let sum_squares: f64 = x.iter().map(|&xi| xi.powi(2)).sum();
-    (sum_sin_sq - (-sum_squares).exp()) * (-sum_squares.sin().powi(2)).exp()
+    let sum_sin_sqrt: f64 = x.iter().map(|&xi| xi.abs().sqrt().sin().powi(2)).sum();
+    (sum_sin_sq - (-sum_squares).exp()) * (-sum_sin_sqrt).exp()
 }
 #[cfg(test)]
 mod tests {
