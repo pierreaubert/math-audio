@@ -65,10 +65,19 @@ pub(super) fn finalize_impulse_response(
         final_ir = ir[..n_taps].to_vec();
     }
 
-    // Apply window
-    let window = generate_window(n_taps, *window_type, 0.0);
-    for (x, w) in final_ir.iter_mut().zip(window.iter()) {
-        *x *= w;
+    // Apply window: linear-phase IRs peak at n_taps / 2 (symmetric two-sided window),
+    // while minimum-phase IRs peak at index 0 and require a right-half causal window
+    // starting at 1.0 so the main impulse is not zeroed out.
+    if phase == FirPhase::Linear {
+        let window = generate_window(n_taps, *window_type, 0.0);
+        for (x, w) in final_ir.iter_mut().zip(window.iter()) {
+            *x *= w;
+        }
+    } else if n_taps > 0 {
+        let full_window = generate_window(2 * n_taps - 1, *window_type, 0.0);
+        for (x, w) in final_ir.iter_mut().zip(full_window[n_taps - 1..].iter()) {
+            *x *= w;
+        }
     }
 
     // Apply pre-ringing suppression if configured
