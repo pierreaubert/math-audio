@@ -7,6 +7,7 @@
 
 use ndarray::{ArrayD, IxDyn};
 
+use crate::dual::Dual;
 use crate::error::AutodiffError;
 use crate::iir::response::BasisCache;
 use crate::iir::sos_filter::SosFilter;
@@ -60,16 +61,34 @@ fn peak_coefficient_gain_derivatives<T: Scalar>(
     if !(fconst::<T>(MIN_LINEAR_GAIN)..fconst::<T>(MAX_LINEAR_GAIN)).contains(&linear_gain) {
         return ([T::zero(); 3], [T::zero(); 3]);
     }
-    let step = T::epsilon().cbrt() * linear_gain.abs().max(T::one());
-    let (b_plus, a_plus) = peak_coefficients(fc, q, fs, linear_gain + step);
-    let (b_minus, a_minus) = peak_coefficients(fc, q, fs, linear_gain - step);
-    let mut db = [T::zero(); 3];
-    let mut da = [T::zero(); 3];
-    for tap in 0..3 {
-        db[tap] = (b_plus[tap] - b_minus[tap]) / (fconst::<T>(2.0) * step);
-        da[tap] = (a_plus[tap] - a_minus[tap]) / (fconst::<T>(2.0) * step);
+    // Exact forward-mode Dual differentiation w.r.t. linear_gain:
+    // A = 10^(gain_db / 40) = sqrt(linear_gain).
+    let g_d = Dual::<f64, 1>::variable(to_f64(linear_gain), 0);
+    let a = g_d.sqrt();
+    let omega = 2.0 * std::f64::consts::PI * to_f64(fc) / to_f64(fs);
+    let (sn, cs) = omega.sin_cos();
+    let alpha = Dual::constant(sn / (2.0 * to_f64(q).max(1.0e-2)));
+    let one = Dual::one();
+    let neg_two_cs = Dual::constant(-2.0 * cs);
+
+    let a0 = one + alpha / a;
+    if a0.val.abs() < 1e-15 {
+        return ([T::zero(); 3], [T::zero(); 3]);
     }
-    (db, da)
+    let b0 = (one + alpha * a) / a0;
+    let b1 = neg_two_cs / a0;
+    let b2 = (one - alpha * a) / a0;
+    let a1 = neg_two_cs / a0;
+    let a2 = (one - alpha / a) / a0;
+
+    (
+        [
+            fconst::<T>(b0.eps[0]),
+            fconst::<T>(b1.eps[0]),
+            fconst::<T>(b2.eps[0]),
+        ],
+        [T::zero(), fconst::<T>(a1.eps[0]), fconst::<T>(a2.eps[0])],
+    )
 }
 
 /// Fixed-frequency bank of peaking biquads at ISO octave center frequencies.
