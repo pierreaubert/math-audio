@@ -172,6 +172,53 @@ impl<T: FilterFloat> Biquad<T> {
         biquad
     }
 
+    /// Creates a 1st-order bilinear-transform Butterworth lowpass section (`b2 = a2 = 0`).
+    ///
+    /// Used for the real pole of odd-order Butterworth cascades so the `-3.01 dB`
+    /// cutoff and 6 dB/oct rolloff are exact.
+    pub fn new_first_order_lowpass(freq: T, srate: T) -> Self {
+        Self::new_first_order(BiquadFilterType::Lowpass, freq, srate)
+    }
+
+    /// Creates a 1st-order bilinear-transform Butterworth highpass section (`b2 = a2 = 0`).
+    ///
+    /// Used for the real pole of odd-order Butterworth cascades so the `-3.01 dB`
+    /// cutoff and 6 dB/oct rolloff are exact.
+    pub fn new_first_order_highpass(freq: T, srate: T) -> Self {
+        Self::new_first_order(BiquadFilterType::Highpass, freq, srate)
+    }
+
+    fn new_first_order(filter_type: BiquadFilterType, freq: T, srate: T) -> Self {
+        let mut biquad = Self::new(filter_type, freq, srate, lit(0.5), T::zero());
+        let zero = T::zero();
+        let one = T::one();
+        let four: T = lit(4.0);
+        let k = (T::PI() * biquad.freq / biquad.srate).tan();
+        let denom = k + one;
+        match filter_type {
+            BiquadFilterType::Lowpass => {
+                biquad.b0 = k / denom;
+                biquad.b1 = k / denom;
+                biquad.b2 = zero;
+            }
+            BiquadFilterType::Highpass => {
+                biquad.b0 = one / denom;
+                biquad.b1 = -one / denom;
+                biquad.b2 = zero;
+            }
+            _ => unreachable!("new_first_order only supports Lowpass/Highpass"),
+        }
+        biquad.a1 = (k - one) / denom;
+        biquad.a2 = zero;
+        biquad.r_up0 = (biquad.b0 + biquad.b1).powi(2);
+        biquad.r_up1 = -four * biquad.b0 * biquad.b1;
+        biquad.r_up2 = zero;
+        biquad.r_dw0 = (one + biquad.a1).powi(2);
+        biquad.r_dw1 = -four * biquad.a1;
+        biquad.r_dw2 = zero;
+        biquad
+    }
+
     /// Creates a new Biquad filter with validation.
     ///
     /// Unlike [`new`](Self::new), this method returns an error for invalid parameters

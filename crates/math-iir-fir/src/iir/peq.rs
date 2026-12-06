@@ -360,10 +360,12 @@ pub fn peq_butterworth_lowpass(order: usize, freq: f64, srate: f64) -> Peq {
     q_values
         .into_iter()
         .map(|q| {
-            (
-                1.0,
-                Biquad::new(BiquadFilterType::Lowpass, freq, srate, q, 0.0),
-            )
+            let biquad = if q < 0.0 {
+                Biquad::new_first_order_lowpass(freq, srate)
+            } else {
+                Biquad::new(BiquadFilterType::Lowpass, freq, srate, q, 0.0)
+            };
+            (1.0, biquad)
         })
         .collect()
 }
@@ -383,10 +385,12 @@ pub fn peq_butterworth_highpass(order: usize, freq: f64, srate: f64) -> Peq {
     q_values
         .into_iter()
         .map(|q| {
-            (
-                1.0,
-                Biquad::new(BiquadFilterType::Highpass, freq, srate, q, 0.0),
-            )
+            let biquad = if q < 0.0 {
+                Biquad::new_first_order_highpass(freq, srate)
+            } else {
+                Biquad::new(BiquadFilterType::Highpass, freq, srate, q, 0.0)
+            };
+            (1.0, biquad)
         })
         .collect()
 }
