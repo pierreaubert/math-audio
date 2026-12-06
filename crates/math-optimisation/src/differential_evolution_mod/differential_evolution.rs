@@ -560,7 +560,10 @@ where
             })
         } else if matches!(
             self.config.strategy,
-            Strategy::AdaptiveBin | Strategy::AdaptiveExp
+            Strategy::AdaptiveBin
+                | Strategy::AdaptiveExp
+                | Strategy::LShadeBin
+                | Strategy::LShadeExp
         ) || self.config.adaptive.adaptive_mutation
         {
             Some(AdaptiveState::new(&self.config.adaptive))
@@ -1468,10 +1471,12 @@ where
             self.config.strategy,
             Strategy::LShadeBin | Strategy::LShadeExp
         );
-        let is_adaptive = matches!(
-            self.config.strategy,
-            Strategy::AdaptiveBin | Strategy::AdaptiveExp
-        ) || self.config.adaptive.adaptive_mutation;
+        let is_adaptive = is_lshade
+            || matches!(
+                self.config.strategy,
+                Strategy::AdaptiveBin | Strategy::AdaptiveExp
+            )
+            || self.config.adaptive.adaptive_mutation;
         let free_dimensions = self
             .lower
             .iter()
