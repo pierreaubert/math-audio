@@ -279,21 +279,20 @@ impl MicrophoneCompensation {
 
     /// Interpolate compensation value at a given frequency
     ///
-    /// Uses linear interpolation in the dB domain against log-frequency.
-    /// Returns 0.0 for frequencies outside the calibration range.
+    /// Uses linear interpolation in the dB domain against log-frequency,
+    /// clamping to the nearest endpoint outside the calibration range so
+    /// band edges (e.g. 19.95–20 kHz on UMIK files) do not exhibit vertical
+    /// cliffs to 0 dB.
     pub fn interpolate_at(&self, freq: f32) -> f32 {
         if self.frequencies.is_empty() || !freq.is_finite() || freq <= 0.0 {
             return 0.0;
         }
-        if freq < self.frequencies[0] || freq > self.frequencies[self.frequencies.len() - 1] {
-            log::warn!(
-                "[MicrophoneCompensation] {:.3} Hz is outside calibration range {:.3}..{:.3} Hz; applying 0 dB",
-                freq,
-                self.frequencies[0],
-                self.frequencies[self.frequencies.len() - 1]
-            );
-            // Outside calibration range - no compensation for the legacy API.
-            return 0.0;
+        if freq <= self.frequencies[0] {
+            return self.spl_db[0];
+        }
+        let last = self.frequencies.len() - 1;
+        if freq >= self.frequencies[last] {
+            return self.spl_db[last];
         }
 
         // Find the two nearest points

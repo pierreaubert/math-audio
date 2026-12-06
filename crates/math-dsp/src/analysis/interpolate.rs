@@ -26,7 +26,11 @@ pub(super) fn interpolate_log(x: &[f32], y: &[f32], x_new: &[f32]) -> Vec<f32> {
                 return y0;
             }
 
-            let t = (freq - x0) / (x1 - x0);
+            let t = if x0 > 0.0 && x1 > 0.0 && freq > 0.0 {
+                (freq.ln() - x0.ln()) / (x1.ln() - x0.ln())
+            } else {
+                (freq - x0) / (x1 - x0)
+            };
             y0 + t * (y1 - y0)
         })
         .collect()
@@ -59,7 +63,11 @@ pub(super) fn interpolate_log_phase(x: &[f32], phase_deg: &[f32], x_new: &[f32])
                 return phase_deg[idx - 1];
             }
 
-            let t = (freq - x0) / (x1 - x0);
+            let t = if x0 > 0.0 && x1 > 0.0 && freq > 0.0 {
+                (freq.ln() - x0.ln()) / (x1.ln() - x0.ln())
+            } else {
+                (freq - x0) / (x1 - x0)
+            };
 
             // Circular interpolation: find shortest arc between the two angles
             let p0 = phase_deg[idx - 1];
