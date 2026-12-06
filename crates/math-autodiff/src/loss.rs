@@ -560,6 +560,15 @@ fn validate_spectral_scales<T: Scalar>(
     Ok(())
 }
 
+fn spectral_axis_dims(shape: &[usize]) -> (usize, usize, usize) {
+    match shape.len() {
+        0 => (1, 0, 1),
+        1 => (1, shape[0], 1),
+        2 => (1, shape[0], shape[1]),
+        _ => (shape[0], shape[1], shape[2..].iter().product()),
+    }
+}
+
 /// Multi-scale magnitude-spectrum MSE.
 ///
 /// For each pooling window `s` in `scales`, the magnitude spectra are averaged
@@ -573,15 +582,6 @@ fn validate_spectral_scales<T: Scalar>(
 ///
 /// Returns an error if the tensors have different shapes, are empty, if
 /// `scales` is empty, or if any scale is zero.
-fn spectral_axis_dims(shape: &[usize]) -> (usize, usize, usize) {
-    match shape.len() {
-        0 => (1, 0, 1),
-        1 => (1, shape[0], 1),
-        2 => (1, shape[0], shape[1]),
-        _ => (shape[0], shape[1], shape[2..].iter().product()),
-    }
-}
-
 pub fn multi_scale_spectral_loss<T: Scalar>(
     pred: &DiffTensor<T>,
     target: &DiffTensor<T>,

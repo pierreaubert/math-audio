@@ -237,10 +237,9 @@ impl<T: FilterFloat> MultibandFirCrossover<T> {
         let pos = self.band_delay_pos[band_idx];
         let base = pos * self.channels;
         let buf = &mut self.band_delays[band_idx];
-        for ch in 0..self.channels {
-            dst[ch] = buf[base + ch];
-            buf[base + ch] = self.scratch_low[ch];
-        }
+        let slot = &mut buf[base..(base + self.channels)];
+        dst[..self.channels].copy_from_slice(slot);
+        slot.copy_from_slice(&self.scratch_low[..self.channels]);
         let next = pos + 1;
         self.band_delay_pos[band_idx] = if next == delay_frames { 0 } else { next };
     }

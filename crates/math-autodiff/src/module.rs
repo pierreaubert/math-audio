@@ -21,7 +21,7 @@ pub(crate) const fn fnv1a_init() -> u64 {
 ///
 /// Unlike byte-wise FNV-1a applied to a full `u64` (where bit 63 — the IEEE-754 `f64`
 /// sign bit — cannot propagate downward and cancels deterministically on any even
-/// number of sign flips), rotating and mixing with a SplitMix64 multiplier avalanches
+/// number of sign flips), rotating and mixing with a `SplitMix64` multiplier avalanches
 /// all 64 bits including the sign bit.
 #[inline]
 pub(crate) fn fnv1a_step(hash: u64, value: u64) -> u64 {
