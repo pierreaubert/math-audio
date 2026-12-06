@@ -65,12 +65,15 @@ pub fn suppress_pre_ringing(ir: &mut [f64], config: &PreRingingConfig, sample_ra
         if max_pre_samples == 0 || samples_before > max_pre_samples {
             // Beyond time limit (or zero time limit): fully suppress
             *sample = 0.0;
-        } else if sample.abs() > threshold_linear {
+        } else {
             // Use a time-varying cap: the audible threshold is allowed close
             // to the main impulse and fades smoothly to zero at the limit.
             let time_ratio = samples_before as f64 / max_pre_samples as f64;
             let fade = 0.5 * (1.0 + (std::f64::consts::PI * time_ratio).cos());
-            *sample = sample.signum() * threshold_linear * fade;
+            let limit = threshold_linear * fade;
+            if sample.abs() > limit {
+                *sample = sample.signum() * limit;
+            }
         }
     }
 }

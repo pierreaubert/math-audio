@@ -96,6 +96,12 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         lambda: T,
     ) -> Self {
         let zero = T::zero();
+        let max_lambda: T = lit(0.9999);
+        let lambda = if lambda.is_finite() {
+            lambda.clamp(-max_lambda, max_lambda)
+        } else {
+            zero
+        };
 
         let freq_warped = if lambda == zero {
             freq
