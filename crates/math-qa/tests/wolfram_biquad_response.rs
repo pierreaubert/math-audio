@@ -18,8 +18,8 @@ fn wolfram_biquad_response() {
         return;
     };
     assert_eq!(ref_json["case"], CASE_ID);
-    let freqs: Vec<f64> = serde_json::from_value(ref_json["freqs_hz"].clone()).unwrap();
-    let pairs: Vec<[f64; 2]> = serde_json::from_value(ref_json["response_re_im"].clone()).unwrap();
+    let freqs: [f64; 8] = serde_json::from_value(ref_json["freqs_hz"].clone()).unwrap();
+    let pairs: [[f64; 2]; 8] = serde_json::from_value(ref_json["response_re_im"].clone()).unwrap();
 
     let biquad = Biquad::new(
         BiquadFilterType::Lowpass,

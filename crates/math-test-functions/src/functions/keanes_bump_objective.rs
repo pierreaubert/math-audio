@@ -3,7 +3,7 @@
 use ndarray::Array1;
 
 /// Keane's bump function objective (for constrained optimization)
-/// Subject to constraints: x1*x2*x3*x4 >= 0.75 and sum(x_i) <= 7.5*n
+/// Subject to constraints: product(x_i) >= 0.75 and sum(x_i) <= 7.5*n
 /// Bounds: x_i in [0, 10]
 pub fn keanes_bump_objective(x: &Array1<f64>) -> f64 {
     let sum_cos4: f64 = x.iter().map(|&xi| xi.cos().powi(4)).sum();
@@ -29,7 +29,7 @@ mod tests {
     }
 
     #[test]
-    fn known_2d_minimum_matches_metadata() {
+    fn unconstrained_2d_reference_value() {
         let x = Array1::from(vec![1.393249, 0.0]);
         let value = keanes_bump_objective(&x);
         assert!((value - -0.673668).abs() < 1e-5, "got {value}");

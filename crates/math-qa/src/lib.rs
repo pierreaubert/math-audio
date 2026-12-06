@@ -66,6 +66,15 @@ pub fn assert_close(actual: f64, expected: f64, tol: f64, what: &str) {
     );
 }
 
+/// Compare a finite oracle result with its reference using relative error.
+pub fn assert_finite_close(actual: f64, expected: f64, tol: f64, what: &str) {
+    assert!(
+        actual.is_finite() && expected.is_finite() && tol.is_finite(),
+        "{what}: expected finite values, actual={actual} expected={expected} tolerance={tol}"
+    );
+    assert_close(actual, expected, tol, what);
+}
+
 /// Assert `|actual − expected| <= tol` (for near-zero quantities).
 pub fn assert_close_abs(actual: f64, expected: f64, tol: f64, what: &str) {
     let err = (actual - expected).abs();
@@ -558,6 +567,28 @@ mod tests {
             );
             restore_var("MATH_QA_GOLDEN_DIR", ambient);
         }
+    }
+
+    #[test]
+    fn finite_oracles_reject_nonfinite_values() {
+        for value in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert_close(value, value, 0.0, "infinite reference");
+        }
+        for (actual, expected, tolerance) in [
+            (f64::INFINITY, f64::INFINITY, 0.0),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0),
+            (f64::NAN, 1.0, 0.0),
+            (1.0, f64::NAN, 0.0),
+            (1.0, 2.0, f64::INFINITY),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| {
+                    assert_finite_close(actual, expected, tolerance, "finite oracle");
+                })
+                .is_err()
+            );
+        }
+        assert_finite_close(1.0, 1.0, 0.0, "finite oracle");
     }
 
     #[test]

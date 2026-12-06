@@ -5,7 +5,9 @@
 //! at the known zeros).
 
 use math_audio_test_functions::{ackley, rastrigin, rosenbrock, sphere};
-use math_qa::{QaResult, assert_close, assert_close_abs, emit_result, provenance, reference};
+use math_qa::{
+    QaResult, assert_close_abs, assert_finite_close, emit_result, provenance, reference,
+};
 use ndarray::Array1;
 
 const CASE: &str = "test_functions";
@@ -57,7 +59,7 @@ fn wolfram_test_functions() {
         if hand == 0.0 {
             assert_close_abs(rust, expected, TOL_ZERO_ABS, key);
         } else {
-            assert_close(rust, expected, TOL_REL, key);
+            assert_finite_close(rust, expected, TOL_REL, key);
             max_err = max_err.max(math_qa::rel_error(rust, expected));
         }
     }

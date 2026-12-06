@@ -47,12 +47,12 @@ fn wolfram_sti() {
     assert_eq!(ref_json["case"], CASE_ID);
 
     // The IEC Table A.1 constants must match the oracle.
-    let oracle_mod: Vec<f64> =
+    let oracle_mod: [f64; 14] =
         serde_json::from_value(ref_json["modulation_frequencies_hz"].clone()).unwrap();
-    let oracle_centers: Vec<f64> =
+    let oracle_centers: [f64; 7] =
         serde_json::from_value(ref_json["octave_centers_hz"].clone()).unwrap();
-    let oracle_alpha: Vec<f64> = serde_json::from_value(ref_json["alpha"].clone()).unwrap();
-    let oracle_beta: Vec<f64> = serde_json::from_value(ref_json["beta"].clone()).unwrap();
+    let oracle_alpha: [f64; 7] = serde_json::from_value(ref_json["alpha"].clone()).unwrap();
+    let oracle_beta: [f64; 6] = serde_json::from_value(ref_json["beta"].clone()).unwrap();
     for (actual, expected) in STI_MODULATION_FREQUENCIES_HZ.iter().zip(oracle_mod.iter()) {
         assert_close_abs(*actual, *expected, TOL_CONST, "modulation frequency");
     }
@@ -74,8 +74,8 @@ fn wolfram_sti() {
         let name: String = serde_json::from_value(entry["name"].clone()).unwrap();
         let tol_mtf: f64 = serde_json::from_value(entry["tolerance_mtf"].clone()).unwrap();
         let tol_sti: f64 = serde_json::from_value(entry["tolerance_sti"].clone()).unwrap();
-        let expected_mtf: Vec<Vec<f64>> = serde_json::from_value(entry["mtf"].clone()).unwrap();
-        let expected_mti: Vec<f64> = serde_json::from_value(entry["mti"].clone()).unwrap();
+        let expected_mtf: [[f64; 7]; 14] = serde_json::from_value(entry["mtf"].clone()).unwrap();
+        let expected_mti: [f64; 7] = serde_json::from_value(entry["mti"].clone()).unwrap();
         let expected_sti: f64 = serde_json::from_value(entry["sti"].clone()).unwrap();
 
         let ir = match entry["rt60_s"].as_f64() {

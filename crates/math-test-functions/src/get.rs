@@ -130,7 +130,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "binh_korn_constraint1".to_string(),
             bounds: vec![(0.0, 5.0), (0.0, 3.0)],
-            global_minima: vec![(vec![0.0, 0.0], 0.0)],
+            global_minima: vec![(vec![0.0, 0.0], -25.0)],
             inequality_constraints: vec![binh_korn_constraint1, binh_korn_constraint2],
             equality_constraints: vec![],
             description: "Binh-Korn constraints: x1^2 + x2^2 <= 25 and (x1-8)^2 + (x2+3)^2 >= 7.7"
@@ -160,7 +160,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
             name: "binh_korn_weighted".to_string(),
             bounds: vec![(0.0, 5.0), (0.0, 3.0)],
             global_minima: vec![],
-            inequality_constraints: vec![],
+            inequality_constraints: vec![binh_korn_constraint1, binh_korn_constraint2],
             equality_constraints: vec![],
             description: "Binh-Korn weighted function".to_string(),
             multimodal: false,
@@ -1148,8 +1148,8 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "keanes_bump_objective".to_string(),
             bounds: vec![(0.0, 10.0); 2],
-            global_minima: vec![(vec![1.393249, 0.0], -0.673668)],
-            inequality_constraints: vec![],
+            global_minima: vec![],
+            inequality_constraints: vec![keanes_bump_constraint1, keanes_bump_constraint2],
             equality_constraints: vec![],
             description: "Keane's Bump objective function".to_string(),
             multimodal: true,
@@ -1287,9 +1287,9 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         "mishras_bird_objective".to_string(),
         FunctionMetadata {
             name: "mishras_bird_objective".to_string(),
-            bounds: vec![(-10.0, 0.0); 2],
+            bounds: vec![(-10.0, 0.0), (-6.5, 0.0)],
             global_minima: vec![(vec![-3.1302468, -1.5821422], -106.7645367)],
-            inequality_constraints: vec![],
+            inequality_constraints: vec![mishras_bird_constraint],
             equality_constraints: vec![],
             description: "Mishra's Bird objective function".to_string(),
             multimodal: true,
@@ -2263,10 +2263,7 @@ mod tests {
         assert!(keanes_bump_constraint2(&keane) <= 0.0);
 
         let keane_short = Array1::from_vec(vec![1.0, 1.0]);
-        assert!(
-            keanes_bump_constraint1(&keane_short) > 0.0,
-            "missing Keane dimensions should violate product constraint"
-        );
+        assert!(keanes_bump_constraint1(&keane_short) <= 0.0);
 
         let mishra_center = Array1::from_vec(vec![-5.0, -5.0]);
         assert!(mishras_bird_constraint(&mishra_center) < 0.0);

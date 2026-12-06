@@ -39,6 +39,9 @@ pub enum ConvexHullError {
     #[error("Not enough vertices to form a hull (minimum 4 required)")]
     InsufficientVertices,
 
+    #[error("Vertex {index} has a non-finite coordinate")]
+    NonFiniteVertex { index: usize },
+
     #[error("Vertices are coplanar or collinear")]
     DegenerateConfiguration,
 
@@ -61,18 +64,23 @@ pub type Result<T> = std::result::Result<T, ConvexHullError>;
 /// - Degeneracy detection
 pub(crate) const EPSILON: f64 = 1e-10;
 
-/// Compute a scale-aware relative epsilon based on vertex coordinates
+/// Compute a distance tolerance from the extent of the input.
 pub(crate) fn compute_relative_epsilon(vertices: &[Vertex]) -> f64 {
-    if vertices.is_empty() {
+    let Some(first) = vertices.first() else {
         return EPSILON;
+    };
+    let mut min = *first;
+    let mut max = *first;
+    for v in &vertices[1..] {
+        min.x = min.x.min(v.x);
+        min.y = min.y.min(v.y);
+        min.z = min.z.min(v.z);
+        max.x = max.x.max(v.x);
+        max.y = max.y.max(v.y);
+        max.z = max.z.max(v.z);
     }
-    let max_coord = vertices.iter().fold(0.0f64, |max, v| {
-        max.max(v.x.abs()).max(v.y.abs()).max(v.z.abs())
-    });
-    // Use relative epsilon based on coordinate scale
-    // For coordinates around 1.0, this gives ~1e-10
-    // For coordinates around 1e8, this gives ~1e3
-    (max_coord * EPSILON).max(EPSILON)
+    let extent = (max.x - min.x).max(max.y - min.y).max(max.z - min.z);
+    (extent * EPSILON).max(f64::MIN_POSITIVE)
 }
 
 /// Deduplicate vertices, keeping the first occurrence of each unique point

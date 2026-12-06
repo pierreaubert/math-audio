@@ -33,15 +33,29 @@ pub fn fir_complex_response(taps: &[f64], freq_hz: f64, sample_rate: f64) -> Com
 /// The crossover plugin currently uses LR4 internally regardless of the
 /// configured type string, so this helper models two cascaded second-order
 /// Butterworth sections.
+///
+/// # Errors
+/// Returns an error for invalid sample rate, frequency, cutoff, or output mode.
 pub fn lr4_crossover_response(
     output: &str,
     cutoff_hz: f64,
     freq_hz: f64,
     sample_rate: f64,
 ) -> Result<Complex64, String> {
-    if cutoff_hz <= 0.0 || !cutoff_hz.is_finite() {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
         return Err(format!(
-            "crossover cutoff must be positive, got {cutoff_hz}"
+            "sample rate must be finite and positive, got {sample_rate}"
+        ));
+    }
+    let nyquist = sample_rate / 2.0;
+    if !cutoff_hz.is_finite() || cutoff_hz <= 0.0 || cutoff_hz >= nyquist {
+        return Err(format!(
+            "crossover cutoff must be between zero and Nyquist ({nyquist} Hz), got {cutoff_hz}"
+        ));
+    }
+    if !freq_hz.is_finite() || freq_hz < 0.0 || freq_hz > nyquist {
+        return Err(format!(
+            "response frequency must be between zero and Nyquist ({nyquist} Hz), got {freq_hz}"
         ));
     }
     let filter_type = match output.to_ascii_lowercase().as_str() {

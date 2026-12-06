@@ -123,3 +123,18 @@ fn translated_and_large_scale_hulls_match() {
         expected_sa
     );
 }
+
+#[test]
+fn unit_cube_volume_is_stable_far_from_origin() {
+    let offset = Vertex::new(1.0e9, -2.0e9, 5.0e8);
+    let vertices: Vec<_> = unit_cube()
+        .iter()
+        .map(|vertex| vertex.add(&offset))
+        .collect();
+    let hull = ConvexHull3D::build(&vertices).expect("translated cube hull must build");
+    assert!(
+        (hull.volume() - 1.0).abs() < 1e-10,
+        "unit cube volume changed under translation: {}",
+        hull.volume()
+    );
+}

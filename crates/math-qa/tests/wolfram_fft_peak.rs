@@ -4,7 +4,9 @@
 //! bin reads exactly N/2; off-peak bins read ~0 (f32 sample rounding
 //! bounds the floor). Tolerance 1e-6 relative on the peak.
 
-use math_qa::{QaResult, assert_close, assert_close_abs, emit_result, provenance, reference};
+use math_qa::{
+    QaResult, assert_close_abs, assert_finite_close, emit_result, provenance, reference,
+};
 use rustfft::{FftPlanner, num_complex::Complex};
 
 const CASE: &str = "fft_peak";
@@ -20,8 +22,8 @@ fn wolfram_fft_peak() {
     assert_eq!(ref_json["case"], CASE_ID);
     let n: usize = serde_json::from_value(ref_json["n_samples"].clone()).unwrap();
     let expected_peak: f64 = serde_json::from_value(ref_json["peak_mag"].clone()).unwrap();
-    let off_bins: Vec<usize> = serde_json::from_value(ref_json["off_bins"].clone()).unwrap();
-    let off_mags: Vec<f64> = serde_json::from_value(ref_json["off_mags"].clone()).unwrap();
+    let off_bins: [usize; 3] = serde_json::from_value(ref_json["off_bins"].clone()).unwrap();
+    let off_mags: [f64; 3] = serde_json::from_value(ref_json["off_mags"].clone()).unwrap();
 
     // Same samples as the oracle: sin(2 pi 1000 n / 48000) in f32.
     let sr = 48000.0f64;
@@ -36,8 +38,8 @@ fn wolfram_fft_peak() {
     FftPlanner::new().plan_fft_forward(n).process(&mut buf);
 
     let peak = buf[1000].norm() as f64;
-    assert_close(peak, expected_peak, TOL_PEAK, "peak magnitude");
-    assert_close(peak, n as f64 / 2.0, TOL_PEAK, "peak == N/2");
+    assert_finite_close(peak, expected_peak, TOL_PEAK, "peak magnitude");
+    assert_finite_close(peak, n as f64 / 2.0, TOL_PEAK, "peak == N/2");
     for (bin, expected) in off_bins.iter().zip(off_mags.iter()) {
         let mag = buf[*bin].norm() as f64;
         assert_close_abs(

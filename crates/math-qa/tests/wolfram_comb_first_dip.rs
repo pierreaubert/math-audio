@@ -4,7 +4,7 @@
 //! ripple = 20log10((1+g)/(1-g)), path = c dt). The Rust picker must
 //! reproduce them from bandpassed unit deltas. Tolerance 1e-6 relative.
 
-use math_qa::{NormalizedErrors, assert_close, reference};
+use math_qa::{NormalizedErrors, assert_finite_close, reference};
 use math_rir::report::{ReflectionTableConfig, early_reflection_table};
 
 const CASE: &str = "comb_first_dip";
@@ -44,7 +44,7 @@ fn wolfram_comb_first_dip() {
         ] {
             let expected: f64 = serde_json::from_value(entry[key].clone()).unwrap();
             let err = math_qa::rel_error(actual, expected);
-            assert_close(actual, expected, tol, &format!("{key} at dt={delay_s}s"));
+            assert_finite_close(actual, expected, tol, &format!("{key} at dt={delay_s}s"));
             errors.record(&format!("entry{index}"), err);
         }
     }

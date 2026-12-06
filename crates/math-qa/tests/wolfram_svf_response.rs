@@ -18,8 +18,8 @@ fn wolfram_svf_response() {
         return;
     };
     assert_eq!(ref_json["case"], CASE_ID);
-    let freqs: Vec<f64> = serde_json::from_value(ref_json["freqs_hz"].clone()).unwrap();
-    let pairs: Vec<[f64; 2]> = serde_json::from_value(ref_json["response_re_im"].clone()).unwrap();
+    let freqs: [f64; 5] = serde_json::from_value(ref_json["freqs_hz"].clone()).unwrap();
+    let pairs: [[f64; 2]; 5] = serde_json::from_value(ref_json["response_re_im"].clone()).unwrap();
 
     let svf = SvfFilter::new(
         SvfFilterType::Lowpass,

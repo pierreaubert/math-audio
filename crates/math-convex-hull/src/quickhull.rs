@@ -30,7 +30,7 @@ const PARALLEL_THRESHOLD: usize = 100;
 struct HullFace {
     vertices: [usize; 3],
     normal: Vertex,
-    d: f64, // Plane constant: normal.dot(v0), for faster distance computation
+    origin: Vertex,
     outside_points: Vec<usize>,
     furthest_point: Option<usize>, // Track furthest point for O(1) access
     furthest_distance: f64,        // Distance of furthest point
@@ -52,18 +52,15 @@ impl HullFace {
         let e2 = p2.sub(p0);
         let cross = e1.cross(&e2);
         let mag = cross.magnitude();
-        if mag <= epsilon {
+        if mag <= epsilon * e1.magnitude().max(e2.magnitude()) {
             return None;
         }
         let normal = cross.scale(1.0 / mag);
 
-        // Pre-compute plane constant for faster distance calculation
-        let d = normal.dot(p0);
-
         Some(Self {
             vertices: vertices_arr,
             normal,
-            d,
+            origin: *p0,
             outside_points: Vec::new(),
             furthest_point: None,
             furthest_distance: 0.0,
@@ -75,7 +72,7 @@ impl HullFace {
     /// Fast signed distance from point to plane (positive = outside)
     #[inline]
     fn signed_distance(&self, point: &Vertex) -> f64 {
-        self.normal.dot(point) - self.d
+        self.normal.dot(&point.sub(&self.origin))
     }
 
     #[inline]
@@ -174,6 +171,13 @@ impl ScratchBuffers {
 pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
     if vertices.is_empty() {
         return Err(ConvexHullError::InsufficientVertices);
+    }
+
+    if let Some(index) = vertices
+        .iter()
+        .position(|v| !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite())
+    {
+        return Err(ConvexHullError::NonFiniteVertex { index });
     }
 
     // Compute scale-aware epsilon for this input
@@ -527,7 +531,7 @@ fn find_initial_simplex(vertices: &[Vertex], epsilon: f64) -> Result<[usize; 4]>
         .sub(&vertices[v0])
         .cross(&vertices[v2].sub(&vertices[v0]));
     let normal_mag = normal.magnitude();
-    if normal_mag < epsilon {
+    if normal_mag < epsilon * line_mag {
         return Err(ConvexHullError::DegenerateConfiguration);
     }
     let normal = normal.scale(1.0 / normal_mag);
@@ -598,7 +602,6 @@ fn create_initial_hull(simplex: &[usize; 4], vertices: &[Vertex], epsilon: f64) 
         if face.normal.dot(&to_centroid) > 0.0 {
             face.vertices.swap(1, 2);
             face.normal = face.normal.scale(-1.0);
-            face.d = -face.d;
         }
     }
 

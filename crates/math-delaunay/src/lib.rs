@@ -18,5 +18,5 @@
 mod delaunay;
 mod voronoi;
 
-pub use delaunay::Delaunay;
+pub use delaunay::{CoordinateError, Delaunay};
 pub use voronoi::Voronoi;

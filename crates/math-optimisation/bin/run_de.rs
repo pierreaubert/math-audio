@@ -204,12 +204,19 @@ fn main() {
 
     let dimension = determine_dimension(&args, metadata);
 
-    if dimension == 0 {
-        eprintln!("Error: problem dimension must be greater than zero.");
+    if let Err(error) = validate_dimension(&resolved_name, dimension) {
+        eprintln!("Error: {error}");
         process::exit(2);
     }
 
     let bounds = determine_bounds(metadata, dimension);
+    if metadata.is_some_and(|meta| {
+        !meta.inequality_constraints.is_empty() || !meta.equality_constraints.is_empty()
+    }) {
+        eprintln!(
+            "Warning: benchmark constraints are not applied by run-de; the result may be infeasible."
+        );
+    }
 
     if !(0.0..=1.0).contains(&args.recombination) {
         eprintln!(
@@ -394,6 +401,62 @@ fn determine_dimension(args: &Cli, metadata: Option<&FunctionMetadata>) -> usize
     }
 
     2
+}
+
+fn validate_dimension(name: &str, dim: usize) -> Result<(), String> {
+    let exact = match name {
+        "forrester_2008" | "gramacy_lee_2012" | "gramacy_lee_function" => Some(1),
+        "hartman_3d" => Some(3),
+        "hartman_4d" | "colville" | "shekel" | "power_sum" => Some(4),
+        "hartman_6d" => Some(6),
+        "ackley_n2"
+        | "ackley_n3"
+        | "beale"
+        | "binh_korn_constraint1"
+        | "binh_korn_constraint2"
+        | "binh_korn_weighted"
+        | "bird"
+        | "bohachevsky1"
+        | "bohachevsky2"
+        | "bohachevsky3"
+        | "booth"
+        | "branin"
+        | "bukin_n6"
+        | "cross_in_tray"
+        | "dejong_f5_foxholes"
+        | "drop_wave"
+        | "easom"
+        | "eggholder"
+        | "freudenstein_roth"
+        | "goldstein_price"
+        | "himmelblau"
+        | "holder_table"
+        | "levi13"
+        | "levy_n13"
+        | "matyas"
+        | "mccormick"
+        | "mishras_bird_constraint"
+        | "mishras_bird_objective"
+        | "rosenbrock_disk_constraint"
+        | "rosenbrock_objective"
+        | "schaffer_n2"
+        | "schaffer_n4"
+        | "six_hump_camel"
+        | "three_hump_camel" => Some(2),
+        _ => None,
+    };
+    if let Some(required) = exact {
+        if dim != required {
+            return Err(format!("{name} requires {required} dimensions; got {dim}"));
+        }
+    } else if dim == 0 || (matches!(name, "rosenbrock" | "brown") && dim < 2) {
+        return Err(format!("{name} does not support {dim} dimensions"));
+    } else if name == "powell" && dim % 4 != 0 {
+        return Err(format!(
+            "powell requires a positive multiple of 4 dimensions; got {dim}"
+        ));
+    }
+    Ok(())
 }
 
 fn determine_bounds(metadata: Option<&FunctionMetadata>, dim: usize) -> Vec<(f64, f64)> {

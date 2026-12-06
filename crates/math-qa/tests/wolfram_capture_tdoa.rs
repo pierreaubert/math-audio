@@ -13,7 +13,7 @@ use math_audio_dsp::capture_tdoa::{
     post_correction_uncertainty_us,
 };
 use math_audio_dsp::signals::gen_log_sweep;
-use math_qa::{NormalizedErrors, assert_close, assert_close_abs, reference};
+use math_qa::{NormalizedErrors, assert_close_abs, assert_finite_close, reference};
 
 const CASE: &str = "capture_tdoa";
 const CASE_ID: &str = "math-qa.capture-tdoa.v1";
@@ -133,7 +133,7 @@ fn wolfram_capture_tdoa() {
         let skew = estimate_clock_skew(&mk(d1), &mk(d2), spacing);
         assert!(skew.valid);
         let err = math_qa::rel_error(skew.skew_ppm, ppm);
-        assert_close(skew.skew_ppm, ppm, tol, "C2 skew_ppm");
+        assert_finite_close(skew.skew_ppm, ppm, tol, "C2 skew_ppm");
         errors.record("skew", err);
     }
 
@@ -165,7 +165,7 @@ fn wolfram_capture_tdoa() {
         let got =
             post_correction_uncertainty_us(&mk(20.0), &mk(14.0), &skew, spacing, eval, &config);
         let err = math_qa::rel_error(got, expected);
-        assert_close(got, expected, tol, &format!("C4 uncertainty_us at {sr} Hz"));
+        assert_finite_close(got, expected, tol, &format!("C4 uncertainty_us at {sr} Hz"));
         errors.record("uncertainty", err);
     }
     // C4 invalid flag → infinite, never zero.

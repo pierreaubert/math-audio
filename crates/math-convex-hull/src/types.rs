@@ -152,7 +152,13 @@ impl Face {
 
         let e1 = v1.sub(v0);
         let e2 = v2.sub(v0);
-        e1.cross(&e2).normalize()
+        let normal = e1.cross(&e2);
+        let magnitude = normal.magnitude();
+        if magnitude > 0.0 {
+            normal.scale(1.0 / magnitude)
+        } else {
+            normal
+        }
     }
 
     /// Compute the centroid of this face
@@ -237,15 +243,18 @@ impl ConvexHull3D {
 
     /// Compute the volume of the convex hull
     pub fn volume(&self) -> f64 {
+        let Some(origin) = self.vertices.first() else {
+            return 0.0;
+        };
         let mut volume = 0.0;
 
         for face in &self.faces {
-            let v0 = &self.vertices[face.v0];
-            let v1 = &self.vertices[face.v1];
-            let v2 = &self.vertices[face.v2];
+            let v0 = self.vertices[face.v0].sub(origin);
+            let v1 = self.vertices[face.v1].sub(origin);
+            let v2 = self.vertices[face.v2].sub(origin);
 
-            // Volume of tetrahedron formed by origin and face
-            let tetrahedron_volume = v0.dot(&v1.cross(v2)) / 6.0;
+            // A local origin avoids cancellation from large world coordinates.
+            let tetrahedron_volume = v0.dot(&v1.cross(&v2)) / 6.0;
             volume += tetrahedron_volume;
         }
 

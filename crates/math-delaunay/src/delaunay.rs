@@ -11,6 +11,26 @@ use misc::NO_EDGE;
 use misc::is_collinear;
 use misc::jitter_unit;
 
+/// Invalid input to a checked Delaunay constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordinateError {
+    /// The flat coordinate array does not contain complete pairs.
+    OddLength,
+    /// The coordinate at this flat-array index is not finite.
+    NonFinite { index: usize },
+}
+
+impl std::fmt::Display for CoordinateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OddLength => write!(f, "coordinates must contain complete x, y pairs"),
+            Self::NonFinite { index } => write!(f, "coordinate at index {index} is not finite"),
+        }
+    }
+}
+
+impl std::error::Error for CoordinateError {}
+
 /// Delaunay triangulation with D3-compatible API.
 ///
 /// **Encapsulation.** The internal flat-array buffers are
@@ -37,6 +57,31 @@ pub struct Delaunay {
 }
 
 impl Delaunay {
+    /// Create a triangulation from finite coordinate pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error identifying the first non-finite coordinate.
+    pub fn try_from_points(points: &[(f64, f64)]) -> Result<Self, CoordinateError> {
+        let flat = points.iter().flat_map(|&(x, y)| [x, y]).collect();
+        Self::try_new(flat)
+    }
+
+    /// Create a triangulation from finite flat coordinate pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the length is odd or a coordinate is non-finite.
+    pub fn try_new(points: Vec<f64>) -> Result<Self, CoordinateError> {
+        if points.len() % 2 != 0 {
+            return Err(CoordinateError::OddLength);
+        }
+        if let Some(index) = points.iter().position(|coordinate| !coordinate.is_finite()) {
+            return Err(CoordinateError::NonFinite { index });
+        }
+        Ok(Self::new(points))
+    }
+
     /// Create from (x, y) tuples.
     pub fn from_points(points: &[(f64, f64)]) -> Self {
         let flat: Vec<f64> = points.iter().flat_map(|(x, y)| [*x, *y]).collect();
@@ -45,13 +90,14 @@ impl Delaunay {
 
     /// Create from flat coordinates [x0, y0, x1, y1, ...].
     ///
-    /// **Non-finite input.** This crate has no error type, so invalid
-    /// coordinates are sanitized instead of rejected: each non-finite
+    /// **Non-finite input.** Invalid coordinates are sanitized: each non-finite
     /// component (`NaN`, `+∞`, `-∞`) is replaced with `0.0` before
     /// triangulation. This runs in all build modes (release included).
     /// Point count and indices are preserved, so index-based queries
     /// (`point`, `neighbors`, `find`, `step`, Voronoi cells) stay
     /// aligned with the input positions.
+    /// An unpaired trailing coordinate is retained but is not a point.
+    /// Use [`Self::try_new`] to reject malformed input instead.
     pub fn new(points: Vec<f64>) -> Self {
         let points: Vec<f64> = points
             .into_iter()

@@ -12,7 +12,7 @@ use math_audio_dsp::capture_array::{
 };
 use math_audio_dsp::capture_resample::resample_to_common_clock;
 use math_audio_dsp::capture_tdoa::ClockSkew;
-use math_qa::{NormalizedErrors, assert_close, assert_close_abs, reference};
+use math_qa::{NormalizedErrors, assert_close_abs, assert_finite_close, reference};
 
 const CASE: &str = "capture_array";
 const CASE_ID: &str = "math-qa.capture-array.v1";
@@ -121,7 +121,7 @@ fn wolfram_capture_array() {
         let exp_scale: f64 = serde_json::from_value(block["scale_factor"].clone()).unwrap();
         let tol: f64 = serde_json::from_value(block["scale_tolerance"].clone()).unwrap();
         let err = math_qa::rel_error(scale, exp_scale);
-        assert_close(scale, exp_scale, tol, &format!("C6 scale at {sr} Hz"));
+        assert_finite_close(scale, exp_scale, tol, &format!("C6 scale at {sr} Hz"));
         errors.record("scale", err);
         let exp_rms: f64 = serde_json::from_value(block["scale_rms_samples"].clone()).unwrap();
         assert_close_abs(rms, exp_rms, 1e-9, "C6 scale rms");
