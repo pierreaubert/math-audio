@@ -19,5 +19,6 @@ pub mod recursion;
 pub mod signals;
 pub mod system;
 pub mod tensor;
+pub mod time_iir;
 
 pub use error::AutodiffError;
