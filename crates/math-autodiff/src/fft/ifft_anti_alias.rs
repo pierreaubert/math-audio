@@ -43,14 +43,17 @@ impl<T: FftScalar> IfftAntiAlias<T> {
             alias_decay_db.is_finite(),
             "IfftAntiAlias: alias_decay_db must be finite"
         );
+        // FftAntiAlias damps x[t] by gamma^t (gamma = 10^(-decay_db/(20*N)) <= 1).
+        // IfftAntiAlias must undo that damping by multiplying by gamma^(-t).
         let gamma = fconst::<T>(10.0)
             .powf(-alias_decay_db.abs() / (fconst::<T>(20.0) * fconst::<T>(nfft as f64)));
+        let inv_gamma = T::one() / gamma;
 
         let mut envelope = Vec::with_capacity(nfft);
         let mut value = T::one();
         for _ in 0..nfft {
             envelope.push(value);
-            value *= gamma;
+            value *= inv_gamma;
         }
 
         Self {

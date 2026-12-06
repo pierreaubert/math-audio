@@ -234,22 +234,24 @@ fn fft_antialias_impulse_preserves_dc() {
 }
 
 #[test]
-fn ifft_antialias_roundtrip_preserves_first_sample() {
-    let nfft = 512;
-    let impulse = impulse(nfft);
+fn ifft_antialias_roundtrip_preserves_full_signal() {
+    let nfft = 64;
+    let signal = time_signal(nfft);
 
-    let fft = FftAntiAlias::new(nfft, 60.0);
+    let fft = FftAntiAlias::new(nfft, 40.0);
     let spectrum = fft
-        .forward(&impulse)
+        .forward(&signal)
         .expect("FFT anti-alias forward should succeed");
 
-    let ifft = IfftAntiAlias::new(nfft, 60.0);
+    let ifft = IfftAntiAlias::new(nfft, 40.0);
     let recovered = ifft
         .forward(&spectrum)
         .expect("IFFT anti-alias forward should succeed");
 
     assert_eq!(recovered.data.shape(), &[nfft]);
-    assert_abs_diff_eq!(recovered.data[0].re, 1.0, epsilon = 1e-9);
+    for t in 0..nfft {
+        assert_abs_diff_eq!(recovered.data[t].re, signal.data[t].re, epsilon = 1e-8);
+    }
 }
 
 #[test]
