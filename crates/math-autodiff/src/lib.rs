@@ -6,6 +6,7 @@
 #![warn(clippy::pedantic)]
 
 pub mod delay;
+pub mod dual;
 pub mod error;
 pub mod fft;
 pub mod gain;
