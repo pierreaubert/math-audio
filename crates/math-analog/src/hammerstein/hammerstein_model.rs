@@ -201,8 +201,25 @@ impl HammersteinModel {
 
     pub fn set_pre_filter(&mut self, filter: Option<HammersteinPreFilter>) {
         self.pre_filter = filter;
-        for pre_filter in self.pre_filters.iter_mut().flatten() {
-            pre_filter.reset();
+        if let Some(spec) = self.spec {
+            let max_freq = spec.sample_rate * 0.499;
+            self.pre_filters = (0..spec.channels)
+                .map(|_| {
+                    filter.map(|cfg| {
+                        Biquad::new(
+                            cfg.filter_type,
+                            cfg.frequency_hz.min(max_freq),
+                            spec.sample_rate,
+                            cfg.q,
+                            cfg.db_gain,
+                        )
+                    })
+                })
+                .collect();
+        } else {
+            for pre_filter in self.pre_filters.iter_mut().flatten() {
+                pre_filter.reset();
+            }
         }
     }
 
@@ -281,7 +298,11 @@ impl HammersteinModel {
         for channel in 0..spec.channels {
             for frame in 0..frames {
                 let dry = sanitize_sample(samples[frame * spec.channels + channel]);
-                self.simd_bounded[frame] = (dry * drive + character_bias).tanh();
+                let pre = match &mut self.pre_filters[channel] {
+                    Some(filter) => filter.process(dry),
+                    None => dry,
+                };
+                self.simd_bounded[frame] = (pre * drive + character_bias).tanh();
             }
             self.simd_shaped[..frames].fill(0.0);
             for (branch_index, branch) in self.branches.iter().enumerate() {

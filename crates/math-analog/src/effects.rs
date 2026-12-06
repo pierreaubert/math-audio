@@ -151,28 +151,35 @@ impl HysteresisState {
                 }
             }
             HysteresisMode::JilesAtherton => {
-                // Normalized Jiles–Atherton form: anhysteretic Langevin
-                // magnetization plus irreversible/reversible differential
-                // terms. The capped relaxation keeps extreme inputs safe.
+                // Normalized Jiles–Atherton differential susceptibility with
+                // physical pinning gate (delta_M) and Langevin derivative dM_an/dH_e,
+                // integrated over 4 midpoint sub-steps across [H[n-1], H[n]].
                 let delta_h = input - self.previous_input;
+                let sub_dh = 0.25 * delta_h;
                 let direction = if delta_h >= 0.0 { 1.0 } else { -1.0 };
                 let alpha = 0.2 * self.loop_gain;
                 let pinning = self.coercivity * (1.0 + self.loop_gain);
                 let reversible_fraction = 0.5 * self.loop_gain;
-                for _ in 0..4 {
-                    let effective = input + alpha * state;
-                    let anhysteretic = langevin(effective / self.coercivity);
+                for step in 0..4 {
+                    let h_sub = self.previous_input + (step as f32 + 0.5) * sub_dh;
+                    let effective = h_sub + alpha * state;
+                    let q = effective / self.coercivity;
+                    let anhysteretic = langevin(q);
+                    let dm_an_dhe = langevin_derivative(q) / self.coercivity;
                     let difference = anhysteretic - state;
                     let denominator = pinning * direction - alpha * difference;
-                    let irreversible = if denominator.abs() > 1e-5 {
+                    // Physical pinning gate: irreversible domain-wall motion
+                    // cannot oppose the direction of field change.
+                    let irreversible = if difference * direction > 0.0 && denominator.abs() > 1e-5 {
                         difference / denominator
                     } else {
                         0.0
                     };
-                    let reversible = reversible_fraction * difference;
-                    let proposal =
-                        state + delta_h * ((1.0 - reversible_fraction) * irreversible + reversible);
-                    state += 0.25 * (proposal - state);
+                    let denom_total = (1.0 - alpha * reversible_fraction * dm_an_dhe).max(0.1);
+                    let dm_dh = ((1.0 - reversible_fraction) * irreversible
+                        + reversible_fraction * dm_an_dhe)
+                        / denom_total;
+                    state = (state + sub_dh * dm_dh).clamp(-1.0, 1.0);
                 }
                 self.previous_input = input;
             }
@@ -491,6 +498,19 @@ fn langevin(value: f32) -> f32 {
         value / 3.0
     } else {
         (1.0 / value.tanh() - 1.0 / value).clamp(-1.0, 1.0)
+    }
+}
+
+#[inline]
+fn langevin_derivative(value: f32) -> f32 {
+    let abs = value.abs();
+    if abs < 1e-2 {
+        (1.0 / 3.0) - (value * value) / 15.0
+    } else if abs > 40.0 {
+        1.0 / (value * value)
+    } else {
+        let inv_sinh = 1.0 / value.sinh();
+        (1.0 / (value * value) - inv_sinh * inv_sinh).max(0.0)
     }
 }
 

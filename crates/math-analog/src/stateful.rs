@@ -282,12 +282,24 @@ impl TapeModel {
     pub fn set_envelope_time_ms(&mut self, value: f32) -> Result<(), AnalogError> {
         validate_finite_range("envelope_time_ms", value, 0.1, 2_000.0)?;
         self.envelope_time_ms = value;
+        if let Some(spec) = self.spec {
+            let coeff = time_coefficient(value, spec.sample_rate);
+            for channel in &mut self.channels {
+                channel.envelope_coefficient = coeff;
+            }
+        }
         Ok(())
     }
 
     pub fn set_memory_time_ms(&mut self, value: f32) -> Result<(), AnalogError> {
         validate_finite_range("memory_time_ms", value, 0.1, 5_000.0)?;
         self.memory_time_ms = value;
+        if let Some(spec) = self.spec {
+            let coeff = time_coefficient(value, spec.sample_rate);
+            for channel in &mut self.channels {
+                channel.memory_coefficient = coeff;
+            }
+        }
         Ok(())
     }
 
@@ -295,6 +307,9 @@ impl TapeModel {
         validate_finite_range("hysteresis_amount", amount, 0.0, 1.0)?;
         self.hysteresis_mode = mode;
         self.hysteresis_amount = amount;
+        for channel in &mut self.channels {
+            channel.hysteresis = HysteresisState::new(mode, 0.12, amount);
+        }
         Ok(())
     }
 
@@ -303,12 +318,21 @@ impl TapeModel {
         validate_finite_range("head_bump_hz", frequency_hz, 5.0, 1_000.0)?;
         self.head_bump_amount = amount;
         self.head_bump_hz = frequency_hz;
+        if let Some(spec) = self.spec {
+            for channel in &mut self.channels {
+                channel.head_bump_amount = amount;
+                channel.head_bump = OnePoleLowpass::new(frequency_hz, spec.sample_rate);
+            }
+        }
         Ok(())
     }
 
     pub fn set_hf_loss_amount(&mut self, amount: f32) -> Result<(), AnalogError> {
         validate_finite_range("hf_loss_amount", amount, 0.0, 1.0)?;
         self.hf_loss_amount = amount;
+        for channel in &mut self.channels {
+            channel.hf_loss_amount = amount;
+        }
         Ok(())
     }
 
