@@ -32,6 +32,7 @@ pub mod faraday;
 pub mod hermite_lut;
 pub mod oversample;
 pub mod stateful_adaa;
+pub mod swept_sine;
 pub mod wdf;
 
 pub use console_preamp::ConsolePreampModel;
