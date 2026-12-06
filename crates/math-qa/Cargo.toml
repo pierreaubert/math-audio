@@ -1,6 +1,6 @@
 [package]
 name = "math-qa"
-version = "0.5.5"
+version = "0.5.6"
 edition = { workspace = true }
 authors = { workspace = true }
 description = "Quality assurance suite: Wolfram Engine cross-validation for math-audio"
@@ -21,8 +21,11 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+math-analog = { path = "../math-analog" }
+math-autodiff = { path = "../math-autodiff" }
 math-dsp = { workspace = true }
 math-iir-fir = { workspace = true }
+math-optimisation = { workspace = true }
 math-rir = { workspace = true }
 math-test-functions = { workspace = true }
 ndarray = { workspace = true }

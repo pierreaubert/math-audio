@@ -1,7 +1,8 @@
 (* math-qa case math-qa.test-functions.v1.
    Closed-form reference values for the optimisation test functions at
    fixed points. Guards against transcription drift between the
-   mathematical definitions and the Rust implementations. *)
+   mathematical definitions and the Rust implementations, including the
+   complex/constrained literature benchmarks audited in 2026-12. *)
 
 Off[General::munfl];
 sphere[x_] := Total[x^2];
@@ -12,6 +13,43 @@ rastrigin[x_] := 10 Length[x] + Total[#^2 - 10 Cos[2 Pi #] & /@ x];
 ackley[x_] := Module[{n = Length[x]},
   -20 Exp[-0.2 Sqrt[Total[x^2]/n]] - Exp[Total[Cos[2 Pi #] & /@ x]/n] + 20 + E
 ];
+(* Matches math-test-functions's katsuura variant: j = 1..20, factor = 100 / n^2,
+   no 10/n^1.2 outer exponent (differs from CEC-2013). *)
+katsuura[x_] := Module[{n = Length[x], prod = 1.},
+  Do[
+    prod *= (1. + i * Total[Table[Abs[2^j * x[[i]] - Round[2^j * x[[i]]]] / 2^j, {j, 1, 20}]]) ,
+    {i, 1, n}
+  ];
+  (100. / n^2) * prod - (100. / n^2)
+];
+pinter[x_] := Module[{n = Length[x], sum1, sum2, sum3},
+  sum1 = Total[Table[i * x[[i]]^2, {i, 1, n}]];
+  sum2 = Total[Table[
+    With[{xm = x[[Mod[i - 2, n] + 1]], xi = x[[i]], xp = x[[Mod[i, n] + 1]]},
+      20 * i * Sin[xm * Sin[xi] + Sin[xp]]^2
+    ],
+    {i, 1, n}
+  ]];
+  sum3 = Total[Table[
+    With[{xm = x[[Mod[i - 2, n] + 1]], xi = x[[i]], xp = x[[Mod[i, n] + 1]]},
+      i * Log10[1. + i * (xm^2 - 2 xi + 3 xp - Cos[xi] + 1.)^2]
+    ],
+    {i, 1, n}
+  ]];
+  sum1 + sum2 + sum3
+];
+xinSheYangN4[x_] := (Total[Sin[#]^2 & /@ x] - Exp[-Total[#^2 & /@ x]]) * Exp[-Total[Sin[Sqrt[Abs[#]]]^2 & /@ x]];
+expandedGriewankRosenbrock[x_] := Module[{n = Length[x], sum = 0., f},
+  Do[
+    With[{xi = x[[i]], xnext = x[[Mod[i, n] + 1]]},
+      f = 100. * (xi^2 - xnext)^2 + (xi - 1.)^2;
+      sum += f^2 / 4000. - Cos[f] + 1.
+    ],
+    {i, 1, n}
+  ];
+  sum
+];
+binhKornC1[x_] := (x[[1]] - 5.)^2 + x[[2]]^2 - 25.;
 
 points = <|
   "sphere_123" -> {1., 2., 3.},
@@ -19,7 +57,16 @@ points = <|
   "rosenbrock_m11" -> {-1., 1.},
   "rastrigin_half" -> {0.5, -0.5},
   "ackley_00" -> {0., 0.},
-  "ackley_11" -> {1., 1.}
+  "ackley_11" -> {1., 1.},
+  "katsuura_0" -> {0., 0.},
+  "katsuura_asym" -> {0.15, -0.35},
+  "pinter_0" -> {0., 0., 0.},
+  "pinter_asym" -> {0.3, -0.7, 0.5},
+  "xsy4_0" -> {0., 0.},
+  "xsy4_asym" -> {0.4, -0.6},
+  "egr_11" -> {1., 1.},
+  "egr_asym" -> {0.5, -0.25, 0.75},
+  "binh_korn_c1" -> {2., 3.}
 |>;
 payload = <|
   "schema_version" -> 1,
@@ -30,7 +77,16 @@ payload = <|
     "rosenbrock_m11" -> N[rosenbrock[points["rosenbrock_m11"]], 16],
     "rastrigin_half" -> N[rastrigin[points["rastrigin_half"]], 16],
     "ackley_00" -> N[ackley[points["ackley_00"]], 16],
-    "ackley_11" -> N[ackley[points["ackley_11"]], 16]
+    "ackley_11" -> N[ackley[points["ackley_11"]], 16],
+    "katsuura_0" -> N[katsuura[points["katsuura_0"]], 16],
+    "katsuura_asym" -> N[katsuura[points["katsuura_asym"]], 16],
+    "pinter_0" -> N[pinter[points["pinter_0"]], 16],
+    "pinter_asym" -> N[pinter[points["pinter_asym"]], 16],
+    "xsy4_0" -> N[xinSheYangN4[points["xsy4_0"]], 16],
+    "xsy4_asym" -> N[xinSheYangN4[points["xsy4_asym"]], 16],
+    "egr_11" -> N[expandedGriewankRosenbrock[points["egr_11"]], 16],
+    "egr_asym" -> N[expandedGriewankRosenbrock[points["egr_asym"]], 16],
+    "binh_korn_c1" -> N[binhKornC1[points["binh_korn_c1"]], 16]
   |>
 |>;
 WriteString[$Output, ExportString[payload, "RawJSON", "Compact" -> True], "\n"];

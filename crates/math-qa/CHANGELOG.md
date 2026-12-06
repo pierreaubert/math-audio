@@ -7,7 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-06
+
 ### Added
+- Four new Wolfram Engine cross-validation oracles, checked-in goldens,
+  manifest entries, and comparison tests closing the audit coverage gaps:
+  - `math-qa.adaa2-tent-kernel.v1` (`adaa2_tent_kernel.wls`): symbolic `tanh`
+    `F1`/`F2` antiderivatives (`HermiteAdaaTable`) and direct `NIntegrate` of
+    the continuous-time tent kernel (`math-dsp::adaa::adaa2_tanh`).
+  - `math-qa.filters-edge-cases.v1` (`filters_edge_cases.wls`): exact
+    bilinear-transformed odd-order Butterworth LP/HP (orders 1, 3, 5) plus
+    `FirPhase::Minimum` and 3-way `MultibandFirCrossover` invariants.
+  - `math-qa.analog-circuits.v1` (`analog_circuits.wls`): `FindRoot`
+    verification of trapezoidal RC Shockley diode clippers (`WdfDiodeClipper`,
+    `DkCircuit::rc_shunt_nonlinear`) and the Koren 12AX7A plate load line
+    (`TriodeStageModel::plate_curve_table`).
+  - `math-qa.autodiff-gradients.v1` (`autodiff_gradients.wls`): symbolic
+    Mathematica `D[...]` verification of `biquad_backward_tdf2` and damped
+    `Delay::with_alias_decay_db` analytical gradients.
+- Expanded `math-qa.test-functions.v1` (`test_functions.wls`) from 4 to 9
+  benchmark functions (15 points), adding `katsuura`, `pinter`,
+  `xin_she_yang_n4`, `expanded_griewank_rosenbrock`, and
+  `binh_korn_constraint1`.
+- Non-Wolfram systems QA gates (`tests/systems_qa_gates.rs`) covering
+  `FftAntiAlias -> IfftAntiAlias` full-vector round-trips, `Delay` cache
+  invalidation on sign flip, COBYLA negative objectives, LM active box bounds,
+  L-SHADE convergence, Abel–Huang diffuse-tail mixing time, and multi-slope
+  decay separation.
 - Capture QA oracles go multi-rate (schema 2): `capture_tdoa.wls` and
   `capture_array.wls` emit one C1/C4/C5/C6/C3 block per rate (6, 12,
   44.1, 48, 88.2, 96 kHz) with rate-scaled bands and tones; comparison

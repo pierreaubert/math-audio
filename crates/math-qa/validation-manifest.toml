@@ -182,3 +182,55 @@ allowances = { angle = 0.05, residual = 1e-09, scale = 1e-09, rms = 1e-09, sampl
 limit = 1.0
 tolerance = "per-entry DOA, geometry, and direct-sinc resampling tolerances across the recorded sample-rate families"
 tier = "smoke"
+
+[[case]]
+id = "math-qa.adaa2-tent-kernel.v1"
+owner = "math-dsp"
+script = "adaa2_tent_kernel.wls"
+golden = "adaa2_tent_kernel.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_adaa2_tent_kernel"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-6
+tolerance = "Hermite LUT F/F1/F2 and f32 tent-kernel ADAA2 output <= 1e-6 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.filters-edge-cases.v1"
+owner = "math-iir-fir"
+script = "filters_edge_cases.wls"
+golden = "filters_edge_cases.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_filters_edge_cases"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "odd-order Butterworth complex relative error <= 1e-9, plus FirPhase::Minimum and 3-way FIR crossover invariants"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-circuits.v1"
+owner = "math-analog"
+script = "analog_circuits.wls"
+golden = "analog_circuits.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_circuits"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+limit = 1.0
+tolerance = "WDF/DK Shockley diode clipper <= 1e-10 V, Koren 12AX7A plate load line <= 0.02 V"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.autodiff-gradients.v1"
+owner = "math-autodiff"
+script = "autodiff_gradients.wls"
+golden = "autodiff_gradients.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_autodiff_gradients"
+metric = "max_absolute_error"
+unit = "gradient"
+limit = 1e-11
+tolerance = "TDF-II biquad adjoint and damped Delay analytical gradients <= 1e-11 absolute"
+tier = "smoke"

@@ -1132,10 +1132,13 @@ dependencies = [
 
 [[package]]
 name = "math-qa"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
+ "math-analog",
+ "math-autodiff",
  "math-dsp",
  "math-iir-fir",
+ "math-optimisation",
  "math-rir",
  "math-test-functions",
  "ndarray",
