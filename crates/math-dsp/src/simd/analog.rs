@@ -166,9 +166,10 @@ unsafe fn hardclip_avx2(input: &[f32], output: &mut [f32], simd_len: usize) {
     for index in (0..simd_len).step_by(8) {
         unsafe {
             let value = _mm256_loadu_ps(input.as_ptr().add(index));
+            // Keep `value` as the second operand so NaN propagates identically to clamp/NEON.
             let result = _mm256_min_ps(
-                _mm256_max_ps(value, _mm256_set1_ps(-1.0)),
                 _mm256_set1_ps(1.0),
+                _mm256_max_ps(_mm256_set1_ps(-1.0), value),
             );
             _mm256_storeu_ps(output.as_mut_ptr().add(index), result);
         }

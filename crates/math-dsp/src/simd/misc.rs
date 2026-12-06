@@ -31,7 +31,7 @@ pub(super) const SHUFFLE_SWAP_RE_IM: i32 = 0b10110001; // Swaps: [re, im] -> [im
 /// Used for crossfading between old and new filter outputs in STFT plugins.
 #[inline]
 pub fn blend_simd(dst: &mut [f32], prev: &[f32], alpha: f32) {
-    debug_assert_eq!(dst.len(), prev.len());
+    assert_eq!(dst.len(), prev.len(), "prev length must match dst length");
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2_fma() {
@@ -114,8 +114,16 @@ unsafe fn blend_avx2_fma(dst: &mut [f32], prev: &[f32], alpha: f32) {
 /// Output: left = [L0, L1, L2, ...], right = [R0, R1, R2, ...]
 #[inline]
 pub fn deinterleave_stereo(input: &[f32], left: &mut [f32], right: &mut [f32]) {
-    debug_assert_eq!(input.len(), left.len() * 2);
-    debug_assert_eq!(left.len(), right.len());
+    assert_eq!(
+        left.len(),
+        right.len(),
+        "left and right channel lengths must match"
+    );
+    assert_eq!(
+        input.len(),
+        left.len().checked_mul(2).expect("stereo length overflow"),
+        "input length must equal 2 * channel length"
+    );
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
@@ -186,8 +194,16 @@ unsafe fn deinterleave_stereo_avx2(input: &[f32], left: &mut [f32], right: &mut 
 #[inline]
 #[allow(dead_code)]
 pub fn interleave_stereo(left: &[f32], right: &[f32], output: &mut [f32]) {
-    debug_assert_eq!(left.len(), right.len());
-    debug_assert_eq!(output.len(), left.len() * 2);
+    assert_eq!(
+        left.len(),
+        right.len(),
+        "left and right channel lengths must match"
+    );
+    assert_eq!(
+        output.len(),
+        left.len().checked_mul(2).expect("stereo length overflow"),
+        "output length must equal 2 * channel length"
+    );
 
     // Scalar version - compiler auto-vectorizes well
     for i in 0..left.len() {
@@ -420,11 +436,11 @@ pub fn find_max_abs_simd(samples: &[f32]) -> f32 {
                 let ptr = samples.as_ptr().add(i);
                 let v = vld1q_f32(ptr);
                 let av = vabsq_f32(v);
-                max_vec = vmaxq_f32(max_vec, av);
+                max_vec = vmaxnmq_f32(max_vec, av);
             }
         }
 
-        let mut max_val = unsafe { vmaxvq_f32(max_vec) };
+        let mut max_val = unsafe { vmaxnmvq_f32(max_vec) };
 
         for sample in &samples[simd_len..len] {
             let v = sample.abs();
@@ -463,7 +479,8 @@ unsafe fn find_max_abs_avx2(samples: &[f32]) -> f32 {
             let ptr = samples.as_ptr().add(i);
             let v = _mm256_loadu_ps(ptr);
             let av = _mm256_andnot_ps(abs_mask, v);
-            max_vec = _mm256_max_ps(max_vec, av);
+            // Second operand is returned if either operand is NaN, preserving max_vec.
+            max_vec = _mm256_max_ps(av, max_vec);
         }
     }
 

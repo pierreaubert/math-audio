@@ -1622,3 +1622,68 @@ fn test_complex_mul_inplace_simd_mismatched_hrtf_len_panics() {
     let hrtf = vec![Complex::new(1.0, 0.0); 4];
     complex_mul_inplace_simd(&mut dst, &hrtf);
 }
+
+#[test]
+#[should_panic(expected = "prev length must match dst length")]
+fn test_blend_simd_mismatched_len_panics() {
+    let mut dst = vec![0.0_f32; 8];
+    let prev = vec![1.0_f32; 4];
+    blend_simd(&mut dst, &prev, 0.5);
+}
+
+#[test]
+#[should_panic(expected = "left and right channel lengths must match")]
+fn test_deinterleave_stereo_mismatched_channels_panics() {
+    let input = vec![0.0_f32; 16];
+    let mut left = vec![0.0_f32; 8];
+    let mut right = vec![0.0_f32; 4];
+    deinterleave_stereo(&input, &mut left, &mut right);
+}
+
+#[test]
+#[should_panic(expected = "input length must equal 2 * channel length")]
+fn test_deinterleave_stereo_short_input_panics() {
+    let input = vec![0.0_f32; 8];
+    let mut left = vec![0.0_f32; 8];
+    let mut right = vec![0.0_f32; 8];
+    deinterleave_stereo(&input, &mut left, &mut right);
+}
+
+#[test]
+#[should_panic(expected = "src length must match dst length")]
+fn test_scale_add_simd_mismatched_len_panics() {
+    let mut dst = vec![0.0_f32; 8];
+    let src = vec![1.0_f32; 4];
+    scale_add_simd(&mut dst, &src, 1.0);
+}
+
+#[test]
+#[should_panic(expected = "window length must match dst length")]
+fn test_window_mul_simd_mismatched_window_panics() {
+    let mut dst = vec![0.0_f32; 8];
+    let src = vec![1.0_f32; 8];
+    let window = vec![1.0_f32; 4];
+    window_mul_simd(&mut dst, &src, &window);
+}
+
+#[test]
+fn test_find_max_abs_simd_ignores_nan_across_lanes_and_tail() {
+    let mut samples = vec![0.5_f32; 19];
+    samples[1] = -9.5;
+    samples[9] = f32::NAN; // Same lane (1 % 8 == 9 % 8) after the peak
+    samples[17] = f32::NAN; // Scalar tail
+    assert_eq!(find_max_abs_simd(&samples), 9.5);
+}
+
+#[test]
+fn test_hardclip_static_simd_propagates_nan() {
+    let mut input = vec![-2.0_f32, 0.25, 2.0, f32::NAN, -1.5, 0.5, 1.5, -0.5, f32::NAN];
+    let mut output = vec![0.0_f32; input.len()];
+    super::analog::hardclip_static_simd(&input, &mut output);
+    assert_eq!(output[0], -1.0);
+    assert_eq!(output[1], 0.25);
+    assert_eq!(output[2], 1.0);
+    assert!(output[3].is_nan());
+    assert!(output[8].is_nan());
+    input.clear();
+}

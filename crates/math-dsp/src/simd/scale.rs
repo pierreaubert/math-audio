@@ -3,7 +3,7 @@
 /// Computes: `dst[i] += src[i] * scale` for all `i`
 #[inline]
 pub fn scale_add_simd(dst: &mut [f32], src: &[f32], scale: f32) {
-    debug_assert_eq!(dst.len(), src.len());
+    assert_eq!(src.len(), dst.len(), "src length must match dst length");
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {

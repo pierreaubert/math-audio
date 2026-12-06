@@ -3,8 +3,12 @@
 /// Computes: `dst[i] = src[i] * window[i]` for all `i`
 #[inline]
 pub fn window_mul_simd(dst: &mut [f32], src: &[f32], window: &[f32]) {
-    debug_assert_eq!(dst.len(), src.len());
-    debug_assert_eq!(dst.len(), window.len());
+    assert_eq!(src.len(), dst.len(), "src length must match dst length");
+    assert_eq!(
+        window.len(),
+        dst.len(),
+        "window length must match dst length"
+    );
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
