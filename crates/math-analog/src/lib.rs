@@ -28,7 +28,10 @@ mod triode_stage;
 
 pub mod analysis;
 pub mod dk;
+pub mod faraday;
 pub mod hermite_lut;
+pub mod oversample;
+pub mod stateful_adaa;
 pub mod wdf;
 
 pub use console_preamp::ConsolePreampModel;
