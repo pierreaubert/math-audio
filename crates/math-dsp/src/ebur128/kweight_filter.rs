@@ -52,7 +52,7 @@ impl KWeightFilter {
         // Stage 1: High shelf from BS.1770-4 analog prototype
         // Analog: H(s) = Vh * (s^2 + (sqrt(Vh)/Q)*s + 1) / (s^2 + (1/(Q*sqrt(Vh)))*s + 1)
         // with fc=1681.974450955533, Q=0.7071752369554196, dB_gain=3.999843853973347
-        let fc1 = 1681.974450955533;
+        let fc1 = 1681.974450955533_f64.min(0.49 * fs);
         let q1 = 0.7071752369554196;
         let db1 = 3.999843853973347;
         let vh = 10.0_f64.powf(db1 / 20.0);
@@ -71,7 +71,7 @@ impl KWeightFilter {
         };
 
         // Stage 2: RLB high-pass (2nd order Butterworth high-pass at 38.13547087602444 Hz)
-        let fc2 = 38.13547087602444;
+        let fc2 = 38.13547087602444_f64.min(0.49 * fs);
         let q2 = 0.5003270373238773;
         let k2 = (PI * fc2 / fs).tan();
         let k2sq = k2 * k2;
