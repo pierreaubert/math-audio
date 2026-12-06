@@ -28,6 +28,7 @@ mod triode_stage;
 
 pub mod analysis;
 pub mod dk;
+pub mod hermite_lut;
 pub mod wdf;
 
 pub use console_preamp::ConsolePreampModel;
