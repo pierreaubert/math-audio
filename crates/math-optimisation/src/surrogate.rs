@@ -250,9 +250,19 @@ fn solve_interpolation(
         }
         base[(n, i)] = 1.0;
     }
+    let fallback_y = ys
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let fallback_y = if fallback_y.is_finite() {
+        fallback_y
+    } else {
+        0.0
+    };
     let mut rhs = DVector::<f64>::zeros(size);
     for (i, &y) in ys.iter().enumerate() {
-        rhs[i] = y;
+        rhs[i] = if y.is_finite() { y } else { fallback_y };
     }
 
     // `RbfKind::Cubic` has a zero diagonal, so even well-spread data needs a

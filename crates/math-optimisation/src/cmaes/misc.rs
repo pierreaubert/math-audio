@@ -97,17 +97,6 @@ pub(super) fn gemv_inplace(a: &DMatrix<f64>, x: &DVector<f64>, y: &mut DVector<f
     }
 }
 
-pub(super) fn zero_off_diagonal(c: &mut DMatrix<f64>) {
-    let n = c.nrows();
-    for i in 0..n {
-        for j in 0..n {
-            if i != j {
-                c[(i, j)] = 0.0;
-            }
-        }
-    }
-}
-
 pub(super) fn symmetrise_and_regularise(c: &mut DMatrix<f64>) {
     let n = c.nrows();
     for i in 0..n {

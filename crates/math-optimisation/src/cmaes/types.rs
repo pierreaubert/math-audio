@@ -23,7 +23,6 @@ use super::misc::gemv_inplace;
 use super::misc::normalise_point;
 use super::misc::recombination_weights;
 use super::misc::symmetrise_and_regularise;
-use super::misc::zero_off_diagonal;
 
 /// Per-generation callback payload for [`cma_es`].
 pub struct CmaEsIntermediate {
@@ -128,7 +127,7 @@ where
     }
     let constrained = !config.constraints.is_empty();
 
-    let mut coeffs = population_coeffs(n, config.lambda, config.mu)?;
+    let mut coeffs = population_coeffs(n, config.lambda, config.mu, config.covariance)?;
     let n_f = n as f64;
     let chi_n = n_f.sqrt() * (1.0 - 1.0 / (4.0 * n_f) + 1.0 / (21.0 * n_f * n_f));
 
@@ -354,16 +353,23 @@ where
             coeffs.c1 * coeffs.cc * (2.0 - coeffs.cc)
         };
         let cov_scale = 1.0 - coeffs.c1 - coeffs.cmu + hsig_correction;
-        for j in 0..n {
-            for k in 0..n {
-                covariance[(j, k)] = covariance[(j, k)] * cov_scale
-                    + coeffs.c1 * pc[j] * pc[k]
-                    + coeffs.cmu * rank_mu[(j, k)];
-            }
-        }
-        symmetrise_and_regularise(&mut covariance);
         if config.covariance == CmaCovariance::Diagonal {
-            zero_off_diagonal(&mut covariance);
+            // O(n) diagonal update (sep-CMA-ES): only touch diagonal entries.
+            for j in 0..n {
+                let diag = covariance[(j, j)] * cov_scale
+                    + coeffs.c1 * pc[j] * pc[j]
+                    + coeffs.cmu * rank_mu[(j, j)];
+                covariance[(j, j)] = diag.clamp(1e-24, 1e24);
+            }
+        } else {
+            for j in 0..n {
+                for k in 0..n {
+                    covariance[(j, k)] = covariance[(j, k)] * cov_scale
+                        + coeffs.c1 * pc[j] * pc[k]
+                        + coeffs.cmu * rank_mu[(j, k)];
+                }
+            }
+            symmetrise_and_regularise(&mut covariance);
         }
 
         // Step-size update.
@@ -380,12 +386,8 @@ where
         if gens_since_eig >= eig_gap {
             gens_since_eig = 0;
             if config.covariance == CmaCovariance::Diagonal {
-                // Diagonal covariance: B = I, D = sqrt(diag(C)) — no O(n^3)
-                // eigendecomposition needed.
-                b.fill(0.0);
-                invsqrt_c.fill(0.0);
+                // O(n) diagonal refresh: B stays I, only update D and diag(C^{-1/2}).
                 for j in 0..n {
-                    b[(j, j)] = 1.0;
                     let dj = covariance[(j, j)].max(1e-30).sqrt();
                     d[j] = dj;
                     invsqrt_c[(j, j)] = 1.0 / dj.max(1e-30);
@@ -470,7 +472,7 @@ where
             let budget_for_restart = nfev.saturating_add(grown).saturating_add(1) <= config.maxeval;
             if restarts_used < config.max_restarts && budget_for_restart {
                 restarts_used += 1;
-                coeffs = population_coeffs(n, grown, config.mu)?;
+                coeffs = population_coeffs(n, grown, config.mu, config.covariance)?;
                 y_pool.resize_with(coeffs.lambda, || DVector::<f64>::zeros(n));
                 funs.resize(coeffs.lambda, 0.0);
                 viols.resize(coeffs.lambda, 0.0);
@@ -546,7 +548,12 @@ pub(super) struct CmaCoeffs {
     pub(super) damps: f64,
 }
 
-pub(super) fn population_coeffs(n: usize, lambda_cfg: usize, mu_cfg: usize) -> Result<CmaCoeffs> {
+pub(super) fn population_coeffs(
+    n: usize,
+    lambda_cfg: usize,
+    mu_cfg: usize,
+    covariance: CmaCovariance,
+) -> Result<CmaCoeffs> {
     let lambda = if lambda_cfg == 0 {
         (4.0 + (3.0 * (n as f64).ln()).floor()).max(4.0) as usize
     } else {
@@ -568,8 +575,18 @@ pub(super) fn population_coeffs(n: usize, lambda_cfg: usize, mu_cfg: usize) -> R
 
     let cc = (4.0 + mueff / n_f) / (n_f + 4.0 + 2.0 * mueff / n_f);
     let cs = (mueff + 2.0) / (n_f + mueff + 5.0);
-    let c1 = 2.0 / ((n_f + 1.3).powi(2) + mueff);
-    let cmu = (1.0 - c1).min(2.0 * (mueff - 2.0 + 1.0 / mueff) / ((n_f + 2.0).powi(2) + mueff));
+    let c1_full = 2.0 / ((n_f + 1.3).powi(2) + mueff);
+    let cmu_full =
+        (1.0 - c1_full).min(2.0 * (mueff - 2.0 + 1.0 / mueff) / ((n_f + 2.0).powi(2) + mueff));
+    // Ros & Hansen (2008) sep-CMA-ES O(1/n) learning rates in Diagonal mode.
+    let (c1, cmu) = if covariance == CmaCovariance::Diagonal {
+        let sep_scale = (n_f + 2.0) / 3.0;
+        let c1_sep = (c1_full * sep_scale).min(1.0);
+        let cmu_sep = (cmu_full * sep_scale).min(1.0 - c1_sep);
+        (c1_sep, cmu_sep)
+    } else {
+        (c1_full, cmu_full)
+    };
     let damps = 1.0 + 2.0 * ((mueff - 1.0) / (n_f + 1.0)).sqrt().max(1.0) - 2.0 + cs;
 
     Ok(CmaCoeffs {
