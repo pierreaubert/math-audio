@@ -27,6 +27,8 @@ mod tonestack;
 mod triode_stage;
 
 pub mod analysis;
+pub mod dk;
+pub mod wdf;
 
 pub use console_preamp::ConsolePreampModel;
 pub use curves::{asymmetric_style, normalized_soft_clip, tape_style, tube_style};
