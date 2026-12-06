@@ -189,54 +189,51 @@ impl RtpghiProcessor {
                 continue;
             }
 
-            // Time-direction estimate, brought onto the principal branch.
-            // Neighbor estimates are aligned to it before averaging so that
-            // values straddling the +/-pi wrap boundary do not cancel out.
-            let phase_from_time = (self.prev_phase[k] + d_phase_time[k] + std::f64::consts::PI)
-                .rem_euclid(two_pi)
-                - std::f64::consts::PI;
+            let wrap_pi = |x: f64| {
+                (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI
+            };
 
+            let phase_from_time = wrap_pi(self.prev_phase[k] + d_phase_time[k]);
+
+            // Trapezoidal frequency-direction phase estimates (unbiased across
+            // the +/-pi cut regardless of phase_from_time).
             let phase_from_freq_below = if k > 0 && integrated[k - 1] {
-                let est = phases[k - 1] + d_phase_freq[k - 1];
-                Some(
-                    phase_from_time
-                        + (est - phase_from_time + std::f64::consts::PI).rem_euclid(two_pi)
-                        - std::f64::consts::PI,
-                )
+                Some(wrap_pi(
+                    phases[k - 1] + 0.5 * (d_phase_freq[k - 1] + d_phase_freq[k]),
+                ))
             } else {
                 None
             };
 
             let phase_from_freq_above = if k + 1 < spectrum_size && integrated[k + 1] {
-                let est = phases[k + 1] - d_phase_freq[k + 1];
-                Some(
-                    phase_from_time
-                        + (est - phase_from_time + std::f64::consts::PI).rem_euclid(two_pi)
-                        - std::f64::consts::PI,
-                )
+                Some(wrap_pi(
+                    phases[k + 1] - 0.5 * (d_phase_freq[k + 1] + d_phase_freq[k]),
+                ))
             } else {
                 None
             };
 
+            let has_time_support = self.prev_log_mag[k] > prev_tol;
             let phase = match (phase_from_freq_below, phase_from_freq_above) {
                 (Some(below), Some(above)) => {
-                    let avg = (below + above) / 2.0;
-                    if self.prev_log_mag[k] > prev_tol {
-                        (avg + phase_from_time) / 2.0
+                    // True circular midpoint along the shortest arc between below and above.
+                    let avg = wrap_pi(below + 0.5 * wrap_pi(above - below));
+                    if has_time_support {
+                        wrap_pi(phase_from_time + 0.5 * wrap_pi(avg - phase_from_time))
                     } else {
                         avg
                     }
                 }
                 (Some(below), None) => {
-                    if self.prev_log_mag[k] > prev_tol {
-                        (below + phase_from_time) / 2.0
+                    if has_time_support {
+                        wrap_pi(phase_from_time + 0.5 * wrap_pi(below - phase_from_time))
                     } else {
                         below
                     }
                 }
                 (None, Some(above)) => {
-                    if self.prev_log_mag[k] > prev_tol {
-                        (above + phase_from_time) / 2.0
+                    if has_time_support {
+                        wrap_pi(phase_from_time + 0.5 * wrap_pi(above - phase_from_time))
                     } else {
                         above
                     }
@@ -247,7 +244,7 @@ impl RtpghiProcessor {
             // Wrap to (-pi, pi]: keeps prev_phase bounded so the f64 -> f32
             // output conversion does not accumulate quantization error on
             // long-running streams.
-            phases[k] = (phase + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
+            phases[k] = wrap_pi(phase);
             integrated[k] = true;
         }
 
