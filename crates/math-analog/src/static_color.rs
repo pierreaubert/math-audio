@@ -5,7 +5,7 @@ use math_audio_dsp::adaa::{
 use math_audio_dsp::simd::{hardclip_static_simd, softclip_static_simd};
 
 use crate::chain::DcBlocker;
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     sanitize_sample, validate_finite_range,
@@ -154,7 +154,7 @@ impl StaticColorModel {
         anti_aliasing: crate::harmonics::AntiAliasing,
     ) {
         let drive = calibrated_input_gain(self.drive_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();
@@ -184,7 +184,7 @@ impl StaticColorModel {
 
     fn process_off_batch(&mut self, samples: &mut [f32], spec: ProcessSpec, frames: usize) {
         let drive = calibrated_input_gain(self.drive_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();

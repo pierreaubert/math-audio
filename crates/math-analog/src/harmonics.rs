@@ -1,7 +1,7 @@
 use math_audio_dsp::adaa::{Adaa1, Adaa2, adaa1_tanh, adaa2_tanh};
 
 use crate::chain::DcBlocker;
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     sanitize_sample, validate_finite_range,
@@ -185,9 +185,9 @@ impl HarmonicModel {
 
     fn process_frame(&mut self, frame: &mut [f32], channels: usize, anti_aliasing: AntiAliasing) {
         let drive = calibrated_input_gain(self.drive_db.advance());
-        let h2 = db_to_gain(self.h2_db.advance());
-        let h3 = db_to_gain(self.h3_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let h2 = self.h2_db.advance_db_gain();
+        let h3 = self.h3_db.advance_db_gain();
+        let output_gain = self.output_gain_db.advance_db_gain();
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();

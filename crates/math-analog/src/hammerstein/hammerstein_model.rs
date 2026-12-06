@@ -4,7 +4,7 @@ use math_audio_dsp::simd::chebyshev_basis_simd;
 use math_audio_iir_fir::Biquad;
 use crate::chain::DcBlocker;
 use crate::harmonics::AntiAliasing;
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     sanitize_sample, validate_finite_range,
@@ -290,7 +290,7 @@ impl HammersteinModel {
 
     pub(super) fn process_off_batch(&mut self, samples: &mut [f32], spec: ProcessSpec, frames: usize) {
         let drive = calibrated_input_gain(self.drive_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();
@@ -332,7 +332,7 @@ impl HammersteinModel {
 
     pub(super) fn process_frame(&mut self, frame: &mut [f32], channels: usize, anti_aliasing: AntiAliasing) {
         let drive = calibrated_input_gain(self.drive_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();

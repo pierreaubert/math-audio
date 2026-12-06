@@ -4,7 +4,7 @@ use math_audio_iir_fir::{Biquad, BiquadFilterType};
 use crate::chain::DcBlocker;
 use crate::effects::{DefectConfig, DefectState};
 use crate::harmonics::AntiAliasing;
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     flush_denormal, sanitize_sample, validate_finite_range,
@@ -171,8 +171,8 @@ impl ConsolePreampModel {
 
     fn process_frame(&mut self, frame: &mut [f32], channels: usize) {
         let input_gain = calibrated_input_gain(self.input_gain_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
-        let output_trim = db_to_gain(self.output_trim_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
+        let output_trim = self.output_trim_db.advance_db_gain();
         let compression = self.compression.advance();
         let asymmetry = self.asymmetry.advance();
         let amount = self.amount.advance();

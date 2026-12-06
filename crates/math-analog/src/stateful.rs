@@ -5,7 +5,7 @@ use crate::effects::{
     DefectConfig, DefectState, HysteresisMode, HysteresisState, TapeEqCurve, TapeEqState,
 };
 use crate::harmonics::AntiAliasing;
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     flush_denormal, sanitize_sample, validate_finite_range,
@@ -67,7 +67,7 @@ impl StatefulControls {
     fn advance(&mut self) -> ControlFrame {
         ControlFrame {
             drive: calibrated_input_gain(self.drive_db.advance()),
-            output_gain: db_to_gain(self.output_gain_db.advance()),
+            output_gain: self.output_gain_db.advance_db_gain(),
             amount: self.amount.advance(),
             mix: self.mix.advance(),
             character: self.character.advance(),

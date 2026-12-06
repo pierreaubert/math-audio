@@ -9,7 +9,7 @@
 
 use crate::chain::DcBlocker;
 use crate::effects::{DefectConfig, DefectState};
-use crate::level::{calibrated_input_gain, db_to_gain};
+use crate::level::calibrated_input_gain;
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
     flush_denormal, sanitize_sample, validate_finite_range,
@@ -254,7 +254,7 @@ impl DiodeClipperModel {
 
     fn process_frame(&mut self, frame: &mut [f32], channels: usize) {
         let input_gain = calibrated_input_gain(self.drive_db.advance());
-        let output_gain = db_to_gain(self.output_gain_db.advance());
+        let output_gain = self.output_gain_db.advance_db_gain();
         let amount = self.amount.advance();
         let mix = self.mix.advance();
         let (saturation_current, ideality) = self.flavor.params();
