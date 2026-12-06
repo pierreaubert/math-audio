@@ -387,12 +387,23 @@ impl Delaunay {
             self.triangles.len() / 3
         );
         let i = t * 3;
-        let t1 = self.triangles[i] * 2;
-        let t2 = self.triangles[i + 1] * 2;
-        let t3 = self.triangles[i + 2] * 2;
-        let (x1, y1) = (self.points[t1], self.points[t1 + 1]);
-        let (x2, y2) = (self.points[t2], self.points[t2 + 1]);
-        let (x3, y3) = (self.points[t3], self.points[t3 + 1]);
+        let i1 = self.triangles[i];
+        let i2 = self.triangles[i + 1];
+        let i3 = self.triangles[i + 2];
+        // Degenerate 1-point sentinel triangle [h0, NO_EDGE, NO_EDGE].
+        if i1 >= self.len() {
+            return (0.0, 0.0);
+        }
+        let (x1, y1) = (self.points[i1 * 2], self.points[i1 * 2 + 1]);
+        if i2 >= self.len() || i3 >= self.len() {
+            return (x1, y1);
+        }
+        let (x2, y2) = (self.points[i2 * 2], self.points[i2 * 2 + 1]);
+        // Degenerate 2-point triangle [h0, h1, h1]: exact midpoint so Voronoi bisector is at 1/2.
+        if i2 == i3 {
+            return (0.5 * (x1 + x2), 0.5 * (y1 + y2));
+        }
+        let (x3, y3) = (self.points[i3 * 2], self.points[i3 * 2 + 1]);
         // Translated coordinates with vertex 1 at the origin (same trick
         // `delaunator::circumradius2` uses for conditioning).
         let dx = x2 - x1;
