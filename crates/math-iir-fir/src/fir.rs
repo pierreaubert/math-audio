@@ -1208,13 +1208,27 @@ impl<T: FilterFloat> Fir<T> {
         let min_val: T = lit(1.0e-20);
         let scale: T = lit::<T>(20.0);
 
+        const ANCHOR_STRIDE: usize = 256;
         for (i, &f) in freq.iter().enumerate() {
+            let omega = -f * omega_base;
+            let (step_sin, step_cos) = omega.sin_cos();
+            let mut cur_cos = T::one();
+            let mut cur_sin = T::zero();
             let mut real = T::zero();
             let mut imag = T::zero();
             for (n, &coeff) in self.coeffs.iter().enumerate() {
-                let phase = -(lit::<T>(n as f64)) * f * omega_base;
-                real += coeff * phase.cos();
-                imag += coeff * phase.sin();
+                if n > 0 && n % ANCHOR_STRIDE == 0 {
+                    let phase = lit::<T>(n as f64) * omega;
+                    let (s, c) = phase.sin_cos();
+                    cur_cos = c;
+                    cur_sin = s;
+                }
+                real += coeff * cur_cos;
+                imag += coeff * cur_sin;
+                let next_cos = cur_cos * step_cos - cur_sin * step_sin;
+                let next_sin = cur_sin * step_cos + cur_cos * step_sin;
+                cur_cos = next_cos;
+                cur_sin = next_sin;
             }
             let mag_sq = real * real + imag * imag;
             out[i] = scale * mag_sq.sqrt().max(min_val).log10();

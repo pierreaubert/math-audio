@@ -44,6 +44,8 @@ pub struct KautzSection<T: FilterFloat = f64> {
     //   a1 = -2r·cos(θ),  a2 = r²
     pub(super) a1_coeff: T,
     pub(super) a2_coeff: T,
+    // Precomputed basis numerator sqrt(1 - r^2) * (1 - r^2) (avoids per-sample sqrt).
+    pub(super) b0_coeff: T,
     // Transposed direct form II state for the allpass
     pub(super) s1: T,
     pub(super) s2: T,
@@ -72,6 +74,8 @@ impl<T: FilterFloat> KautzSection<T> {
         let r2 = radius * radius;
         let a1_coeff = lit::<T>(-2.0) * radius * theta.cos();
         let a2_coeff = r2;
+        let one_minus_r2 = T::one() - r2;
+        let b0_coeff = one_minus_r2.sqrt() * one_minus_r2;
 
         KautzSection {
             pole_freq,
@@ -80,6 +84,7 @@ impl<T: FilterFloat> KautzSection<T> {
             srate,
             a1_coeff,
             a2_coeff,
+            b0_coeff,
             s1: T::zero(),
             s2: T::zero(),
             b_s1: T::zero(),
@@ -109,11 +114,8 @@ impl<T: FilterFloat> KautzSection<T> {
         self.s2 = x - a2 * ap_out;
 
         // Basis function: H(z) = sqrt(1-r²)·(1-r²) / (1 + a1·z⁻¹ + r²·z⁻²) · chain
-        // Implemented as TDF-II with constant numerator b0 = norm*(1-a2).
-        // This matches basis_response() in the frequency domain exactly.
-        let norm = (T::one() - a2).sqrt(); // sqrt(1 - r²)
-        let b0 = norm * (T::one() - a2); // sqrt(1-r²) * (1-r²)
-        let basis_out = b0 * x + self.b_s1;
+        // Implemented as TDF-II with precomputed numerator b0_coeff = sqrt(1-r²)*(1-r²).
+        let basis_out = self.b0_coeff * x + self.b_s1;
         self.b_s1 = -a1 * basis_out + self.b_s2;
         self.b_s2 = -a2 * basis_out;
 

@@ -70,12 +70,51 @@ pub fn smooth_phase_via_group_delay(
 /// # Returns
 /// * Smoothed values
 pub(super) fn smooth_octave(freqs: &[f64], values: &[f64], smoothing_octaves: f64) -> Vec<f64> {
-    if freqs.is_empty() || values.is_empty() || smoothing_octaves <= 0.0 {
+    let n = freqs.len().min(values.len());
+    if n == 0 || smoothing_octaves <= 0.0 {
         return values.to_vec();
     }
 
     let half_octaves = smoothing_octaves / 2.0;
     let ratio = 2.0_f64.powf(half_octaves);
+
+    // Fast O(N) two-pointer + prefix-sum path for sorted frequencies.
+    let is_sorted = freqs[..n].windows(2).all(|w| w[0] <= w[1]);
+    if is_sorted {
+        let mut prefix = Vec::with_capacity(n + 1);
+        prefix.push(0.0);
+        let mut acc = 0.0;
+        for &v in &values[..n] {
+            acc += v;
+            prefix.push(acc);
+        }
+
+        let mut out = Vec::with_capacity(n);
+        let mut left = 0usize;
+        let mut right = 0usize;
+        for i in 0..n {
+            let f = freqs[i];
+            if f <= 0.0 {
+                out.push(values[i]);
+                continue;
+            }
+            let f_low = f / ratio;
+            let f_high = f * ratio;
+            while left < n && freqs[left] < f_low {
+                left += 1;
+            }
+            while right < n && freqs[right] <= f_high {
+                right += 1;
+            }
+            let count = right.saturating_sub(left);
+            if count > 0 {
+                out.push((prefix[right] - prefix[left]) / count as f64);
+            } else {
+                out.push(values[i]);
+            }
+        }
+        return out;
+    }
 
     freqs
         .iter()
