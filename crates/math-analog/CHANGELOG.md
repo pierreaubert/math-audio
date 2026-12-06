@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.7] - 2026-12-06
+
+### Fixed
+- Replaced 200-term `dilog_neg` with Landen's identity to eliminate ADAA2 zero-crossing discontinuities.
+- Added causal center delay offset in `DefectState` to prevent ring-buffer wrap clicks.
+- Used ULP-aware settle tolerance in `ControlSmoother` for `|target| >= 16.0`.
+- Fixed `fit_hammerstein` LM `jacobian_epsilon` for `f32` evaluation and fixed-length spectral residuals.
+- Applied Hammerstein `pre_filters` in SIMD batch path, propagated `TapeModel` setters to prepared channels, and fixed `HysteresisState::JilesAtherton` pinning gate and susceptibility.
+- Fixed `ConsolePreampModel` asymmetry/silence envelope, `DiodeClipperModel` fallback current, clamped FD span, negative drive clip, and upgraded `TriodeStageModel` 8 Hz coupling HPFs to `Biquad<f64>`.
+
+### Added & Performance
+- Added port-adapted Wave Digital Filter primitives (`wdf`) and const-generic Nodal DK-Method engine (`dk`).
+- Added precomputed cubic Hermite ADAA1/ADAA2 lookup tables (`hermite_lut`) with `DryDelayAligner`, wired into `TriodeStageModel`.
+- Added `StatefulAdaaDiodeClipper` with optional 1-tap AA-IIR HF compensation (`stateful_adaa`), zero-allocation polyphase `HalfBand2x`/`Oversampler4x` (`oversample`), physical $V/f$ `FaradayCoreModel` (`faraday`), and Novak `SynchronizedSweep` single-FFT Hammerstein deconvolution (`swept_sine` + `fitting::initialize_hammerstein_from_sweep`).
+- Skipped disabled `DefectState` per-sample work, used single-`exp` analytic Newton in `DiodeClipperModel`, and cached linear dB gains in `ControlSmoother::advance_db_gain` across all models.
+
 ## [Unreleased]
 
 ### Tests

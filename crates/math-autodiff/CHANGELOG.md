@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-06
+
+### Breaking Changes
+- `Delay<T>` gains the public `alias_decay_db: T` field (default `0.0`, configurable via `Delay::with_alias_decay_db`) so delays evaluate on the same damped circle `|z| = gamma^{-1}` as `FftAntiAlias` and `SosFilter`.
+
+### Fixed
+- Replaced 64-bit sign-bit-colliding `fnv1a_step` with SplitMix64 mixing and fixed `ParallelCache` cold output fingerprinting.
+- Fixed `IfftAntiAlias` to undamp by `gamma^{-t}` for exact `FftAntiAlias` round-trip.
+- Enforced exact real `z^{-1}` at DC/Nyquist in `tap_frequency_response` and clamped sub-`1e-12` DC/Nyquist imaginary residuals in `Ifft::forward`.
+- Validated `input_shape[2] == n_in` in `Delay::backward_into`.
+- Pooled `multi_scale_spectral_loss` along the frequency axis, broadcast `bark_weighted_loss`/`erb_weighted_loss` across batch/channel axes, and guarded `f32` gradient underflow.
+
+### Added & Performance
+- Added stack-allocated forward-mode `Dual<T, P>` (`dual`) and replaced finite-difference coefficient Jacobians in `SvFilter`, `ParametricEq`, and `GraphicEq` with exact analytical `Dual` differentiation.
+- Added exact time-domain TDF-II biquad/SOS adjoints and $O(\log N)$ Blelloch associative prefix scan for LTV 1-pole recurrences (`time_iir`).
+- Added Implicit Function Theorem (IFT) nonlinear adjoints and a differentiable trapezoidal RC diode clipper (`implicit`).
+- Added `LogFrequency`, `SchurCohnBiquad`, and `householder_matrix` parameterizations (`param`), `AdamW`, `Lbfgs`, `GaussNewtonLm`, and flat parameter/gradient vector bridges (`optim`).
+- Added `ZContour`/`TransferModule` (`transfer`), index-based Wengert DAG `Graph<T>` (`graph`), `Shell` forward caching & `Shell::backward_params_only`, per-pair zero-`b` fast path in SOS VJP, and closed-form `1x1`/`2x2` complex inversion in `Recursion`.
+
 ## [Unreleased]
 
 ### Fixed

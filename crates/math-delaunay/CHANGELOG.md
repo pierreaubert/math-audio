@@ -1,3 +1,9 @@
+# 0.5.5
+
+## Fixes
+
+- Guarded degenerate 1-point and 2-point triangles in `Delaunay::circumcenter` so 1-point inputs no longer overflow `usize::MAX` and 2-point Voronoi bisectors sit at the exact midpoint.
+
 # 0.5.4
 
 ## Fixes

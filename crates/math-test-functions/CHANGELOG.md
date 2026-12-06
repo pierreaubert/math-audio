@@ -1,3 +1,13 @@
+# 0.5.5
+
+## Fixes
+
+- Aligned `katsuura`, `pinter`, `xin_she_yang_n4`, `expanded_griewank_rosenbrock`, and `binh_korn_constraint1` with their published benchmark formulas.
+
+## Performance
+
+- Cached `get_function_metadata()` in `std::sync::LazyLock` and removed unconditional stdout `println!` in `get_function_bounds*`.
+
 # 0.5.4
 
 ## New features

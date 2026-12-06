@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.38] - 2026-12-06
+
+### Fixed
+- Enforced runtime slice bounds and consistent NaN handling across safe SIMD kernels (`deinterleave_stereo`, `blend_simd`, `scale_add_simd`, `window_mul_simd`, `find_max_abs_simd`).
+- Replaced `Adaa2::process` amplitude-divided difference with continuous-time tent-kernel ADAA2, eliminating the `fs/3` notch and crest discontinuities.
+- Fixed `DynamicsCore` expand/gate ballistics, hysteresis hold preservation, and `DualRelease` silence sustain saturation / `set_times` sample-rate update.
+- Fixed `binaural_matrix` singular `condition_number`, minimax weight renormalization, and Nyquist symmetry in `half_spectrum_to_fir`.
+- Upgraded `rtpghi` to a dynamic max-heap frontier with true circular phase mean and trapezoidal frequency gradient.
+- Computed `instantaneous_frequency` via adjacent analytic phase differences (`(z[i] * z[i-1].conj()).arg()`) to eliminate `f32` cumulative phase quantization.
+- Clamped `KWeightFilter` cutoffs below Nyquist to prevent instability at low sample rates.
+- Fixed `rir_wavelet` `fbest` tracking, O(1) phase unwrap in `fit_linear_phase_delay_seconds`, upper clamp in `interpolate_log*`, planar DOA noise tolerance, and Farina THD emission-frequency indexing (`k * f`).
+
+### Added & Performance
+- Added $O(N \log N)$ in-place FWHT Hadamard scattering, $O(N)$ unitary `FeedbackMatrixKind::Householder`, and branchless delay-line wrapping in `Fdn`.
+- Cached `ad1_prev` in `Adaa1` and replaced per-sample trig with phasor recurrence in `fdw_complex_half_spectrum`.
+
 ## [0.5.36] - 2026-10-31
 
 ### Fixed

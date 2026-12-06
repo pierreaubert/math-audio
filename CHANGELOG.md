@@ -3,6 +3,18 @@
 Notable changes across the math-audio workspace, newest first.
 Per-crate details live in `crates/<name>/CHANGELOG.md`.
 
+## [0.5.6] - 2026-12-06
+
+Workspace-wide audit remediation, performance upgrades, and next-generation analog/autodiff engines:
+
+- `math-dsp` 0.5.38: runtime bounds/NaN fixes in SIMD kernels, tent-kernel `Adaa2`, `DynamicsCore`/`DualRelease` ballistics, `binaural_matrix` condition number/minimax/Nyquist fixes, dynamic max-heap `rtpghi`, adjacent-phase `instantaneous_frequency`, Farina THD `k * f` emission indexing, FWHT Hadamard & Householder `Fdn` scattering, and cached `Adaa1` / phasor `fdw_complex_half_spectrum`.
+- `math-iir-fir` 0.5.30: right-half causal minimum-phase FIR windowing & Kaiser beta default, `MultibandFirCrossover` band delay alignment, odd-order Butterworth 1st-order sections, `filtfilt` right-edge reflection, `WarpedBiquad` lambda clamping, O(N) `smooth_octave`, precomputed `KautzSection` `b0`, and `f32` NEON + symmetric folded FIR convolution.
+- `math-analog` 0.5.7: Landen `dilog_neg`, `DefectState` center delay & inactive early-exit, ULP-aware `ControlSmoother` + cached `advance_db_gain`, `fit_hammerstein` LM fixes + `SynchronizedSweep` initializer, `f64` `TriodeStageModel` HPFs + 512-interval `HermiteAdaaTable` LUT, plus new `wdf`, `dk`, `hermite_lut`, `stateful_adaa`, `oversample`, `faraday`, and `swept_sine` modules.
+- `math-autodiff` 0.6.0 *(breaking: `Delay::alias_decay_db`)*: SplitMix64 cache hashing, `IfftAntiAlias` undamping, `Ifft` sub-`1e-12` DC/Nyquist clamp, `Delay` channel guard & `alias_decay_db`, frequency-axis `multi_scale_spectral_loss` & broadcast Bark/ERB weights, forward-mode `Dual<T, P>` wired into `SvFilter`/`ParametricEq`/`GraphicEq`, exact time-domain TDF-II IIR adjoint + Blelloch LTV scan (`time_iir`), IFT nonlinear adjoints (`implicit`), `LogFrequency`/`SchurCohnBiquad`/`Householder` (`param`), `AdamW`/`Lbfgs`/`GaussNewtonLm` (`optim`), `ZContour`/`TransferModule` (`transfer`), Wengert DAG `Graph<T>` (`graph`), and fast `1x1`/`2x2` `Recursion` inverses.
+- `math-optimisation` 0.6.1: COBYLA default `stopval` & `trstlp` fixes, L-SHADE `adaptive_state` activation & `x0` worst replacement, LM projected bound step & cached normal equations, sep-CMA-ES $O(1/n)$ rates & $O(n)$ diagonal updates, COBRA `n_starts`/cached `xn`, BO hoisted Cholesky/`q=1` analytic EI/Phase I log-CDF, ISRES `NaN` handling, and RBF `NaN`/`Inf` guard.
+- `math-rir` 0.5.15: Abel–Huang echo density normalization, `mixing_time_samples` propagation, Lundeby truncation for `C50`/`C80`/`D50`/`Ts`, NNLS multi-slope decay estimation (`multi_slope`), and decimated STI/STIPA demodulation.
+- `math-convex-hull` 0.3.5, `math-delaunay` 0.5.5, `math-test-functions` 0.5.5: Quickhull `furthest_point` fixes, 1–2 point `circumcenter` guards, 5 benchmark formula fixes, and `LazyLock` metadata caching.
+
 ## [Unreleased]
 
 Work present in the tree but not yet committed or released:

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.15] - 2026-12-06
+
+### Fixed
+- Normalized Abel–Huang echo density in `estimate_mixing_time` by `erfc(1/sqrt(2))` (`~0.3173`), passed computed `mixing_time_samples` into `detect_reflections`, and enforced `end >= onset` in `build_segments`.
+- Truncated ISO 3382 `C50`/`C80`/`D50`/`Ts` energy integration at the Lundeby `noise_cutoff_sample`.
+
+### Added & Performance
+- Added NNLS multi-slope room decay estimation (`multi_slope::estimate_multi_slope_decay`) with joint stationary noise-floor modeling.
+- Binned squared octave energy in `analyze_sti` and decimated the 30 Hz lowpassed envelope in `analyze_stipa_direct` before demodulation.
+
 ## [Unreleased]
 
 ### Fixed

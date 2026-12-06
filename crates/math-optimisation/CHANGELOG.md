@@ -1,3 +1,18 @@
+# 0.6.1
+
+## Fixes
+
+- Disabled `CobylaStopTols::default()` premature `stopval` abort (`NEG_INFINITY`) and fixed `trstlp` active-set swap and rejected-step exit in native COBYLA.
+- Enabled SHADE `adaptive_state` (including checkpoint serialization/validation) for `Strategy::LShadeBin` and `Strategy::LShadeExp`, and fixed `config.x0` to replace the worst initial member rather than the best.
+- Fixed Levenberg–Marquardt projected bound predicted reduction, CMA-ES truncated-generation weight renormalization and infeasible `success` guard, ISRES `NaN` constraint violation handling, COBRA `n_starts: 0` default (`8`), Phase I constrained BO log-probability feasibility, and RBF surrogate `NaN`/`Inf` objective guard.
+
+## Performance
+
+- Hoisted `cholesky_with_jitter` into `MvnFactor` in Bayesian MC acquisition and dispatched `batch_size == 1` `QExpectedImprovement` to closed-form analytic `expected_improvement`.
+- Cached LM normal equations `(J^T W J, J^T W r, diag)` across rejected damping steps.
+- Used Ros & Hansen (2008) sep-CMA-ES $O(1/n)$ learning rates and $O(n)$ diagonal covariance updates in `CmaCovariance::Diagonal`.
+- Cached normalized `xn` in COBRA `ArchiveEntry` to avoid repeated allocations in `min_archive_distance`.
+
 # 0.6.0
 
 ## New features

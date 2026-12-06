@@ -1,6 +1,6 @@
 [package]
 name = "math-convex-hull"
-version = "0.3.4"
+version = "0.3.5"
 authors.workspace = true
 description = "3D Convex Hull and Computational Geometry library"
 edition.workspace = true

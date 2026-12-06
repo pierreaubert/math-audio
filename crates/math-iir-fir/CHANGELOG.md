@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.30] - 2026-12-06
+
+### Fixed
+- Applied right-half causal windowing to `FirPhase::Minimum` IRs and used a non-zero default `kaiser_beta = 5.0` for `WindowType::Kaiser`.
+- Added inter-band delay compensation in `MultibandFirCrossover` for perfect reconstruction at `M >= 3` bands.
+- Implemented true 1st-order bilinear sections for odd-order Butterworth lowpass/highpass filters instead of clamping sentinel `q = -1.0`.
+- Fixed `filtfilt` right-edge odd reflection ordering and `f32` `biquad_zi` singularity guard.
+- Clamped `WarpedBiquad` `lambda` to `(-1, 1)` and applied smooth envelope thresholding in `suppress_pre_ringing`.
+
+### Performance
+- Replaced quadratic `smooth_octave` with $O(N)$ two-pointer prefix sums.
+- Precomputed `KautzSection` `b0_coeff` and used phasor recurrence in `Fir::np_log_result_into`.
+- Added `f32` NEON symmetric FIR kernel (`process_block_symmetric_f32_neon`) and symmetric tap folding in the scalar linearized path.
+
 ## [Unreleased]
 
 ### Added
