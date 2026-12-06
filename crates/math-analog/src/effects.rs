@@ -301,8 +301,9 @@ impl DefectConfig {
         {
             return Err("defect parameters must be finite and non-negative");
         }
-        if self.wow_depth_samples.max(self.flutter_depth_samples)
-            > max_delay_samples.saturating_sub(1) as f32
+        let peak_excursion = self.wow_depth_samples + self.flutter_depth_samples;
+        if peak_excursion > 0.0
+            && 2.0 * peak_excursion > max_delay_samples.saturating_sub(2) as f32
         {
             return Err("defect delay depth exceeds prepared delay capacity");
         }
@@ -348,13 +349,17 @@ impl DefectState {
 
     #[inline]
     pub fn process(&mut self, input: f32, crosstalk_input: f32) -> f32 {
+        let base_delay = self.config.wow_depth_samples + self.config.flutter_depth_samples;
         let modulation = self.config.wow_depth_samples
             * (self.phase_wow * std::f32::consts::TAU).sin()
             + self.config.flutter_depth_samples
                 * (self.phase_flutter * std::f32::consts::TAU).sin();
         self.delay[self.write_index] = input;
         let len = self.delay.len();
-        let read = (self.write_index as f32 - modulation).rem_euclid(len as f32);
+        // Causal delay in [0, len - 2] so negative LFO half-cycles never wrap
+        // forward onto stale ring-buffer entries.
+        let delay_samples = (base_delay + modulation).clamp(0.0, len.saturating_sub(2) as f32);
+        let read = (self.write_index as f32 - delay_samples).rem_euclid(len as f32);
         let index_a = read.floor() as usize % len;
         let index_b = (index_a + 1) % len;
         let fraction = read.fract();
