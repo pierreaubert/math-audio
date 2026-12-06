@@ -174,6 +174,11 @@ impl<T: FilterFloat> FirCrossover<T> {
 /// All bands sum to the original signal (perfect reconstruction).
 pub struct MultibandFirCrossover<T: FilterFloat = f64> {
     crossovers: Vec<FirCrossover<T>>,
+    /// Per-band delay lines (flat ring buffers of `delay_frames * channels`)
+    /// so lower bands time-align with the final crossover stage's latency.
+    band_delays: Vec<Vec<T>>,
+    band_delay_frames: Vec<usize>,
+    band_delay_pos: Vec<usize>,
     /// Scratch buffers for intermediate band splitting
     scratch_low: Vec<T>,
     scratch_high: Vec<T>,
@@ -197,14 +202,47 @@ impl<T: FilterFloat> MultibandFirCrossover<T> {
             .map(|&freq| FirCrossover::new(freq, sample_rate, channels, n_taps))
             .collect();
 
+        let total_latency: usize = crossovers.iter().map(|c| c.latency_samples()).sum();
+        let mut band_delays = Vec::with_capacity(crossovers.len());
+        let mut band_delay_frames = Vec::with_capacity(crossovers.len());
+        let mut cum_latency = 0usize;
+        for xover in &crossovers {
+            cum_latency += xover.latency_samples();
+            let comp = total_latency.saturating_sub(cum_latency);
+            band_delay_frames.push(comp);
+            band_delays.push(vec![T::zero(); comp * channels]);
+        }
+        let band_delay_pos = vec![0usize; crossovers.len()];
+
         Self {
             num_bands: freqs.len() + 1,
             crossovers,
+            band_delays,
+            band_delay_frames,
+            band_delay_pos,
             scratch_low: vec![T::zero(); channels],
             scratch_high: vec![T::zero(); channels],
             scratch_high2: vec![T::zero(); channels],
             channels,
         }
+    }
+
+    #[inline]
+    fn write_delayed_band(&mut self, band_idx: usize, dst: &mut [T]) {
+        let delay_frames = self.band_delay_frames[band_idx];
+        if delay_frames == 0 {
+            dst.copy_from_slice(&self.scratch_low[..self.channels]);
+            return;
+        }
+        let pos = self.band_delay_pos[band_idx];
+        let base = pos * self.channels;
+        let buf = &mut self.band_delays[band_idx];
+        for ch in 0..self.channels {
+            dst[ch] = buf[base + ch];
+            buf[base + ch] = self.scratch_low[ch];
+        }
+        let next = pos + 1;
+        self.band_delay_pos[band_idx] = if next == delay_frames { 0 } else { next };
     }
 
     /// Process one interleaved frame. Writes output to `bands`.
@@ -223,18 +261,18 @@ impl<T: FilterFloat> MultibandFirCrossover<T> {
 
         // First split: input → lowest band + remainder
         self.crossovers[0].process_frame(input, &mut self.scratch_low, &mut self.scratch_high);
-        bands[0].copy_from_slice(&self.scratch_low);
+        self.write_delayed_band(0, bands[0]);
 
         // Cascade: split remainder at each subsequent frequency (zero-allocation)
-        for (i, xover) in self.crossovers.iter_mut().enumerate().skip(1) {
+        for i in 1..self.crossovers.len() {
             self.scratch_high2[..self.channels]
                 .copy_from_slice(&self.scratch_high[..self.channels]);
-            xover.process_frame(
+            self.crossovers[i].process_frame(
                 &self.scratch_high2,
                 &mut self.scratch_low,
                 &mut self.scratch_high,
             );
-            bands[i].copy_from_slice(&self.scratch_low);
+            self.write_delayed_band(i, bands[i]);
         }
 
         // Last band is the final high remainder
@@ -259,6 +297,10 @@ impl<T: FilterFloat> MultibandFirCrossover<T> {
         for c in &mut self.crossovers {
             c.reset();
         }
+        for buf in &mut self.band_delays {
+            buf.fill(T::zero());
+        }
+        self.band_delay_pos.fill(0);
     }
 }
 
