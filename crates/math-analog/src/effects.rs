@@ -292,6 +292,16 @@ impl Default for DefectConfig {
 }
 
 impl DefectConfig {
+    /// Returns true if any optional defect module has a non-zero depth/amplitude.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.wow_depth_samples > 0.0
+            || self.flutter_depth_samples > 0.0
+            || self.noise_floor > 0.0
+            || self.hum_amplitude > 0.0
+            || self.crosstalk > 0.0
+    }
+
     pub fn validate(&self, max_delay_samples: usize) -> Result<(), &'static str> {
         let finite_non_negative = |value: f32| value.is_finite() && value >= 0.0;
         if !finite_non_negative(self.wow_depth_samples)
@@ -356,6 +366,9 @@ impl DefectState {
 
     #[inline]
     pub fn process(&mut self, input: f32, crosstalk_input: f32) -> f32 {
+        if !self.config.is_active() {
+            return input;
+        }
         let base_delay = self.config.wow_depth_samples + self.config.flutter_depth_samples;
         let modulation = self.config.wow_depth_samples
             * (self.phase_wow * std::f32::consts::TAU).sin()

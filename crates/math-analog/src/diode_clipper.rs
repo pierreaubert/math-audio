@@ -8,7 +8,7 @@
 //! frozen equations, defaults, and pre-registered tolerances.
 
 use crate::chain::DcBlocker;
-use crate::effects::{DefectConfig, DefectState, solve_bounded_nonlinear};
+use crate::effects::{DefectConfig, DefectState};
 use crate::level::{calibrated_input_gain, db_to_gain};
 use crate::process::{
     AnalogError, AnalogProcessor, ControlSmoother, ProcessSpec, checked_block_len, finite_output,
@@ -85,15 +85,25 @@ impl DiodeFlavor {
     }
 }
 
-/// Antiparallel Shockley diode-pair current in amperes.
-///
-/// `2 * Is * sinh(V / (N * Vt))` with the exponent argument clamped so the
-/// evaluation stays finite for any finite node voltage.
+/// Antiparallel Shockley diode-pair current and slope `(I, dI/dV)` from one `exp()`.
 #[inline]
-fn diode_pair_current(voltage: f32, saturation_current: f32, ideality: f32) -> f32 {
-    let argument =
-        (voltage / (ideality * THERMAL_VOLTAGE)).clamp(-DIODE_EXPONENT_LIMIT, DIODE_EXPONENT_LIMIT);
-    2.0 * saturation_current * argument.sinh()
+fn diode_pair_current_and_slope(
+    voltage: f32,
+    saturation_current: f32,
+    ideality: f32,
+) -> (f32, f32) {
+    let inv_nvt = 1.0 / (ideality * THERMAL_VOLTAGE);
+    let raw_arg = voltage * inv_nvt;
+    let clamped = raw_arg.clamp(-DIODE_EXPONENT_LIMIT, DIODE_EXPONENT_LIMIT);
+    let e = clamped.exp();
+    let inv_e = 1.0 / e;
+    let current = saturation_current * (e - inv_e);
+    let slope = if raw_arg.abs() <= DIODE_EXPONENT_LIMIT {
+        saturation_current * (e + inv_e) * inv_nvt
+    } else {
+        0.0
+    };
+    (current, slope)
 }
 
 /// A bounded Shockley-diode shunt clipper with trapezoidal capacitor
@@ -358,32 +368,77 @@ impl ClipperChannelState {
     /// counted); only a truly lost solve holds the previous state.
     fn solve_node(&mut self, source: f32, saturation_current: f32, ideality: f32) -> f32 {
         // Trapezoidal companion model: I = Gc * V - Ieq, with Ieq known
-        // from the previous step.
+        // from the previous step. Solve with safeguarded analytic Newton using
+        // a single exp() per iteration (monotone residual: dF/dV >= 1 + R*Gc > 0).
         let equivalent_current =
             self.trap_conductance * self.capacitor_voltage + self.capacitor_current;
-        let residual = |node: f32| {
-            SERIES_RESISTANCE_OHMS
-                * ((node - source) / SERIES_RESISTANCE_OHMS + self.trap_conductance * node
-                    - equivalent_current
-                    + diode_pair_current(node, saturation_current, ideality))
-        };
-        let linear_estimate = (source / SERIES_RESISTANCE_OHMS + equivalent_current)
-            / (1.0 / SERIES_RESISTANCE_OHMS + self.trap_conductance);
-        let solve = solve_bounded_nonlinear(
-            residual,
-            linear_estimate.clamp(-INITIAL_GUESS_LIMIT_V, INITIAL_GUESS_LIMIT_V),
-            -SOLVER_RAIL_V,
-            SOLVER_RAIL_V,
-            SOLVER_MAX_ITERATIONS,
-            SOLVER_TOLERANCE_V,
-        );
+        let inv_r = 1.0 / SERIES_RESISTANCE_OHMS;
+        let g_lin = inv_r + self.trap_conductance;
+        let r_g_lin = 1.0 + SERIES_RESISTANCE_OHMS * self.trap_conductance;
+        let rhs = source + SERIES_RESISTANCE_OHMS * equivalent_current;
+        let linear_estimate = (source * inv_r + equivalent_current) / g_lin;
+
+        let mut lo = -SOLVER_RAIL_V;
+        let mut hi = SOLVER_RAIL_V;
+        let mut value = linear_estimate.clamp(-INITIAL_GUESS_LIMIT_V, INITIAL_GUESS_LIMIT_V);
+        let mut best_value = value;
+        let mut best_residual = f32::INFINITY;
+        let mut converged = false;
+
         self.solves = self.solves.saturating_add(1);
-        let (solved, held_previous) = if solve.converged {
-            (solve.value, false)
+        for _ in 0..SOLVER_MAX_ITERATIONS {
+            let (diode_i, diode_g) =
+                diode_pair_current_and_slope(value, saturation_current, ideality);
+            let residual = r_g_lin * value - rhs + SERIES_RESISTANCE_OHMS * diode_i;
+            if !residual.is_finite() {
+                break;
+            }
+            let abs_res = residual.abs();
+            if abs_res < best_residual {
+                best_residual = abs_res;
+                best_value = value;
+            }
+            if abs_res <= SOLVER_TOLERANCE_V {
+                converged = true;
+                best_value = value;
+                best_residual = abs_res;
+                break;
+            }
+            if residual > 0.0 {
+                hi = value;
+            } else {
+                lo = value;
+            }
+            let deriv = r_g_lin + SERIES_RESISTANCE_OHMS * diode_g;
+            let newton = if deriv.is_finite() && deriv > 1e-8 {
+                value - residual / deriv
+            } else {
+                0.5 * (lo + hi)
+            };
+            let next = if newton > lo && newton < hi {
+                newton
+            } else {
+                0.5 * (lo + hi)
+            };
+            if (next - value).abs() <= SOLVER_TOLERANCE_V * 0.1 {
+                let (di2, _) = diode_pair_current_and_slope(next, saturation_current, ideality);
+                let res2 = r_g_lin * next - rhs + SERIES_RESISTANCE_OHMS * di2;
+                if res2.is_finite() && res2.abs() < best_residual {
+                    best_residual = res2.abs();
+                    best_value = next;
+                }
+                converged = best_residual <= SOLVER_TOLERANCE_V;
+                break;
+            }
+            value = next;
+        }
+
+        let (solved, held_previous) = if converged {
+            (best_value, false)
         } else {
             self.fallbacks = self.fallbacks.saturating_add(1);
-            if solve.residual.is_finite() && solve.residual.abs() <= LOOSE_ACCEPT_V {
-                (solve.value, false)
+            if best_residual.is_finite() && best_residual <= LOOSE_ACCEPT_V {
+                (best_value, false)
             } else {
                 (self.capacitor_voltage, true)
             }
