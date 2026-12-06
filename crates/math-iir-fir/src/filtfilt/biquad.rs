@@ -147,7 +147,7 @@ impl<T: FilterFloat> FiltfiltWorkspace<T> {
             self.data.push(two * signal[0] - signal[i]);
         }
         self.data.extend_from_slice(signal);
-        for i in (1..=padding).rev() {
+        for i in 1..=padding {
             self.data
                 .push(two * signal[signal.len() - 1] - signal[signal.len() - 1 - i]);
         }
@@ -205,7 +205,8 @@ fn biquad_filter_in_place<T: FilterFloat>(
 pub(super) fn biquad_zi<T: FilterFloat>(section: &BiquadCoefficients<T>) -> [T; 2] {
     let one = T::one();
     let denom = one + section.a1 + section.a2;
-    if denom.abs() < lit(1e-15) {
+    let eps = T::epsilon() * lit::<T>(16.0);
+    if denom.abs() < eps {
         return [T::zero(), T::zero()];
     }
     let z1 = (section.b1 + section.b2 - (section.a1 + section.a2) * section.b0) / denom;
