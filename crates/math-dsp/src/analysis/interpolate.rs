@@ -9,10 +9,12 @@ pub(super) fn interpolate_log(x: &[f32], y: &[f32], x_new: &[f32]) -> Vec<f32> {
             if !freq.is_finite() {
                 return 0.0;
             }
-            let idx = x.partition_point(|&f| f < freq).min(x.len() - 1);
-
+            let idx = x.partition_point(|&f| f < freq);
             if idx == 0 {
                 return y[0];
+            }
+            if idx >= x.len() {
+                return y[x.len() - 1];
             }
 
             let x0 = x[idx - 1];
@@ -42,10 +44,12 @@ pub(super) fn interpolate_log_phase(x: &[f32], phase_deg: &[f32], x_new: &[f32])
             if !freq.is_finite() {
                 return 0.0;
             }
-            let idx = x.partition_point(|&f| f < freq).min(x.len() - 1);
-
+            let idx = x.partition_point(|&f| f < freq);
             if idx == 0 {
                 return phase_deg[0];
+            }
+            if idx >= x.len() {
+                return phase_deg[x.len() - 1];
             }
 
             let x0 = x[idx - 1];

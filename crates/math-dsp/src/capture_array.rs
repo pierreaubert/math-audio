@@ -281,20 +281,27 @@ fn solve_direction(a: &[[f64; 3]; 3], b: &[f64; 3]) -> Result<([f64; 3], bool), 
     let planar = rank == 2;
     if planar {
         let squared = solution.norm_squared();
-        if !squared.is_finite() || squared > 1.0 + 1e-8 {
+        // Allow modest physical measurement noise overshoot around the horizon
+        // (||s|| == 1.0) and project onto the unit circle, while still rejecting
+        // genuinely unphysical delays (||s|| > 1.05).
+        if !squared.is_finite() || squared > 1.1025 {
             return Err(
                 "estimate_doa_ls: planar delays are incompatible with a unit direction".into(),
             );
         }
-        // Choose one deterministic representative of the mirror pair. Never
-        // interpret this choice as resolving which side of the array is real.
-        let axis = (0..3)
-            .max_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
-            .ok_or("estimate_doa_ls: missing plane normal")?;
-        if normal[axis] < 0.0 {
-            normal = -normal;
+        if squared > 1.0 {
+            solution /= squared.sqrt();
+        } else {
+            // Choose one deterministic representative of the mirror pair. Never
+            // interpret this choice as resolving which side of the array is real.
+            let axis = (0..3)
+                .max_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
+                .ok_or("estimate_doa_ls: missing plane normal")?;
+            if normal[axis] < 0.0 {
+                normal = -normal;
+            }
+            solution += normal * (1.0 - squared).max(0.0).sqrt();
         }
-        solution += normal * (1.0 - squared).max(0.0).sqrt();
     }
     let norm = solution.norm();
     if !norm.is_finite() || norm <= 0.0 {

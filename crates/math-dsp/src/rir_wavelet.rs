@@ -271,6 +271,7 @@ fn wavelet_heatmap_impl(
         let f0 = (fi as f64 * fstride) as usize;
         let f1 = (((fi + 1) as f64 * fstride) as usize).min(freqs.len());
         let mut fbest = f0.min(freqs.len() - 1);
+        let mut row_peak = 0.0f64;
         let mut row_out = Vec::with_capacity(nt);
         for ti in 0..nt {
             let t0i = (ti as f64 * tstride) as usize;
@@ -280,8 +281,12 @@ fn wavelet_heatmap_impl(
                 let ff = f.min(rows.len() - 1);
                 for t in t0i..t1i.max(t0i + 1) {
                     let tt = t.min(centres.len() - 1);
-                    if rows[ff][tt] > vmax {
-                        vmax = rows[ff][tt];
+                    let val = rows[ff][tt];
+                    if val > vmax {
+                        vmax = val;
+                    }
+                    if val > row_peak {
+                        row_peak = val;
                         fbest = ff;
                     }
                 }

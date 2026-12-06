@@ -206,24 +206,26 @@ pub fn fit_linear_phase_delay_seconds(
         return Err("fit_linear_phase_delay_seconds: inputs must be finite".to_string());
     }
     let mut unwrapped = Vec::with_capacity(phase_deg.len());
+    let mut prev_wrapped = 0.0_f64;
     for (index, &phase) in phase_deg.iter().enumerate() {
-        let radians = phase.to_radians();
+        let radians = f64::from(phase).to_radians();
         if index == 0 {
             unwrapped.push(radians);
         } else {
-            let mut delta = radians - unwrapped[index - 1];
-            while delta > std::f32::consts::PI {
-                delta -= 2.0 * std::f32::consts::PI;
-            }
-            while delta < -std::f32::consts::PI {
-                delta += 2.0 * std::f32::consts::PI;
+            // Wrap raw step onto (-pi, pi] in O(1) without iterative while-loops.
+            let mut delta = (radians - prev_wrapped + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            if delta <= -std::f64::consts::PI {
+                delta += std::f64::consts::TAU;
             }
             unwrapped.push(unwrapped[index - 1] + delta);
         }
+        prev_wrapped = radians;
     }
     let count = frequencies_hz.len() as f64;
     let sum_x: f64 = frequencies_hz.iter().map(|value| f64::from(*value)).sum();
-    let sum_y: f64 = unwrapped.iter().map(|value| f64::from(*value)).sum();
+    let sum_y: f64 = unwrapped.iter().copied().sum();
     let sum_xx: f64 = frequencies_hz
         .iter()
         .map(|value| f64::from(*value) * f64::from(*value))
@@ -231,7 +233,7 @@ pub fn fit_linear_phase_delay_seconds(
     let sum_xy: f64 = frequencies_hz
         .iter()
         .zip(&unwrapped)
-        .map(|(frequency, phase)| f64::from(*frequency) * f64::from(*phase))
+        .map(|(frequency, phase)| f64::from(*frequency) * *phase)
         .sum();
     let denominator = count * sum_xx - sum_x * sum_x;
     if denominator.abs() <= f64::EPSILON {
