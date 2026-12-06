@@ -458,7 +458,10 @@ pub(super) fn compute_thd_from_ir(
             let freq_resolution = sample_rate / fft_size as f32;
 
             for (i, &f) in frequencies.iter().enumerate() {
-                let bin = (f / freq_resolution).round() as usize;
+                // Under Farina log-sweep deconvolution, the k-th harmonic of
+                // fundamental f radiates at emission frequency k * f, so
+                // THD(f) = sqrt(sum_{k>=2} |H_k(k * f)|^2) / |H_1(f)|.
+                let bin = (f * harmonic_order as f32 / freq_resolution).round() as usize;
                 // Only access positive frequency bins (0 to nyquist)
                 if bin < nyquist_bin && bin < spectrum.len() {
                     // `harmonic_ir` is an impulse response, so its DFT is a

@@ -1388,13 +1388,15 @@ fn test_thd_spread_harmonic_ir_compensates_window_coherent_gain() {
     let win_len = ((dt_next_rel * sample_rate * 0.8).max(min_win_len) as usize).min(n / 2);
     let fft_size = next_power_of_two(win_len);
 
-    // Bin-centered tone filling the whole harmonic window, amplitude 0.1.
-    // Its true transfer-function magnitude is amp * win_len / 2.
-    let bin = 170;
+    // Bin-centered tone filling the whole 2nd-harmonic window, amplitude 0.1.
+    // For fundamental frequency `freq`, the 2nd harmonic radiates at `2 * freq`
+    // (`emission_bin = 2 * bin`). Its true transfer-function magnitude is amp * win_len / 2.
+    let bin = 85;
     let freq = bin as f32 * sample_rate / fft_size as f32;
+    let emission_freq = 2.0 * freq;
     let amp = 0.1_f32;
     for (k, idx) in (center - win_len / 2..center + win_len / 2).enumerate() {
-        ir[idx] = amp * (2.0 * PI * freq * k as f32 / sample_rate).sin();
+        ir[idx] = amp * (2.0 * PI * emission_freq * k as f32 / sample_rate).sin();
     }
 
     let (_thd, harmonics) = compute_thd_from_ir(
