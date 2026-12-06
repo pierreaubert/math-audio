@@ -668,6 +668,42 @@ fn capture_hash(dataset: &FitDataset) -> u64 {
     hash
 }
 
+/// Closed-form single-FFT Hammerstein branch initializer from a Novak (2015)
+/// [`crate::swept_sine::SynchronizedSweep`] capture.
+///
+/// Deconvolves harmonic impulse responses `h_1 .. h_M` analytically in a
+/// single FFT pass, inverts the trigonometric mixing matrix to monomial
+/// Hammerstein branches `g_1 .. g_M`, and returns initial [`HammersteinBranch`]
+/// gains suitable for warm-starting grey-box refinement.
+#[must_use]
+pub fn initialize_hammerstein_from_sweep(
+    sweep: &crate::swept_sine::SynchronizedSweep,
+    response: &[f32],
+    max_order: usize,
+) -> Vec<FittedHammersteinBranch> {
+    if max_order == 0 || response.is_empty() {
+        return Vec::new();
+    }
+    let resp_f64: Vec<f64> = response.iter().map(|&v| f64::from(v)).collect();
+    let harmonics = sweep.deconvolve_harmonics(&resp_f64, max_order, 64);
+    let branches_ir = crate::swept_sine::harmonics_to_monomial_branches(&harmonics);
+    let bw_frac = ((sweep.f2_hz - sweep.f1_hz) / (0.5 * sweep.sample_rate)).max(1e-6);
+
+    branches_ir
+        .iter()
+        .enumerate()
+        .map(|(idx, ir)| {
+            let order = idx + 1;
+            let gain = (ir.first().copied().unwrap_or(0.0) / bw_frac) as f32;
+            FittedHammersteinBranch {
+                order,
+                gain,
+                cutoff_hz: 0.0,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
