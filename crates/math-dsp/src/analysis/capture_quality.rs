@@ -53,8 +53,12 @@ pub fn capture_band_snr(
     }) {
         return Err("SNR bands must be finite, ordered and within Nyquist".into());
     }
-    // Require multiple frames even for the shorter quiet window.
-    let limit = (sweep.len().min(quiet.len()) / 2).min(4096);
+    // Scale the FFT cap with sample rate (~11.7 Hz bin spacing) so high rates
+    // (176.4/192/384 kHz) still resolve low-frequency 20–40 Hz octave bands.
+    let max_fft = ((sample_rate_hz as usize) / 12)
+        .next_power_of_two()
+        .clamp(4096, 32_768);
+    let limit = (sweep.len().min(quiet.len()) / 2).min(max_fft);
     let size = 1usize << limit.ilog2();
     let signal_psd = welch(sweep, size, sample_rate_hz);
     let noise_psd = welch(quiet, size, sample_rate_hz);

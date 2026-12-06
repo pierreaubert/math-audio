@@ -192,7 +192,11 @@ pub fn cross_correlate_envelope(
     } else {
         0.0
     };
-    let guard = (probe.len().min(recorded.len()) / 64).max(2);
+    // Keep the sidelobe guard to the physical main-lobe width (~5 ms max)
+    // instead of `probe.len() / 64` (78–234 ms on long sweeps, which hides
+    // every room reflection from `peak_to_sidelobe_db`).
+    let max_guard = ((sample_rate as usize) / 200).clamp(4, 256);
+    let guard = (probe.len().min(recorded.len()) / 64).clamp(2, max_guard);
     let sidelobe = envelope
         .iter()
         .take(search_len)
@@ -207,7 +211,7 @@ pub fn cross_correlate_envelope(
         20.0 * (peak_value / sidelobe).log10()
     };
     let confidence = (normalized_peak * (1.0 - sidelobe_ratio)).clamp(0.0, 1.0);
-    if normalized_peak < 0.15 || confidence < 0.05 {
+    if normalized_peak < 0.08 || confidence < 0.04 {
         return Err(format!(
             "Unable to detect a probe arrival confidently: normalized peak {:.3}, confidence {:.3}, PSR {:.1} dB",
             normalized_peak, confidence, peak_to_sidelobe_db
