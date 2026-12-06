@@ -332,9 +332,89 @@ impl HermiteAdaaProcessor {
     }
 }
 
+/// Dry-path delay aligner matching ADAA group delay (`0.0`, `0.5`, or `1.0`
+/// samples) so parallel wet/dry blending (`mix < 1`) avoids Nyquist comb
+/// cancellation.
+#[derive(Debug, Clone, Copy)]
+pub enum DryDelayAligner {
+    /// Zero delay (direct / non-ADAA mode).
+    None,
+    /// 0.5-sample Thiran 1st-order allpass (`a = 1/3`, unity magnitude) matching `Adaa1`.
+    HalfSample { x_prev: f64, y_prev: f64 },
+    /// Exact 1-sample unit delay matching tent-kernel `Adaa2`.
+    OneSample { z1: f64 },
+}
+
+impl DryDelayAligner {
+    /// Zero-delay aligner.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self::None
+    }
+
+    /// 0.5-sample Thiran allpass aligner for `Adaa1`.
+    #[must_use]
+    pub const fn half_sample() -> Self {
+        Self::HalfSample {
+            x_prev: 0.0,
+            y_prev: 0.0,
+        }
+    }
+
+    /// 1.0-sample delay aligner for tent-kernel `Adaa2`.
+    #[must_use]
+    pub const fn one_sample() -> Self {
+        Self::OneSample { z1: 0.0 }
+    }
+
+    /// Nominal group delay in samples at DC (`0.0`, `0.5`, or `1.0`).
+    #[must_use]
+    pub const fn group_delay_samples(&self) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::HalfSample { .. } => 0.5,
+            Self::OneSample { .. } => 1.0,
+        }
+    }
+
+    /// Reset internal delay state.
+    pub fn reset(&mut self) {
+        match self {
+            Self::None => {}
+            Self::HalfSample { x_prev, y_prev } => {
+                *x_prev = 0.0;
+                *y_prev = 0.0;
+            }
+            Self::OneSample { z1 } => {
+                *z1 = 0.0;
+            }
+        }
+    }
+
+    /// Delay one dry sample to align with the wet ADAA path.
+    #[inline]
+    pub fn process(&mut self, x: f64) -> f64 {
+        match self {
+            Self::None => x,
+            Self::HalfSample { x_prev, y_prev } => {
+                const A: f64 = 1.0 / 3.0;
+                let y = A * (x - *y_prev) + *x_prev;
+                *x_prev = x;
+                *y_prev = y;
+                y
+            }
+            Self::OneSample { z1 } => {
+                let y = *z1;
+                *z1 = x;
+                y
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HermiteAdaaProcessor, HermiteAdaaTable};
+    use super::{DryDelayAligner, HermiteAdaaProcessor, HermiteAdaaTable};
 
     #[test]
     fn hermite_table_matches_tanh_and_its_antiderivatives() {
@@ -390,5 +470,26 @@ mod tests {
         }
         assert!((y1 - 0.7_f64.tanh()).abs() < 1e-7);
         assert!((y2 - 0.7_f64.tanh()).abs() < 1e-7);
+    }
+
+    #[test]
+    fn dry_delay_aligner_matches_expected_group_delays() {
+        let mut d0 = DryDelayAligner::none();
+        let mut d_half = DryDelayAligner::half_sample();
+        let mut d1 = DryDelayAligner::one_sample();
+        assert_eq!(d0.group_delay_samples(), 0.0);
+        assert_eq!(d_half.group_delay_samples(), 0.5);
+        assert_eq!(d1.group_delay_samples(), 1.0);
+
+        assert_eq!(d0.process(1.0), 1.0);
+        assert_eq!(d1.process(1.0), 0.0);
+        assert_eq!(d1.process(0.0), 1.0);
+
+        // Thiran 1st-order allpass settles to unity DC gain.
+        let mut y = 0.0;
+        for _ in 0..32 {
+            y = d_half.process(1.0);
+        }
+        assert!((y - 1.0).abs() < 1e-10);
     }
 }

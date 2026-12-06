@@ -23,6 +23,8 @@ pub struct StatefulAdaaDiodeClipper {
     v_prev: f64,
     f1_prev: f64,
     initialized: bool,
+    hf_compensation: bool,
+    comp_prev: f64,
 }
 
 impl StatefulAdaaDiodeClipper {
@@ -40,7 +42,17 @@ impl StatefulAdaaDiodeClipper {
             v_prev: 0.0,
             f1_prev: 0.0,
             initialized: false,
+            hf_compensation: false,
+            comp_prev: 0.0,
         }
+    }
+
+    /// Enable or disable the 1-tap AA-IIR passband rolloff compensator
+    /// (`H(z) = (1 + c) - c * z^-1`, `c = 0.08`, unity DC gain).
+    #[must_use]
+    pub const fn with_hf_compensation(mut self, enabled: bool) -> Self {
+        self.hf_compensation = enabled;
+        self
     }
 
     /// Reset reactive state and antiderivative history.
@@ -49,6 +61,7 @@ impl StatefulAdaaDiodeClipper {
         self.v_prev = 0.0;
         self.f1_prev = 0.0;
         self.initialized = false;
+        self.comp_prev = 0.0;
     }
 
     #[inline]
@@ -111,7 +124,14 @@ impl StatefulAdaaDiodeClipper {
         self.f1_prev = f1_final;
         self.initialized = true;
         self.s_cap = 2.0 * self.g_c * v - self.s_cap;
-        v
+        if self.hf_compensation {
+            const C: f64 = 0.08;
+            let y = (1.0 + C) * v - C * self.comp_prev;
+            self.comp_prev = v;
+            y
+        } else {
+            v
+        }
     }
 }
 
