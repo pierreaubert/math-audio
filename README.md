@@ -2,7 +2,7 @@
 
 # MERGED INTO [SONIUM](https://github.com/pierreaubert/sonium)
 
-This version is not maintained and will be deleted soon. Sonium is a
+This version is still maintained but will be deleted soonish. Sonium is a
 large superset, faster, maintained, and powerfull. Note that Sonium is
 GPL and not ISC/MIT/APACHE2.
 
@@ -89,8 +89,9 @@ extraction for audio applications.
 - **dynamics_core** (+ adaa, detector, envelope, lookahead):
   compressor/limiter/gate building blocks
 - **stft / rtpghi / esprit / instantaneous_frequency /
-  tonal_transient / fdn / fdw**: time-frequency tools, ESPRIT
-  estimation, FDN reverb, frequency-dependent windowing
+  tonal_transient / fdn / fdw**: time-frequency tools, dynamic max-heap
+  RTPGHI, ESPRIT estimation, FWHT Hadamard & Householder FDN reverb,
+  frequency-dependent windowing
 - **audio_features / psychoacoustics / binaural_matrix / response**:
   chroma, spectral, tempo, loudness models, CTC inverses,
   filter-response helpers
@@ -106,36 +107,49 @@ wrappers.
 - Nine model families: Chebyshev H2/H3 harmonic baseline, memoryless
   static curves (tanh/soft/hard clip), ≤5-branch Hammerstein, stylized
   tape/transformer with memory-flux equations, Wiener–Hammerstein
-  console preamp, Shockley diode clipper, Koren-12AX7A triode stage,
-  Yeh FMV tone stack
+  console preamp, Shockley diode clipper, Koren-12AX7A triode stage
+  (with precomputed cubic Hermite LUT), Yeh FMV tone stack
+- Circuit & physical engines: port-adapted Wave Digital Filters (`wdf`),
+  const-generic Nodal DK-Method (`dk`), precomputed cubic Hermite
+  ADAA1/ADAA2 lookup tables (`hermite_lut` + `DryDelayAligner`),
+  stateful ADAA diode clipper with optional AA-IIR HF compensation
+  (`stateful_adaa`), zero-allocation 2x/4x polyphase oversampling
+  (`oversample`), physical $V/f$ Faraday magnetic core (`faraday`)
 - Realtime contract: checked prepare/reset, allocation-free steady
-  state, deterministic reset, NaN/Inf sanitization, DC blocker, zero
-  reported latency
-- ADAA1/ADAA2 antialiasing on memoryless paths; stateful models rely
-  on host-owned 2x/4x oversampling
-- Offline analysis: windowed FFT harmonics/IMD with alias marking,
-  transient metrics, log-chirp capture/deconvolution, BS.1770
-  level-matched comparison
-- Feature-gated measurement fitting (DE → LM) with held-out
-  validation and immutable coefficient provenance
+  state, deterministic reset, NaN/Inf sanitization, DC blocker, cached
+  dB-gain smoothing
+- Offline analysis & identification: windowed FFT harmonics/IMD with
+  alias marking, transient metrics, Novak synchronized swept-sine
+  single-FFT Hammerstein deconvolution (`swept_sine`), BS.1770
+  level-matched comparison, and feature-gated measurement fitting
+  (DE → LM + swept-sine initializer) with held-out validation
 
 ### [`math-autodiff`](crates/math-autodiff/README.md) — beta
 
-Frequency-domain differentiable audio DSP: LTI modules with analytical
-gradients, optimized in the frequency domain with no AD framework.
+Differentiable audio DSP: frequency-domain LTI modules, exact
+time-domain IIR/LTV adjoints, and implicit nonlinear circuit gradients
+with no external AD framework.
 
-- Building blocks: real FFT/IFFT wrapper, gain matrices, MIMO /
-  per-channel delays, dense and orthogonal learnable matrices,
-  `Recursion` closed-loop feedback composition
+- Building blocks: real FFT/IFFT (`Fft`/`Ifft` + damped `FftAntiAlias`/
+  `IfftAntiAlias`), gain matrices, damped MIMO/per-channel delays
+  (`alias_decay_db`), dense and orthogonal/Householder learnable
+  matrices, `Recursion` closed-loop feedback (with specialized
+  `1x1`/`2x2` inverses), `ZContour`/`TransferModule`
 - Differentiable filters: RBJ biquad, generic SOS cascade, SVF
   (`fc`/`R`/gain), graphic EQ (ISO bands), parametric EQ
-  (frequency/Q/gain per section)
-- Composition via `Series`, `Parallel`, `Shell`; all modules
-  implement `DiffModule` (`forward`/`backward`, parameters,
-  gradients, `zero_grad`)
-- Losses (MSE, Bark/ERB-weighted, spectral-convergence,
-  log-magnitude, multi-scale) with VJP backward passes, signal
-  generators, SGD optimizer
+  (frequency/Q/gain per section) — all using exact forward-mode
+  `Dual<T, P>` coefficient differentiation (zero finite differences)
+- Time-domain & nonlinear adjoints: exact TDF-II biquad/SOS adjoints
+  and $O(\log N)$ Blelloch associative prefix scan for LTV 1-pole
+  recurrences (`time_iir`), Implicit Function Theorem (IFT) nonlinear
+  adjoints (`implicit`)
+- Composition via `Series`, `Parallel`, `Shell` (with forward caching &
+  `backward_params_only`), and index-based Wengert DAG `Graph<T>`
+  (`graph`)
+- Parameterizations (`LogFrequency`, `SchurCohnBiquad`,
+  `householder_matrix`), losses (MSE, broadcast Bark/ERB-weighted,
+  spectral-convergence, log-magnitude, multi-scale), and optimizers
+  (`Sgd`, `AdamW`, `Lbfgs`, `GaussNewtonLm` + flat vector bridges)
 - Full `f32`/`f64` generics, allocation-free `_into` passes,
   contiguous fast paths; six magnitude-matching examples (FDN,
   biquad, PEQ, SVF, GEQ, FDN+direct)
@@ -198,8 +212,11 @@ metrics and RoomEQ report primitives.
 - **Detection**: 11 dB log-magnitude onset, Local Energy Ratio
   reflection picking with DOA/TOA validation, onset refinement
 - **Mixing time**: Abel & Huang echo-density estimation
-- **ISO 3382 metrics**: EDT, T20, T30 (with r² + quality verdicts),
-  C50, C80, D50, Ts; per-band octave/third-octave analysis
+- **ISO 3382 & multi-slope decay**: EDT, T20, T30 (with Lundeby noise
+  cutoff, r² + quality verdicts), C50, C80, D50, Ts; NNLS multi-slope
+  room decay with joint noise-floor estimation (`multi_slope`);
+  per-band octave/third-octave analysis; STI & direct STIPA (`sti`,
+  `sti_direct`)
 - **report**: 1–8 kHz reflection table (< 15 ms post-direct,
   gain/distance/first-dip/comb ripple), batched 63 Hz–16 kHz octave
   T60 with validity flags
