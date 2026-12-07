@@ -38,17 +38,17 @@ criterion = "0.8.2"
 
 # Optimization and math
 ndarray = { version = "0.17", default-features = false, features = ["rayon", "serde"] }
-nalgebra = { package = "sotf-nalgebra", git = "https://github.com/pierreaubert/sotf-3rdparties",  version = "0.35", default-features = false, features = ["std"] }
-oxiblas-ndarray = { version = "0.2.2" }
-rand = "0.10.2"
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
+oxiblas-ndarray = { version = "0.2" }
+rand = "0.10"
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng"] }
 sha2 = "0.11"
 num-complex = "0.4"
 num-traits = "0.2"
-rayon = "1.11"
-realfft = "3.5"
-rustfft = "6.4"
-delaunator = "1.0"
+rayon = "1"
+realfft = "3"
+rustfft = "6"
+delaunator = "1"
 
 # Workspace crates
 math-dsp = { path = "crates/math-dsp", version = "0.5" }
@@ -61,15 +61,15 @@ math-test-functions = { path = "crates/math-test-functions", version = "0.5", de
 plotly = { version = "0.14.1" }
 
 # Utilities
-approx = "0.5"
-toml = "1.1"
+approx = "0.7"
+toml = "1"
 
 # Audio file I/O
-hound = "3.5"
+hound = "3"
 
 # Testing
-proptest = "1.9"
-tempfile = "3.23"
+proptest = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
