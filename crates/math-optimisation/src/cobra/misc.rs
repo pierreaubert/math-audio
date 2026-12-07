@@ -4,8 +4,20 @@ use ndarray::Array1;
 use rand::rngs::StdRng;
 use rand::RngExt;
 
-/// DRC radii in normalised coordinates, cycled per iteration.
+/// DRC radii in normalised coordinates, cycled per stagnation kick.
 pub(super) const DRC_RADII: [f64; 4] = [0.2, 0.1, 0.05, 0.02];
+
+/// Infill Distance Requirement Cycle (DRC) fractions of the `[0, 1]^d`
+/// hypercube diagonal, cycling from global exploration down to tight local
+/// exploitation (SACOBRA-style).
+const INFILL_DRC_FRACTIONS: [f64; 5] = [0.2, 0.05, 0.01, 0.001, 0.0005];
+
+/// Required minimum Euclidean distance in normalised `[0, 1]^d` coordinates
+/// from every previously evaluated archive point at iteration `nit` (1-based).
+pub(super) fn drc_delta(nit: usize, dim: usize) -> f64 {
+    let frac = INFILL_DRC_FRACTIONS[(nit.saturating_sub(1)) % INFILL_DRC_FRACTIONS.len()];
+    frac * (dim.max(1) as f64).sqrt()
+}
 
 /// Sign-preserving log transform for modelled outputs.
 ///

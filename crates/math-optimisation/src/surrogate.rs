@@ -53,9 +53,12 @@ pub struct RbfSurrogate {
 impl RbfSurrogate {
     /// Fit an interpolating surrogate of the given kernel family.
     ///
-    /// Requires at least `dim + 1` finite observations with consistent
-    /// dimensions. Returns an error when the interpolation system cannot be
-    /// solved (e.g. fully degenerate point sets).
+    /// Requires at least `dim + 1` observations with consistent finite
+    /// coordinates and at least one finite target value. `NaN` targets are
+    /// rejected; `±Inf` targets (e.g. refused infeasible probes) are capped to
+    /// a finite margin outside the observed finite range. Returns an error
+    /// when the interpolation system cannot be solved (e.g. fully degenerate
+    /// point sets).
     pub fn fit(xs: &[Array1<f64>], ys: &[f64], kind: RbfKind) -> Result<Self> {
         validate_training_data(xs, ys)?;
         let dim = xs[0].len();
@@ -68,8 +71,9 @@ impl RbfSurrogate {
                 ),
             });
         }
+        let ys = sanitize_targets(ys);
         let epsilon = shape_parameter(xs, kind);
-        let (weights, tail) = solve_interpolation(xs, ys, kind, epsilon)?;
+        let (weights, tail) = solve_interpolation(xs, &ys, kind, epsilon)?;
         Ok(Self {
             kind,
             dim,
@@ -88,21 +92,22 @@ impl RbfSurrogate {
     /// validate against, so a cubic model is fitted directly.
     pub fn fit_auto(xs: &[Array1<f64>], ys: &[f64]) -> Result<Self> {
         validate_training_data(xs, ys)?;
+        let ys = sanitize_targets(ys);
         let dim = xs[0].len();
         if xs.len() < dim + 2 {
-            return Self::fit(xs, ys, RbfKind::Cubic);
+            return Self::fit(xs, &ys, RbfKind::Cubic);
         }
         let holdout = (xs.len() / 5).max(1).min(xs.len() - (dim + 1));
         let mut best: Option<(RbfKind, f64)> = None;
         for kind in RbfKind::all() {
-            let rmse = holdout_rmse(xs, ys, kind, holdout, 3)?;
+            let rmse = holdout_rmse(xs, &ys, kind, holdout, 3)?;
             let better = best.map(|(_, b)| rmse < b).unwrap_or(true);
             if better {
                 best = Some((kind, rmse));
             }
         }
         let (kind, _) = best.expect("at least one kernel family");
-        Self::fit(xs, ys, kind)
+        Self::fit(xs, &ys, kind)
     }
 
     /// Predict the surrogate value at `x`.
@@ -176,12 +181,53 @@ fn validate_training_data(xs: &[Array1<f64>], ys: &[f64]) -> Result<()> {
             });
         }
     }
-    if ys.iter().any(|v| !v.is_finite()) {
+    if ys.iter().any(|v| v.is_nan()) {
         return Err(DEError::InvalidConfig {
-            message: "RBF training values must be finite".to_string(),
+            message: "RBF training values must not be NaN".to_string(),
+        });
+    }
+    if !ys.iter().any(|v| v.is_finite()) {
+        return Err(DEError::InvalidConfig {
+            message: "RBF training values must contain at least one finite value".to_string(),
         });
     }
     Ok(())
+}
+
+/// Replace `±Inf` target values with finite caps outside the observed finite
+/// range so refused/infeasible evaluations do not poison surrogate fits.
+fn sanitize_targets(ys: &[f64]) -> Vec<f64> {
+    if ys.iter().all(|v| v.is_finite()) {
+        return ys.to_vec();
+    }
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        }
+    }
+    let span = (finite_max - finite_min).max(1.0);
+    let hi_cap = {
+        let c = finite_max + span;
+        if c.is_finite() { c } else { finite_max }
+    };
+    let lo_cap = {
+        let c = finite_min - span;
+        if c.is_finite() { c } else { finite_min }
+    };
+    ys.iter()
+        .map(|&y| {
+            if y.is_finite() {
+                y
+            } else if y.is_sign_negative() {
+                lo_cap
+            } else {
+                hi_cap
+            }
+        })
+        .collect()
 }
 
 fn distance(a: &Array1<f64>, b: &Array1<f64>) -> f64 {
@@ -389,8 +435,43 @@ mod tests {
         let mut bad_y = ys.clone();
         bad_y[1] = f64::NAN;
         assert!(RbfSurrogate::fit(&xs, &bad_y, RbfKind::Cubic).is_err());
+        let all_inf = vec![f64::INFINITY; 5];
+        assert!(RbfSurrogate::fit(&xs, &all_inf, RbfKind::Cubic).is_err());
         assert!(RbfSurrogate::fit(&xs[..2], &ys[..2], RbfKind::Cubic).is_err());
         assert!(RbfSurrogate::fit(&[], &[], RbfKind::Cubic).is_err());
+    }
+
+    #[test]
+    fn fit_and_fit_auto_sanitize_infinite_targets() {
+        let xs = sample_2d(11, 20);
+        let mut ys: Vec<f64> = xs.iter().map(smooth_2d).collect();
+        let finite_max = ys
+            .iter()
+            .skip(2)
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        // Simulate refused probes returning +Inf.
+        ys[0] = f64::INFINITY;
+        ys[1] = f64::INFINITY;
+
+        let model = RbfSurrogate::fit(&xs, &ys, RbfKind::Cubic)
+            .expect("+Inf targets should be sanitized, not poison fit");
+        for (x, &y) in xs.iter().zip(ys.iter()).skip(2) {
+            let err = (model.predict(x) - y).abs();
+            assert!(
+                err < 1e-5,
+                "finite points should still interpolate accurately, got err={err}"
+            );
+        }
+        assert!(
+            model.predict(&xs[0]) > finite_max,
+            "refused +Inf point should be predicted worse than worst finite point"
+        );
+
+        let auto_model = RbfSurrogate::fit_auto(&xs, &ys)
+            .expect("+Inf targets should not poison fit_auto holdout CV");
+        assert!(auto_model.predict(&xs[0]).is_finite());
+        assert!(auto_model.predict(&xs[0]) > finite_max);
     }
 
     #[test]

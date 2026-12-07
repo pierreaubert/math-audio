@@ -2,12 +2,18 @@
 
 use super::archive_entry::ArchiveEntry;
 use super::archive_entry::cobra;
+use super::archive_entry::fit_models;
+use super::archive_entry::min_archive_distance;
+use super::archive_entry::search_infill;
 use super::archive_entry::select_training_indices;
 use super::cobra_config::CobraConfig;
+use super::misc::drc_delta;
 use super::misc::kick_point;
+use super::misc::normalize_point;
 use super::misc::plog;
 use super::misc::use_plog;
 use super::types::CobraConstraint;
+use crate::surrogate::RbfKind;
 use ndarray::Array1;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -287,5 +293,132 @@ use std::sync::Arc;
         assert!(idx.contains(&9));
         assert!(idx.contains(&8));
         assert!(idx.contains(&7));
+    }
+
+    #[test]
+    fn cobra_handles_infinite_objective_refusals() {
+        // Refusal guard returns +Inf for x[0] < -1.0; true minimum is at (0, 0).
+        let guarded_sphere = |x: &Array1<f64>| {
+            if x[0] < -1.0 {
+                f64::INFINITY
+            } else {
+                x[0] * x[0] + x[1] * x[1]
+            }
+        };
+        let report = cobra(
+            &guarded_sphere,
+            &[],
+            CobraConfig {
+                bounds: vec![(-5.0, 5.0); 2],
+                maxeval: budget(120, 55),
+                polish_fraction: 0.0,
+                seed: Some(7),
+                ..Default::default()
+            },
+        )
+        .expect("cobra should survive +Inf refusals");
+        assert!(report.feasible);
+        let tol = if cfg!(debug_assertions) { 0.1 } else { 1e-2 };
+        assert!(
+            report.fun < tol,
+            "surrogate should remain active after +Inf refusals, got {}",
+            report.fun
+        );
+    }
+
+    #[test]
+    fn fit_models_survives_non_finite_objective_and_constraints() {
+        let bounds = vec![(-5.0, 5.0); 2];
+        let pts = [
+            (-4.0, -3.0),
+            (-2.0, 3.0),
+            (0.0, 0.0),
+            (2.0, -2.0),
+            (3.0, 4.0),
+            (4.0, -1.0),
+        ];
+        let archive: Vec<ArchiveEntry> = pts
+            .iter()
+            .enumerate()
+            .map(|(i, &(x0, x1))| {
+                let x = Array1::from(vec![x0, x1]);
+                let xn = normalize_point(&x, &bounds);
+                let fun = if i == 0 {
+                    f64::INFINITY
+                } else {
+                    x0 * x0 + x1 * x1
+                };
+                let c0 = if i == 1 {
+                    f64::INFINITY
+                } else if i == 2 {
+                    f64::NAN
+                } else {
+                    x0 - 1.0
+                };
+                ArchiveEntry {
+                    x,
+                    xn,
+                    fun,
+                    cons: vec![c0],
+                }
+            })
+            .collect();
+        let mut kinds: Vec<RbfKind> = Vec::new();
+        let models = fit_models(&archive, &bounds, 100, true, &mut kinds)
+            .expect("fit_models must sanitize +Inf/NaN entries instead of failing");
+        assert_eq!(models.constraints.len(), 1);
+        assert!(models.objective.predict(&archive[2].xn).is_finite());
+        assert!(models.constraints[0].predict(&archive[2].xn).is_finite());
+    }
+
+    #[test]
+    fn inner_cobyla_enforces_drc_distance_constraint() {
+        // Archive already contains the exact global minimum (0, 0) of x^2 + y^2.
+        // Without the DRC constraint inside inner COBYLA, every start collapses
+        // back onto (0, 0) (distance ~ 0). With DRC enforced, search_infill at
+        // nit = 1 must propose a point at least ~drc_delta(1, 2) away.
+        let bounds = vec![(-5.0, 5.0); 2];
+        let pts = [
+            (0.0, 0.0),
+            (-4.0, -4.0),
+            (-4.0, 4.0),
+            (4.0, -4.0),
+            (4.0, 4.0),
+            (2.5, 0.0),
+            (-2.5, 0.0),
+            (0.0, 2.5),
+            (0.0, -2.5),
+        ];
+        let archive: Vec<ArchiveEntry> = pts
+            .iter()
+            .map(|&(x0, x1)| {
+                let x = Array1::from(vec![x0, x1]);
+                let xn = normalize_point(&x, &bounds);
+                ArchiveEntry {
+                    x,
+                    xn,
+                    fun: x0 * x0 + x1 * x1,
+                    cons: vec![],
+                }
+            })
+            .collect();
+        let mut kinds = Vec::new();
+        let models = fit_models(&archive, &bounds, 100, true, &mut kinds)
+            .expect("fit_models should succeed");
+        let config = CobraConfig {
+            bounds: bounds.clone(),
+            pool_fallback: false,
+            ..Default::default()
+        };
+        let mut rng = StdRng::seed_from_u64(42);
+        let nit = 1;
+        let proposed = search_infill(&models, &archive, &config, 8, nit, false, &mut rng)
+            .expect("search_infill should return a candidate");
+        let dist = min_archive_distance(&proposed, &archive, &bounds);
+        let expected = drc_delta(nit, bounds.len());
+        assert!(
+            dist >= expected * 0.99,
+            "inner COBYLA collapsed onto archive (dist={dist:.4}, expected >= {expected:.4})"
+        );
     }
 

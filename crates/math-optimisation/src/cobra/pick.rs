@@ -3,7 +3,7 @@
 use ndarray::Array1;
 use super::archive_entry::ArchiveEntry;
 use super::archive_entry::min_archive_distance;
-use super::misc::DRC_RADII;
+use super::misc::drc_delta;
 
 /// Pick the best candidate at least `δ` (normalised) away from the archive,
 /// cycling `δ`; return `None` when every candidate clusters.
@@ -13,7 +13,9 @@ pub(super) fn pick_strict(
     bounds: &[(f64, f64)],
     nit: usize,
 ) -> Option<Array1<f64>> {
-    let delta = DRC_RADII[(nit - 1) % DRC_RADII.len()];
+    // Allow tiny COBYLA boundary slack so endpoints converging to the DRC
+    // constraint boundary `min_dist == delta` are accepted.
+    let delta = drc_delta(nit, bounds.len()) * (1.0 - 1e-3);
     candidates
         .iter()
         .find(|(x, _, _)| min_archive_distance(x, archive, bounds) >= delta)
@@ -28,7 +30,7 @@ pub(super) fn pick_with_drc(
     bounds: &[(f64, f64)],
     nit: usize,
 ) -> Option<Array1<f64>> {
-    let delta = DRC_RADII[(nit - 1) % DRC_RADII.len()];
+    let delta = drc_delta(nit, bounds.len()) * (1.0 - 1e-3);
     for (x, _, _) in &candidates {
         if min_archive_distance(x, archive, bounds) >= delta {
             return Some(x.clone());

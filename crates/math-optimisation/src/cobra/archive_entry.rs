@@ -14,6 +14,7 @@ use super::best::best_indices;
 use super::best::best_point;
 use super::cobra_config::CobraConfig;
 use super::cobra_report::CobraReport;
+use super::misc::drc_delta;
 use super::misc::kick_point;
 use super::misc::maybe_plog;
 use super::misc::normalize_point;
@@ -320,6 +321,84 @@ pub(super) fn finish_report(
     }
 }
 
+/// Replace non-finite objective values (e.g. `+Inf` refused probes) with a
+/// finite penalty strictly worse than the worst observed finite value.
+fn sanitize_objective_targets(ys: &[f64]) -> Result<Vec<f64>> {
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    let mut has_non_finite = false;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        } else {
+            has_non_finite = true;
+        }
+    }
+    if !finite_max.is_finite() {
+        return Err(DEError::InvalidConfig {
+            message: "COBRA archive has no finite objective values".to_string(),
+        });
+    }
+    if !has_non_finite {
+        return Ok(ys.to_vec());
+    }
+    let span = (finite_max - finite_min).max(1.0);
+    let cap = {
+        let c = finite_max + span;
+        if c.is_finite() { c } else { finite_max }
+    };
+    Ok(ys
+        .iter()
+        .map(|&y| if y.is_finite() { y } else { cap })
+        .collect())
+}
+
+/// Replace non-finite constraint values (`+Inf`/`NaN` -> strictly infeasible,
+/// `-Inf` -> strictly feasible) so surrogate fits remain well-posed.
+fn sanitize_constraint_targets(ys: &[f64]) -> Vec<f64> {
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    let mut has_non_finite = false;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        } else {
+            has_non_finite = true;
+        }
+    }
+    if !has_non_finite {
+        return ys.to_vec();
+    }
+    if !finite_max.is_finite() {
+        return ys
+            .iter()
+            .map(|&y| if y.is_sign_negative() && !y.is_nan() { -1.0 } else { 1.0 })
+            .collect();
+    }
+    let span = (finite_max - finite_min).max(1.0);
+    let hi_cap = {
+        let c = finite_max.max(0.0) + span;
+        if c.is_finite() { c } else { finite_max.max(1.0) }
+    };
+    let lo_cap = {
+        let c = finite_min.min(0.0) - span;
+        if c.is_finite() { c } else { finite_min.min(-1.0) }
+    };
+    ys.iter()
+        .map(|&y| {
+            if y.is_finite() {
+                y
+            } else if y.is_sign_negative() && !y.is_nan() {
+                lo_cap
+            } else {
+                hi_cap
+            }
+        })
+        .collect()
+}
+
 /// Fit (or refit) all surrogates on normalised coordinates and
 /// log-transformed outputs.
 pub(super) fn fit_models(
@@ -336,21 +415,24 @@ pub(super) fn fit_models(
         .collect();
     let n_models = archive[0].cons.len() + 1;
     let raw_obj: Vec<f64> = idx.iter().map(|&i| archive[i].fun).collect();
-    let obj_ys = maybe_plog(&raw_obj);
+    let obj_ys = maybe_plog(&sanitize_objective_targets(&raw_obj)?);
+    let con_ys: Vec<Vec<f64>> = (0..archive[0].cons.len())
+        .map(|c| {
+            let raw: Vec<f64> = idx.iter().map(|&i| archive[i].cons[c]).collect();
+            maybe_plog(&sanitize_constraint_targets(&raw))
+        })
+        .collect();
     if reselect || kinds.len() != n_models {
         kinds.clear();
         kinds.push(RbfSurrogate::fit_auto(&train_norm, &obj_ys)?.kind());
-        #[allow(clippy::needless_range_loop, reason = "inner map needs indexed column c for all rows")]
-        for c in 0..archive[0].cons.len() {
-            let raw: Vec<f64> = idx.iter().map(|&i| archive[i].cons[c]).collect();
-            kinds.push(RbfSurrogate::fit_auto(&train_norm, &maybe_plog(&raw))?.kind());
+        for ys in &con_ys {
+            kinds.push(RbfSurrogate::fit_auto(&train_norm, ys)?.kind());
         }
     }
     let objective = RbfSurrogate::fit(&train_norm, &obj_ys, kinds[0])?;
-    let mut constraints = Vec::with_capacity(archive[0].cons.len());
-    for (c, &kind) in kinds.iter().skip(1).enumerate() {
-        let raw: Vec<f64> = idx.iter().map(|&i| archive[i].cons[c]).collect();
-        constraints.push(RbfSurrogate::fit(&train_norm, &maybe_plog(&raw), kind)?);
+    let mut constraints = Vec::with_capacity(con_ys.len());
+    for (ys, &kind) in con_ys.iter().zip(kinds.iter().skip(1)) {
+        constraints.push(RbfSurrogate::fit(&train_norm, ys, kind)?);
     }
     Ok(FittedModels {
         objective,
@@ -435,22 +517,47 @@ pub(super) fn search_infill(
             .iter()
             .map(|(lo, hi)| hi - lo)
             .fold(f64::INFINITY, f64::min);
+        let delta = drc_delta(nit, bounds.len());
+        let archive_xn: Arc<Vec<Array1<f64>>> =
+            Arc::new(archive.iter().map(|e| e.xn.clone()).collect());
+        let mut model_cons: Vec<CobylaConstraint> = models
+            .constraints
+            .iter()
+            .map(|m| {
+                let model = m.clone();
+                let owned_bounds = bounds.clone();
+                CobylaConstraint {
+                    fun: Arc::new(move |x: &Array1<f64>| {
+                        model.predict(&normalize_point(x, &owned_bounds))
+                    }),
+                }
+            })
+            .collect();
+        // Enforce the Distance Requirement Cycle (DRC) directly inside inner
+        // COBYLA (`delta - min_i ||x_n - x_{n,i}||_2 <= 0`) so multi-start
+        // runs do not all collapse onto the existing archive best `x_best`.
+        {
+            let drc_archive = Arc::clone(&archive_xn);
+            let drc_bounds = bounds.clone();
+            model_cons.push(CobylaConstraint {
+                fun: Arc::new(move |x: &Array1<f64>| {
+                    let xn = normalize_point(x, &drc_bounds);
+                    let min_dist_sq = drc_archive
+                        .iter()
+                        .map(|a| {
+                            xn.iter()
+                                .zip(a.iter())
+                                .map(|(u, v)| (u - v) * (u - v))
+                                .sum::<f64>()
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    delta - min_dist_sq.sqrt()
+                }),
+            });
+        }
         let mut endpoints: Vec<(Array1<f64>, f64, f64)> = Vec::new();
         for _ in 0..n_starts.max(1) {
             let x0 = random_point(bounds, rng);
-            let model_cons: Vec<CobylaConstraint> = models
-                .constraints
-                .iter()
-                .map(|m| {
-                    let model = m.clone();
-                    let owned_bounds = bounds.clone();
-                    CobylaConstraint {
-                        fun: Arc::new(move |x: &Array1<f64>| {
-                            model.predict(&normalize_point(x, &owned_bounds))
-                        }),
-                    }
-                })
-                .collect();
             let cfg = CobylaConfig {
                 x0,
                 bounds: bounds.clone(),
