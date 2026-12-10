@@ -70,6 +70,24 @@ unsafe fn set_mxcsr(val: u32) {
 ///
 /// This is useful for optimizing audio processing loops where denormal numbers
 /// (extremely small values close to zero) can cause significant performance penalties.
+///
+/// The guard is `!Send` and `!Sync`: MXCSR/FPCR are per-thread state, so
+/// sending or sharing the guard would restore the saved state on the wrong
+/// thread. Keep it on the thread that created it, for one block scope.
+///
+/// ```compile_fail
+/// use math_audio_iir_fir::denormals::ScopedFlushToZero;
+///
+/// fn assert_send<T: Send>(_: T) {}
+/// assert_send(ScopedFlushToZero::new());
+/// ```
+///
+/// ```compile_fail
+/// use math_audio_iir_fir::denormals::ScopedFlushToZero;
+///
+/// fn assert_sync<T: Sync>(_: &T) {}
+/// assert_sync(&ScopedFlushToZero::new());
+/// ```
 pub struct ScopedFlushToZero {
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     original_csr: u32,
@@ -77,6 +95,8 @@ pub struct ScopedFlushToZero {
     original_fpcr: u64,
     #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))]
     _dummy: (),
+    // `*mut ()` is neither Send nor Sync, which makes the guard !Send + !Sync.
+    _marker: std::marker::PhantomData<*mut ()>,
 }
 
 impl ScopedFlushToZero {
@@ -88,7 +108,10 @@ impl ScopedFlushToZero {
             let new_csr = original_csr | FTZ_ON | DAZ_ON;
             set_mxcsr(new_csr);
 
-            ScopedFlushToZero { original_csr }
+            ScopedFlushToZero {
+                original_csr,
+                _marker: std::marker::PhantomData,
+            }
         }
 
         #[cfg(target_arch = "aarch64")]
@@ -101,12 +124,18 @@ impl ScopedFlushToZero {
 
             std::arch::asm!("msr fpcr, {}", in(reg) new_fpcr);
 
-            ScopedFlushToZero { original_fpcr }
+            ScopedFlushToZero {
+                original_fpcr,
+                _marker: std::marker::PhantomData,
+            }
         }
 
         #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))]
         {
-            ScopedFlushToZero { _dummy: () }
+            ScopedFlushToZero {
+                _dummy: (),
+                _marker: std::marker::PhantomData,
+            }
         }
     }
 }

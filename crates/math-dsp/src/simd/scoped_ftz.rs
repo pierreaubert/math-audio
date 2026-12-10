@@ -9,13 +9,30 @@
 /// } // previous FPU state restored on drop
 /// ```
 ///
-/// On unsupported platforms this is a no-op. The guard is `!Send` because
-/// FPU control registers are per-thread state.
+/// On unsupported platforms this is a no-op. The guard is `!Send` and
+/// `!Sync` because FPU control registers are per-thread state: sending or
+/// sharing the guard would restore the saved state on the wrong thread.
+///
+/// ```compile_fail
+/// use math_audio_dsp::simd::ScopedFtz;
+///
+/// fn assert_send<T: Send>(_: T) {}
+/// assert_send(ScopedFtz::new());
+/// ```
+///
+/// ```compile_fail
+/// use math_audio_dsp::simd::ScopedFtz;
+///
+/// fn assert_sync<T: Sync>(_: &T) {}
+/// assert_sync(&ScopedFtz::new());
+/// ```
 pub struct ScopedFtz {
     #[cfg(target_arch = "x86_64")]
     pub(super) saved_mxcsr: Option<u32>,
     #[cfg(target_arch = "aarch64")]
     pub(super) saved_fpcr: Option<u64>,
+    // `*mut ()` is neither Send nor Sync, which makes the guard !Send + !Sync.
+    _marker: std::marker::PhantomData<*mut ()>,
 }
 
 impl ScopedFtz {
@@ -41,6 +58,7 @@ impl ScopedFtz {
             };
             return Self {
                 saved_mxcsr: Some(saved),
+                _marker: std::marker::PhantomData,
             };
         }
 
@@ -55,11 +73,14 @@ impl ScopedFtz {
             };
             return Self {
                 saved_fpcr: Some(saved),
+                _marker: std::marker::PhantomData,
             };
         }
 
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        Self {}
+        Self {
+            _marker: std::marker::PhantomData,
+        }
     }
 }
 

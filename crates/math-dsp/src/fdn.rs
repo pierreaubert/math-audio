@@ -58,6 +58,12 @@ pub struct Fdn {
     saturated_count: u64,
 }
 
+/// Map a non-finite mono mix to 0.0 before it enters the feedback network.
+#[inline]
+fn sanitize_mono(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 impl Fdn {
     /// Create a new FDN with `num_lines` delay lines.
     ///
@@ -165,10 +171,18 @@ impl Fdn {
     /// Process one stereo sample pair through the FDN.
     ///
     /// Input is mixed into all delay lines. Output is tapped from all lines.
+    ///
+    /// A non-finite channel (`NaN` or `+/-infinity`) is treated as `0.0`
+    /// before mixing, so one bad sample cannot be written into every delay
+    /// line and poison the feedback tail indefinitely.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
         let n = self.num_lines;
-        let mono_in = (left + right) * 0.5;
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = if right.is_finite() { right } else { 0.0 };
+        // Sanitized channels can still overflow `left + right` to infinity
+        // (two huge finite samples of the same sign); treat that as 0.0 too.
+        let mono_in = sanitize_mono((left + right) * 0.5);
 
         // Read current outputs from all delay lines
         for i in 0..n {
@@ -645,5 +659,43 @@ mod tests {
         assert!(fdn.is_feedback_matrix_unitary(1e-5));
         let (l, r) = fdn.process_stereo(1.0, 1.0);
         assert!(l.is_finite() && r.is_finite());
+    }
+
+    /// Regression (H17): a non-finite input sample must act as 0.0 at the
+    /// feedback entry. Without sanitization it is written into every delay
+    /// line and the absorption states, poisoning the tail forever (NaN
+    /// survives the +/-4.0 clamp). The twin comparison is exact: a
+    /// sanitized sample runs identical arithmetic to an explicit 0.0.
+    #[test]
+    fn test_fdn_nonfinite_input_does_not_poison_feedback() {
+        for (bad_l, bad_r, twin_l, twin_r) in [
+            (f32::NAN, 0.25f32, 0.0f32, 0.25f32),
+            (0.25f32, f32::INFINITY, 0.25f32, 0.0f32),
+            (f32::NEG_INFINITY, f32::NAN, 0.0f32, 0.0f32),
+        ] {
+            let mut poisoned = Fdn::new(8, 48000);
+            poisoned.set_room_params(1.0, 0.3, 1.0, 48000);
+            let mut twin = Fdn::new(8, 48000);
+            twin.set_room_params(1.0, 0.3, 1.0, 48000);
+
+            // Identical warm-up so the delay lines hold the same state.
+            for _ in 0..64 {
+                assert_eq!(
+                    poisoned.process_stereo(0.5, -0.25),
+                    twin.process_stereo(0.5, -0.25)
+                );
+            }
+            assert_eq!(
+                poisoned.process_stereo(bad_l, bad_r),
+                twin.process_stereo(twin_l, twin_r),
+                "non-finite input ({bad_l}, {bad_r}) must behave as ({twin_l}, {twin_r})"
+            );
+            for _ in 0..4800 {
+                let a = poisoned.process_stereo(0.0, 0.0);
+                let b = twin.process_stereo(0.0, 0.0);
+                assert_eq!(a, b, "FDN state poisoned after non-finite input");
+                assert!(a.0.is_finite() && a.1.is_finite());
+            }
+        }
     }
 }

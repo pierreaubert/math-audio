@@ -66,6 +66,13 @@ trait BiquadForm {
     fn process_sample<T: FilterFloat>(b: &mut Biquad<T>, input: T) -> T;
 }
 
+/// Map a non-finite input sample to 0.0 before it enters the filter state,
+/// so one bad sample cannot poison the feedback delay line forever.
+#[inline(always)]
+fn sanitize_sample<T: FilterFloat>(x: T) -> T {
+    if x.is_finite() { x } else { T::zero() }
+}
+
 struct Tdf2Form;
 impl BiquadForm for Tdf2Form {
     #[inline(always)]
@@ -81,14 +88,19 @@ impl<T: FilterFloat> Biquad<T> {
     /// Creates and initializes a new Biquad filter.
     ///
     /// This constructor applies default Q values for certain filter types and clamps
-    /// invalid Q values to a minimum of 0.01 for numerical stability.
+    /// invalid Q values to a minimum of 0.01 for numerical stability. Negative
+    /// and non-finite (`NaN`, `+/-infinity`) Q values also clamp to 0.01, the
+    /// same finite fallback used for `q <= 0`; only exactly `0.0` selects the
+    /// per-filter-type default. This matches the finite contract that
+    /// [`try_new`](Self::try_new) enforces by returning an error.
     ///
     /// # Arguments
     ///
     /// * `filter_type` - The type of filter to create
     /// * `freq` - Center/cutoff frequency in Hz
     /// * `srate` - Sample rate in Hz
-    /// * `q` - Q factor (quality factor). Use 0.0 for default.
+    /// * `q` - Q factor (quality factor). Use 0.0 for default; negative or
+    ///   non-finite values clamp to 0.01.
     /// * `db_gain` - Gain in dB (only used for Peak, Lowshelf, Highshelf)
     ///
     /// # Panics
@@ -163,8 +175,11 @@ impl<T: FilterFloat> Biquad<T> {
             }
         }
 
-        // Safety clamp: ensure strictly positive Q to avoid division by zero in alpha = sn/(2*q)
-        if biquad.q <= zero {
+        // Safety clamp: ensure strictly positive finite Q to avoid division by
+        // zero in alpha = sn/(2*q). The is_finite check must be explicit:
+        // NaN fails `q <= zero`, so without it NaN/+inf Q would poison alpha
+        // and every coefficient.
+        if !biquad.q.is_finite() || biquad.q <= zero {
             biquad.q = lit(1.0e-2);
         }
 
@@ -298,6 +313,11 @@ impl<T: FilterFloat> Biquad<T> {
     /// Update filter parameters and recompute coefficients **without** resetting
     /// the internal delay state (x1, x2, y1, y2). This allows click-free
     /// parameter changes on a running filter.
+    ///
+    /// Parameter sanitization matches [`new`](Self::new): non-finite sample
+    /// rate/frequency/gain fall back as documented there, `q == 0.0` selects
+    /// the per-filter-type default, and negative or non-finite `q` clamps to
+    /// the finite fallback 0.01.
     pub fn update_params(
         &mut self,
         filter_type: BiquadFilterType,
@@ -340,7 +360,9 @@ impl<T: FilterFloat> Biquad<T> {
         } else {
             q
         };
-        if self.q <= zero {
+        // Explicit is_finite check: NaN fails `q <= zero` and would poison
+        // alpha (and every coefficient) in compute_coeffs.
+        if !self.q.is_finite() || self.q <= zero {
             self.q = lit(1.0e-2);
         }
         self.db_gain = db_gain;
@@ -540,11 +562,16 @@ impl<T: FilterFloat> Biquad<T> {
     /// When `use_tdf2` is true, uses Transposed Direct Form II which has
     /// better numerical properties for high-Q narrow filters.
     ///
+    /// A non-finite input sample (`NaN` or `+/-infinity`) is treated as
+    /// `0.0` before it enters the filter state, so one bad sample cannot
+    /// poison the feedback state indefinitely.
+    ///
     /// Denormal handling is caller-owned here; see the
     /// [FTZ policy](crate::denormals). For hot sample loops, wrap the loop in
     /// [`ScopedFlushToZero`](crate::denormals::ScopedFlushToZero) yourself, or
     /// prefer [`Biquad::process_block`], which enables FTZ for the whole block.
     pub fn process(&mut self, x: T) -> T {
+        let x = sanitize_sample(x);
         if self.use_tdf2 {
             self.process_tdf2(x)
         } else {
@@ -598,6 +625,9 @@ impl<T: FilterFloat> Biquad<T> {
     /// Enables Flush-to-Zero / Denormals-Are-Zero for the duration of the
     /// block via [`ScopedFlushToZero`](crate::denormals::ScopedFlushToZero)
     /// (restored on return); see the [FTZ policy](crate::denormals).
+    ///
+    /// Non-finite input samples are treated as `0.0` before entering the
+    /// filter state, exactly as in [`process`](Self::process).
     #[inline(always)]
     pub fn process_block(&mut self, samples: &mut [T]) {
         let _ftz = crate::denormals::ScopedFlushToZero::new();
@@ -654,8 +684,8 @@ impl<T: FilterFloat> Biquad<T> {
 
         unsafe {
             while ptr < pair_end {
-                let x0 = *ptr;
-                let x1_in = *ptr.add(1);
+                let x0 = sanitize_sample(*ptr);
+                let x1_in = sanitize_sample(*ptr.add(1));
 
                 // Sample 0: full output using the current state.
                 let ff0 = b0.mul_add(x0, b1.mul_add(x1, b2 * x2));
@@ -681,7 +711,7 @@ impl<T: FilterFloat> Biquad<T> {
             }
 
             while ptr < end {
-                let xi = *ptr;
+                let xi = sanitize_sample(*ptr);
                 let yi = b0.mul_add(xi, b1.mul_add(x1, b2 * x2)) - a1.mul_add(y1, a2 * y2);
                 *ptr = yi;
                 x2 = x1;
@@ -705,7 +735,7 @@ impl<T: FilterFloat> Biquad<T> {
         let mut ptr = samples.as_mut_ptr();
         let end = unsafe { ptr.add(samples.len()) };
         while ptr < end {
-            let input = unsafe { *ptr };
+            let input = sanitize_sample(unsafe { *ptr });
             let output = F::process_sample(self, input);
             unsafe {
                 *ptr = output;
@@ -739,8 +769,8 @@ impl<T: FilterFloat> Biquad<T> {
             let x01 = _mm256_castpd256_pd128(xvec);
             let x23 = _mm256_extractf128_pd(xvec, 1);
 
-            let xi0 = _mm_cvtsd_f64(x01);
-            let xj0 = _mm_cvtsd_f64(_mm_unpackhi_pd(x01, x01));
+            let xi0 = sanitize_sample(_mm_cvtsd_f64(x01));
+            let xj0 = sanitize_sample(_mm_cvtsd_f64(_mm_unpackhi_pd(x01, x01)));
 
             let state1_0 = _mm256_setr_pd(x2, y2, x1, y1);
             let coeff1_0 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
@@ -765,8 +795,8 @@ impl<T: FilterFloat> Biquad<T> {
             let ny2 = yi0;
             let ny1 = yj0;
 
-            let xi1 = _mm_cvtsd_f64(x23);
-            let xj1 = _mm_cvtsd_f64(_mm_unpackhi_pd(x23, x23));
+            let xi1 = sanitize_sample(_mm_cvtsd_f64(x23));
+            let xj1 = sanitize_sample(_mm_cvtsd_f64(_mm_unpackhi_pd(x23, x23)));
 
             let state1_1 = _mm256_setr_pd(nx2, ny2, nx1, ny1);
             let coeff1_1 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
@@ -799,8 +829,8 @@ impl<T: FilterFloat> Biquad<T> {
         }
 
         while (full_end as usize - ptr as usize) >= 2 * std::mem::size_of::<f64>() {
-            let xi = unsafe { *ptr };
-            let xj = unsafe { *ptr.add(1) };
+            let xi = sanitize_sample(unsafe { *ptr });
+            let xj = sanitize_sample(unsafe { *ptr.add(1) });
 
             let state1 = _mm256_setr_pd(x2, y2, x1, y1);
             let coeff1 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
@@ -832,7 +862,7 @@ impl<T: FilterFloat> Biquad<T> {
         }
 
         while ptr < full_end {
-            let xi = unsafe { *ptr };
+            let xi = sanitize_sample(unsafe { *ptr });
             let term1 = b.b0.mul_add(xi, b.b1.mul_add(x1, b.b2 * x2));
             let term2 = b.a1.mul_add(y1, b.a2 * y2);
             let yi = term1 - term2;
@@ -944,6 +974,7 @@ impl<T: FilterFloat> Biquad<T> {
     /// Used for coefficient interpolation during parameter transitions.
     #[inline(always)]
     pub fn process_with_coefficients(&mut self, x: T, coeffs: &BiquadCoefficients<T>) -> T {
+        let x = sanitize_sample(x);
         if self.use_tdf2 {
             let y = coeffs.b0 * x + self.s1;
             self.s1 = coeffs.b1 * x - coeffs.a1 * y + self.s2;
