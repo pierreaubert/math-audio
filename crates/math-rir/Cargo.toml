@@ -18,7 +18,7 @@ math-iir-fir = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
-stats_alloc = "0.1"
+stats_alloc = "0.1.10"
 proptest = { workspace = true }
 criterion = { workspace = true }
 rustfft = { workspace = true }

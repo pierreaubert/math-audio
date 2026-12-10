@@ -28,7 +28,7 @@ default = []
 fitting = ["dep:math-optimisation", "dep:ndarray", "dep:serde"]
 
 [dev-dependencies]
-libc = "0.2"
+libc = "=0.2.191"
 approx = { workspace = true }
 criterion = { workspace = true }
 stats_alloc = "0.1.10"

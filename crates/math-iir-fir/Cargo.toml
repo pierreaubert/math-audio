@@ -22,7 +22,7 @@ num-complex = { workspace = true }
 hound = { workspace = true }
 
 [dev-dependencies]
-stats_alloc = "0.1"
+stats_alloc = "0.1.10"
 criterion = { workspace = true }
 proptest = { workspace = true }
 
