@@ -16,6 +16,7 @@ resolver = "3"
 [workspace.package]
 authors = ["Pierre F. Aubert pierre@spinorama.org"]
 edition = "2024"
+rust-version = "1.99.0"
 license = "ISC"
 repository = "https://github.com/pierreaubert/math-audio"
 keywords = ["audio", "dsp", "eq"]
