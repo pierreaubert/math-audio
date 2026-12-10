@@ -49,6 +49,22 @@ Work present in the tree but not yet committed or released:
 - `math-analog`: Shockley diode-clipper, Koren-12AX7A triode-stage, and
   Yeh FMV tone-stack component models (IDs 6–8) with the
   `component_report` characterization example.
+- `math-optimisation`: COBYLA no longer misses the DRC distance and COBRA
+  refusals are handled; `binh_korn_constraint1` metadata corrected (minimum
+  -25 at (5, 0)).
+- THD: harmonics emitted outside the sweep band are excluded from the
+  measurement.
+- `math-dsp`/`math-iir-fir`: biquad and FDN non-finite hardening; FTZ guards
+  are `!Send`; cross-path tolerance tests added.
+- Localization refine uses relative Marquardt damping with no fake
+  convergence and a pruning floor.
+- Differential evolution parallel path uses safe `par_chunks_mut`
+  partitioning with checked extents; the `parallel_eval` slice path uses
+  scoped threads with zero unsafe (Miri-clean).
+- `math-qa`: 4 Wolfram oracles added, `test_functions` expanded, and systems
+  QA gates added (v0.5.6).
+- Crate versions aligned across the workspace; `rust-version = "1.99.0"`
+  declared; the `nalgebra` patch is removed after updating.
 
 ## [0.5.5] - 2026-10-31
 
