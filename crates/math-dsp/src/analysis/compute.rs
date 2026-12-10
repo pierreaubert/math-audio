@@ -339,10 +339,12 @@ pub(super) fn compute_single_fft_spectrum_internal(
 /// Uses Farina's method to extract harmonics from the impulse response of a log sweep.
 ///
 /// Per-frequency mapping convention: `harmonics_db[k][i]` is the magnitude of
-/// the (k+2)-th harmonic's transfer function evaluated at `frequencies[i]`
-/// itself — i.e. `|H_k(f)|`, not `|H_k(k·f)|` — and `thd_percent[i]` is
-/// `sqrt(Σ_k |H_k(f)|²) / |H_1(f)|` with every term taken at the same
-/// frequency `f = frequencies[i]`.
+/// the (k+2)-th harmonic's transfer function evaluated at its emission
+/// frequency `k·f` for `f = frequencies[i]` — i.e. `|H_k(k·f)|` — and
+/// `thd_percent[i]` is `sqrt(Σ_k |H_k(k·f)|²) / |H_1(f)|`. A harmonic whose
+/// emission frequency lies outside the sweep band `[start_freq, end_freq]`
+/// was never excited by the sweep, so it stays at the -120 dB floor and
+/// contributes nothing to THD.
 pub(super) fn compute_thd_from_ir(
     impulse: &[f32],
     sample_rate: f32,
@@ -461,7 +463,16 @@ pub(super) fn compute_thd_from_ir(
                 // Under Farina log-sweep deconvolution, the k-th harmonic of
                 // fundamental f radiates at emission frequency k * f, so
                 // THD(f) = sqrt(sum_{k>=2} |H_k(k * f)|^2) / |H_1(f)|.
-                let bin = (f * harmonic_order as f32 / freq_resolution).round() as usize;
+                // The sweep only excited [start_freq, end_freq]; an emission
+                // frequency outside that band (e.g. 4 * 5705 Hz = 22820 Hz
+                // for a 20 kHz sweep end) reads only deconvolved noise, so
+                // leave this harmonic at the -120 dB floor. The bin check
+                // below still keeps the Nyquist bound.
+                let emission_freq = f * harmonic_order as f32;
+                if !(start_freq..=end_freq).contains(&emission_freq) {
+                    continue;
+                }
+                let bin = (emission_freq / freq_resolution).round() as usize;
                 // Only access positive frequency bins (0 to nyquist)
                 if bin < nyquist_bin && bin < spectrum.len() {
                     // `harmonic_ir` is an impulse response, so its DFT is a

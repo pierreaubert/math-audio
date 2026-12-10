@@ -984,6 +984,57 @@ fn test_thd_harmonic_ir_uses_transfer_function_amplitude() {
 }
 
 #[test]
+fn test_thd_excludes_harmonic_emitted_above_sweep_end() {
+    // Regression for b181a03: harmonics are sampled at the emission
+    // frequency k*f. When k*f exceeds the sweep end, the sweep never
+    // excited that frequency, so the deconvolved harmonic IR there is
+    // only noise and must not contribute to THD.
+    let sample_rate = 48_000.0_f32;
+    let start_freq = 20.0_f32;
+    let end_freq = 20_000.0_f32;
+    let duration = 1.0_f32;
+    let n = 65_536;
+    let peak_idx = 20_000;
+    let mut ir = vec![0.0_f32; n];
+    ir[peak_idx] = 1.0;
+
+    // A single 0.1 impulse in the 4th-harmonic window.
+    let h4_delay =
+        (duration * 4.0_f32.ln() / (end_freq / start_freq).ln() * sample_rate).round() as usize;
+    ir[peak_idx - h4_delay] = 0.1;
+
+    // At 1000 Hz the 4th harmonic is emitted at 4000 Hz, inside the sweep
+    // band, so it must read as a 10% distortion. At 5705 Hz it would be
+    // emitted at 22820 Hz, above the 20 kHz sweep end, so it must be
+    // excluded and the (otherwise linear) case must report ~0 THD.
+    let (thd, harmonics) = compute_thd_from_ir(
+        &ir,
+        sample_rate,
+        &[1000.0, 5705.0],
+        &[0.0, 0.0],
+        start_freq,
+        end_freq,
+        duration,
+    );
+    assert!(
+        (thd[0] - 10.0).abs() < 0.2,
+        "in-band 4th harmonic must produce 10% THD, got {:.3}%",
+        thd[0]
+    );
+    assert!(
+        thd[1] < 0.01,
+        "harmonic emitted above the sweep end must be excluded, got {:.3}% THD (H4={:.2} dB)",
+        thd[1],
+        harmonics[2][1]
+    );
+    assert!(
+        (harmonics[2][1] + 120.0).abs() < 0.01,
+        "excluded harmonic must stay at the -120 dB floor, got {:.2} dB",
+        harmonics[2][1]
+    );
+}
+
+#[test]
 fn deconvolve_silent_reference_is_finite_and_zero() {
     let recording = vec![0.25_f32; 1024];
     let reference = vec![0.0_f32; 1024];
