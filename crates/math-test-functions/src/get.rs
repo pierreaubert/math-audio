@@ -130,10 +130,10 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "binh_korn_constraint1".to_string(),
             bounds: vec![(0.0, 5.0), (0.0, 3.0)],
-            global_minima: vec![(vec![0.0, 0.0], -25.0)],
+            global_minima: vec![(vec![5.0, 0.0], -25.0)],
             inequality_constraints: vec![binh_korn_constraint1, binh_korn_constraint2],
             equality_constraints: vec![],
-            description: "Binh-Korn constraints: x1^2 + x2^2 <= 25 and (x1-8)^2 + (x2+3)^2 >= 7.7"
+            description: "Binh-Korn constraints: (x1-5)^2 + x2^2 <= 25 and (x1-8)^2 + (x2+3)^2 >= 7.7"
                 .to_string(),
             multimodal: false,
             dimensions: vec![2],
