@@ -137,6 +137,7 @@ where
     F: Fn(&[f64]) -> f64 + Send + Sync,
 {
     let npop = population.nrows();
+    let dim = population.ncols();
 
     if !config.enabled || npop < 4 {
         let mut energies = Array1::zeros(npop);
@@ -148,14 +149,84 @@ where
         return energies;
     }
 
-    let results = (0..npop)
-        .into_par_iter()
-        .map(|i| {
-            let row = population.row(i);
-            let individual = row.as_slice().expect("contiguous row");
-            eval_fn(individual)
-        })
-        .collect::<Vec<f64>>();
+    // Parallel path: split the population rows and the output buffer into
+    // disjoint chunks and hand each chunk to one scoped thread. Scoped
+    // threads move an exclusive `&mut` output chunk plus a shared input
+    // chunk into each task, and the scope joins every thread before the
+    // results are read, so there are no raw pointers, no aliased mutable
+    // slices, and no retained borrows. This also avoids the rayon /
+    // crossbeam-epoch work-stealing path, which Miri flags with a
+    // stacked-borrow violation inside crossbeam-epoch itself
+    // (`internal.rs` retag during `Stealer::steal`). The output allocation
+    // matches the `Vec` the previous parallel `collect` built.
+    let mut results = vec![0.0_f64; npop];
+
+    if dim == 0 {
+        // Every row is the same empty slice; chunking by zero would panic.
+        for result in &mut results {
+            *result = eval_fn(&[]);
+        }
+        return Array1::from_vec(results);
+    }
+
+    // At most one worker per row, bounded by the available parallelism.
+    // `npop >= 4` here, so the minimum of 1 never divides by zero below.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(npop);
+    let rows_per_worker = npop.div_ceil(workers.max(1));
+
+    match population.as_slice() {
+        Some(flat) => {
+            // `as_slice` on a standard-layout array guarantees
+            // `flat.len() == npop * dim`; the checked multiplication only
+            // restates that invariant so every row chunk holds whole rows.
+            let expected_len = npop
+                .checked_mul(dim)
+                .expect("population extent overflowed usize");
+            assert_eq!(
+                flat.len(),
+                expected_len,
+                "contiguous population length mismatch: got {} elements, expected {npop} * {dim}",
+                flat.len()
+            );
+            // Both chunk sizes are multiples of `dim`, so the final
+            // short chunk still contains only whole rows.
+            let flat_chunk_len = rows_per_worker * dim;
+            std::thread::scope(|scope| {
+                for (rows, out) in flat
+                    .chunks(flat_chunk_len)
+                    .zip(results.chunks_mut(rows_per_worker))
+                {
+                    let eval_fn = &eval_fn;
+                    scope.spawn(move || {
+                        for (row, result) in rows.chunks(dim).zip(out) {
+                            *result = eval_fn(row);
+                        }
+                    });
+                }
+            });
+        }
+        None => {
+            // Non-standard layout (for example column-major or a sliced
+            // view): rows have no contiguous slice, so materialize each
+            // row owned inside its worker. Output partitioning is the
+            // same disjoint `chunks_mut` split as the contiguous path.
+            std::thread::scope(|scope| {
+                for (chunk_index, out) in results.chunks_mut(rows_per_worker).enumerate() {
+                    let start = chunk_index * rows_per_worker;
+                    let eval_fn = &eval_fn;
+                    scope.spawn(move || {
+                        for (offset, result) in out.iter_mut().enumerate() {
+                            let row = population.row(start + offset).to_owned();
+                            let individual = row.as_slice().expect("owned row is contiguous");
+                            *result = eval_fn(individual);
+                        }
+                    });
+                }
+            });
+        }
+    }
 
     Array1::from_vec(results)
 }
@@ -253,6 +324,67 @@ mod tests {
         for i in 0..10 {
             assert_eq!(energies[i], energies_seq[i]);
         }
+    }
+
+    fn slice_population(npop: usize, dim: usize) -> Array2<f64> {
+        let mut population = Array2::zeros((npop, dim));
+        for i in 0..npop {
+            for j in 0..dim {
+                population[[i, j]] = (i * 10 + j) as f64;
+            }
+        }
+        population
+    }
+
+    fn expected_slice_energies(population: &Array2<f64>) -> Vec<f64> {
+        (0..population.nrows())
+            .map(|i| population.row(i).iter().sum())
+            .collect()
+    }
+
+    #[test]
+    fn test_parallel_slice_evaluation_edges() {
+        let eval_fn = Arc::new(|x: &[f64]| x.iter().sum());
+        // Edge row counts: empty, single row (sequential threshold),
+        // below the parallel threshold, and a non-divisible parallel count.
+        for &(npop, dim) in &[(0usize, 3usize), (1, 3), (3, 2), (7, 3), (5, 0), (13, 1)] {
+            let population = slice_population(npop, dim);
+            let expected = expected_slice_energies(&population);
+            for enabled in [true, false] {
+                let config = ParallelConfig {
+                    enabled,
+                    num_threads: None,
+                };
+                let got = evaluate_population_parallel_slice(&population, eval_fn.clone(), &config);
+                assert_eq!(got.len(), npop, "npop={npop} dim={dim} enabled={enabled}");
+                assert_eq!(
+                    got.as_slice(),
+                    Some(expected.as_slice()),
+                    "npop={npop} dim={dim} enabled={enabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_parallel_slice_evaluation_nonstandard_layout() {
+        use ndarray::ShapeBuilder;
+        // Column-major storage: the array has no single contiguous slice
+        // in row order, so evaluation must go through owned rows.
+        let mut population =
+            Array2::from_shape_vec((7, 3).f(), vec![0.0; 21]).expect("valid shape and length");
+        for i in 0..7 {
+            for j in 0..3 {
+                population[[i, j]] = (i * 10 + j) as f64;
+            }
+        }
+        assert!(population.as_slice().is_none());
+
+        let eval_fn = Arc::new(|x: &[f64]| x.iter().sum());
+        let config = ParallelConfig::default();
+        let got = evaluate_population_parallel_slice(&population, eval_fn, &config);
+        let expected = expected_slice_energies(&population);
+        assert_eq!(got.as_slice(), Some(expected.as_slice()));
     }
 
     #[test]
