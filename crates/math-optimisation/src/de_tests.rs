@@ -998,3 +998,129 @@ mod seed_and_plateau_tests {
         assert!(later.fun.is_finite());
     }
 }
+
+#[cfg(test)]
+mod parallel_partition_tests {
+    use super::*;
+    use crate::DEError;
+
+    #[test]
+    fn checked_trial_flat_len_accepts_partition_edges() {
+        use crate::differential_evolution_mod::checked_trial_flat_len;
+        // Smallest layout: one individual, one dimension.
+        assert_eq!(checked_trial_flat_len(1, 1, 1, 1, 1, 1).unwrap(), 1);
+        // Population not divisible by the parallel minimum length (16).
+        assert_eq!(checked_trial_flat_len(5, 3, 15, 5, 5, 5).unwrap(), 15);
+        assert_eq!(checked_trial_flat_len(17, 1, 17, 17, 17, 17).unwrap(), 17);
+    }
+
+    #[test]
+    fn checked_trial_flat_len_rejects_overflow_and_mismatch() {
+        use crate::differential_evolution_mod::checked_trial_flat_len;
+        let overflow = checked_trial_flat_len(usize::MAX, 2, 0, 0, 0, 0).unwrap_err();
+        assert!(
+            matches!(overflow, DEError::InvalidConfig { .. }),
+            "{overflow:?}"
+        );
+        let zero_dim = checked_trial_flat_len(4, 0, 0, 4, 4, 4).unwrap_err();
+        assert!(
+            matches!(zero_dim, DEError::InvalidConfig { .. }),
+            "{zero_dim:?}"
+        );
+        let short_trials = checked_trial_flat_len(4, 2, 7, 4, 4, 4).unwrap_err();
+        assert!(
+            matches!(short_trials, DEError::InvalidConfig { .. }),
+            "{short_trials:?}"
+        );
+        let short_f = checked_trial_flat_len(4, 2, 8, 3, 4, 4).unwrap_err();
+        assert!(
+            matches!(short_f, DEError::InvalidConfig { .. }),
+            "{short_f:?}"
+        );
+        let short_cr = checked_trial_flat_len(4, 2, 8, 4, 3, 4).unwrap_err();
+        assert!(
+            matches!(short_cr, DEError::InvalidConfig { .. }),
+            "{short_cr:?}"
+        );
+        let short_e = checked_trial_flat_len(4, 2, 8, 4, 4, 3).unwrap_err();
+        assert!(
+            matches!(short_e, DEError::InvalidConfig { .. }),
+            "{short_e:?}"
+        );
+    }
+
+    #[test]
+    fn fast_path_single_dimension_population_of_five() {
+        // n=1, npop=5: neither divisible by the old with_min_len(16)
+        // grain nor by a typical rayon thread count.
+        let sphere = |x: &Array1<f64>| x.iter().map(|&xi| xi * xi).sum::<f64>();
+        let config = DEConfigBuilder::new()
+            .seed(42)
+            .popsize(5)
+            .maxiter(200)
+            .build()
+            .unwrap();
+        let report = crate::differential_evolution(&sphere, &[(-5.0, 5.0)], config).unwrap();
+        assert_eq!(report.population.shape(), &[5, 1]);
+        assert!(report.fun < 1e-2, "fun={}", report.fun);
+    }
+
+    #[test]
+    fn general_path_single_dimension_population_of_seven() {
+        let sphere = |x: &Array1<f64>| x.iter().map(|&xi| xi * xi).sum::<f64>();
+        let config = DEConfigBuilder::new()
+            .seed(7)
+            .popsize(7)
+            .maxiter(250)
+            .strategy(Strategy::Rand1Exp)
+            .recombination(0.7)
+            .build()
+            .unwrap();
+        let report = crate::differential_evolution(&sphere, &[(-5.0, 5.0)], config).unwrap();
+        assert_eq!(report.population.shape(), &[7, 1]);
+        assert!(report.fun < 1e-2, "fun={}", report.fun);
+    }
+
+    #[test]
+    fn population_not_divisible_by_parallel_grain() {
+        // n=3, npop=15: below the old with_min_len(16) grain.
+        let sphere = |x: &Array1<f64>| x.iter().map(|&xi| xi * xi).sum::<f64>();
+        let config = DEConfigBuilder::new()
+            .seed(3)
+            .popsize(5)
+            .maxiter(150)
+            .build()
+            .unwrap();
+        let report = crate::differential_evolution(
+            &sphere,
+            &[(-5.0, 5.0), (-5.0, 5.0), (-5.0, 5.0)],
+            config,
+        )
+        .unwrap();
+        assert_eq!(report.population.shape(), &[15, 3]);
+        assert!(report.fun < 1e-1, "fun={}", report.fun);
+        assert!(report.fun.is_finite());
+    }
+
+    #[test]
+    fn seeded_general_path_is_deterministic_across_partitioning() {
+        let sphere = |x: &Array1<f64>| x.iter().map(|&xi| xi * xi).sum::<f64>();
+        let run = || {
+            let config = DEConfigBuilder::new()
+                .seed(11)
+                .popsize(6)
+                .maxiter(80)
+                .strategy(Strategy::Rand1Bin)
+                .recombination(0.6)
+                .build()
+                .unwrap();
+            crate::differential_evolution(&sphere, &[(-5.0, 5.0), (-5.0, 5.0)], config).unwrap()
+        };
+        let first = run();
+        let second = run();
+        assert_eq!(first.fun, second.fun);
+        assert_eq!(first.nit, second.nit);
+        assert_eq!(first.nfev, second.nfev);
+        assert_eq!(first.x, second.x);
+    }
+}

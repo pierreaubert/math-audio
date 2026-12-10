@@ -41,6 +41,50 @@ use checkpoint::checkpoint_matrix;
 use checkpoint::checkpoint_target_identity;
 use misc::validate_checkpoint_vector;
 
+/// Validates the flat trial-buffer layout for one parallel generation.
+///
+/// Returns `npop * n`, the flat length partitioned into per-individual
+/// rows by `par_chunks_mut(n)`, after checking that the multiplication
+/// does not overflow and that every per-individual buffer has length
+/// `npop`. A zero chunk size would make `par_chunks_mut` panic, so
+/// `n == 0` is rejected here instead.
+///
+/// # Errors
+///
+/// Returns `DEError::InvalidConfig` on overflow or length mismatch.
+pub(crate) fn checked_trial_flat_len(
+    npop: usize,
+    n: usize,
+    trials_len: usize,
+    trial_f_len: usize,
+    trial_cr_len: usize,
+    trial_energies_len: usize,
+) -> Result<usize> {
+    let invalid = |message: String| DEError::InvalidConfig { message };
+    if n == 0 {
+        return Err(invalid(
+            "trial row dimension n must be >= 1 to partition trial rows".into(),
+        ));
+    }
+    let flat_len = npop.checked_mul(n).ok_or_else(|| {
+        invalid(format!(
+            "trial buffer size overflow: npop={npop} * n={n} exceeds usize"
+        ))
+    })?;
+    if trials_len != flat_len {
+        return Err(invalid(format!(
+            "trial buffer length mismatch: expected npop*n={flat_len}, got {trials_len}"
+        )));
+    }
+    if trial_f_len != npop || trial_cr_len != npop || trial_energies_len != npop {
+        return Err(invalid(format!(
+            "per-trial buffer length mismatch: expected npop={npop} for F/CR/energies, \
+             got F={trial_f_len}, CR={trial_cr_len}, energies={trial_energies_len}"
+        )));
+    }
+    Ok(flat_len)
+}
+
 /// Differential Evolution optimizer.
 ///
 /// A population-based stochastic optimizer for continuous functions.
@@ -689,78 +733,120 @@ where
                 // evaluate in parallel.
                 let t_build0 = Instant::now();
 
+                // Checked layout for the safe parallel partitioning below:
+                // one check per generation (the buffers only change size
+                // when L-SHADE reallocates them together in selection).
+                // After this, `trials_buf` has exactly `npop` rows of `n`
+                // elements and the per-trial buffers have length `npop`,
+                // so `par_chunks_mut(n)` yields `npop` chunks of length
+                // exactly `n` and each zipped iterator has `npop` items.
+                let flat_len = checked_trial_flat_len(
+                    npop,
+                    n,
+                    trials_buf.len(),
+                    trial_f.len(),
+                    trial_cr.len(),
+                    trial_energies.len(),
+                )?;
+                debug_assert_eq!(
+                    trials_buf.shape(),
+                    &[npop, n],
+                    "trial matrix shape must match checked layout: shape={:?} npop={npop} n={n}",
+                    trials_buf.shape()
+                );
+                debug_assert_eq!(
+                    flat_len,
+                    trials_buf.len(),
+                    "checked flat length must equal trial buffer length"
+                );
+                let trials_flat =
+                    trials_buf
+                        .as_slice_mut()
+                        .ok_or_else(|| DEError::InvalidConfig {
+                            message: "trial buffer must be contiguous to partition rows".into(),
+                        })?;
+
                 if use_fast_path {
                     // Fast path for the default Best1Bin/binomial/no-penalty
-                    // configuration. Mirrors the general loop's raw-pointer layout
-                    // but removes strategy/crossover enum dispatch, skips F/CR
-                    // storage, and calls the objective directly instead of through
-                    // the Arc penalty wrapper.
+                    // configuration. Removes strategy/crossover enum dispatch,
+                    // skips F/CR storage, and calls the objective directly
+                    // instead of through the Arc penalty wrapper.
                     let func_ref = self.func;
                     let recombination = self.config.recombination;
                     let seed = self.config.seed;
-                    let trials_addr = trials_buf.as_mut_ptr() as usize;
-                    let trial_energies_ptr = trial_energies.as_mut_ptr() as usize;
-                    (0..npop).into_par_iter().with_min_len(16).for_each(|i| {
-                        let trials_ptr = trials_addr as *mut f64;
-                        let mut local_rng: SmallRng = if let Some(base_seed) = seed {
-                            SmallRng::seed_from_u64(
-                                base_seed
-                                    .wrapping_add((iter as u64) << 32)
-                                    .wrapping_add(i as u64),
-                            )
-                        } else {
-                            let mut thread_rng = rand::rng();
-                            SmallRng::from_rng(&mut thread_rng)
-                        };
+                    // Safe partitioning replaces the former raw-pointer
+                    // writes (`ptr.add(i * n)` plus `addr as usize`):
+                    // `par_chunks_mut(n)` hands each task exclusive ownership
+                    // of one trial row and `par_iter_mut()` hands out exactly
+                    // one energy slot, so disjointness is enforced by the
+                    // borrow checker instead of by an unchecked offset. The
+                    // checked layout above guarantees `npop` chunks of length
+                    // `n`, and `enumerate()` yields the same index `i` the old
+                    // offset arithmetic computed.
+                    trials_flat
+                        .par_chunks_mut(n)
+                        .zip(trial_energies.par_iter_mut())
+                        .enumerate()
+                        .with_min_len(16)
+                        .for_each(|(i, (trial_slice, energy_out))| {
+                            let mut local_rng: SmallRng = if let Some(base_seed) = seed {
+                                SmallRng::seed_from_u64(
+                                    base_seed
+                                        .wrapping_add((iter as u64) << 32)
+                                        .wrapping_add(i as u64),
+                                )
+                            } else {
+                                let mut thread_rng = rand::rng();
+                                SmallRng::from_rng(&mut thread_rng)
+                            };
 
-                        let f = local_rng.random_range(0.0..2.0);
-                        let cr = recombination;
+                            let f = local_rng.random_range(0.0..2.0);
+                            let cr = recombination;
 
-                        let trial_ptr = unsafe { trials_ptr.add(i * n) };
-                        let mut trial_row =
-                            unsafe { ndarray::ArrayViewMut1::from_shape_ptr((n,), trial_ptr) };
+                            MUTANT_SCRATCH.with(|ms| {
+                                let mut scratch = ms.borrow_mut();
+                                if scratch.len() != n {
+                                    *scratch = Array1::zeros(n);
+                                }
+                                mutant_best1_into(
+                                    &mut scratch,
+                                    i,
+                                    &pop,
+                                    best_idx,
+                                    f,
+                                    &mut local_rng,
+                                );
+                                let target_row = pop.row(i);
+                                let target_slice = target_row.as_slice().expect("contiguous row");
+                                let mutant_slice = scratch.as_slice().expect("contiguous");
+                                binomial_crossover_clamp_into(
+                                    trial_slice,
+                                    target_slice,
+                                    mutant_slice,
+                                    cr,
+                                    lower_slice,
+                                    upper_slice,
+                                    &mut local_rng,
+                                );
+                            });
 
-                        MUTANT_SCRATCH.with(|ms| {
-                            let mut scratch = ms.borrow_mut();
-                            if scratch.len() != n {
-                                *scratch = Array1::zeros(n);
-                            }
-                            mutant_best1_into(&mut scratch, i, &pop, best_idx, f, &mut local_rng);
-                            let target_row = pop.row(i);
-                            let target_slice = target_row.as_slice().expect("contiguous row");
-                            let mutant_slice = scratch.as_slice().expect("contiguous");
-                            let trial_slice = trial_row.as_slice_mut().expect("contiguous row");
-                            binomial_crossover_clamp_into(
-                                trial_slice,
-                                target_slice,
-                                mutant_slice,
-                                cr,
-                                lower_slice,
-                                upper_slice,
-                                &mut local_rng,
-                            );
-                        });
+                            let energy = X_SCRATCH.with(|xs| {
+                                let mut x = xs.borrow_mut();
+                                if x.len() != n {
+                                    *x = Array1::zeros(n);
+                                }
+                                x.as_slice_mut()
+                                    .expect("contiguous")
+                                    .copy_from_slice(trial_slice);
+                                (func_ref)(&x)
+                            });
 
-                        let trial_slice = trial_row.as_slice().expect("contiguous row");
-                        let energy = X_SCRATCH.with(|xs| {
-                            let mut x = xs.borrow_mut();
-                            if x.len() != n {
-                                *x = Array1::zeros(n);
-                            }
-                            x.as_slice_mut()
-                                .expect("contiguous")
-                                .copy_from_slice(trial_slice);
-                            (func_ref)(&x)
-                        });
-
-                        unsafe {
-                            *(trial_energies_ptr as *mut f64).add(i) = if energy.is_finite() {
+                            *energy_out = if energy.is_finite() {
                                 energy
                             } else {
                                 f64::INFINITY
                             };
-                        }
-                    });
+                        });
                 } else {
                     // Pre-sort indices for adaptive/L-SHADE strategies to avoid re-sorting in the loop
                     let sorted_indices = if matches!(
@@ -781,197 +867,217 @@ where
                         Vec::new() // Not needed for other strategies
                     };
 
-                    // Write directly into the pre-allocated trial matrix using a raw address.
-                    // Rows are disjoint, so this is safe despite the parallel write access.
-                    let trials_addr = trials_buf.as_mut_ptr() as usize;
-                    let trial_f_ptr = trial_f.as_mut_ptr() as usize;
-                    let trial_cr_ptr = trial_cr.as_mut_ptr() as usize;
-                    let trial_energies_ptr = trial_energies.as_mut_ptr() as usize;
+                    // Safe partitioning replaces the former raw-pointer
+                    // writes into the pre-allocated trial matrix: each task
+                    // owns exactly one trial row (`par_chunks_mut(n)`) and
+                    // exactly one slot in each of F/CR/energies
+                    // (`par_iter_mut()`), so disjointness is enforced by the
+                    // borrow checker. The checked layout above guarantees
+                    // every zipped iterator yields `npop` items in the same
+                    // order, and `enumerate()` yields the index `i` the old
+                    // `i * n` offset arithmetic computed.
                     let eval_fn = energy_fn.clone();
                     // Strategy/crossover type is constant for the whole iteration; resolve
                     // it once instead of inside every parallel task.
                     let crossover_type = self.config.strategy.crossover();
-                    (0..npop).into_par_iter().with_min_len(16).for_each(|i| {
-                        let trials_ptr = trials_addr as *mut f64;
-                        // Create a fast, deterministic per-individual RNG from a composite
-                        // seed. SmallRng seeds much cheaper than StdRng while preserving
-                        // reproducibility for a fixed configuration/seed.
-                        let mut local_rng: SmallRng = if let Some(base_seed) = self.config.seed {
-                            SmallRng::seed_from_u64(
-                                base_seed
-                                    .wrapping_add((iter as u64) << 32)
-                                    .wrapping_add(i as u64),
-                            )
-                        } else {
-                            // Use thread_rng for unseeded runs
-                            let mut thread_rng = rand::rng();
-                            SmallRng::from_rng(&mut thread_rng)
-                        };
+                    trials_flat
+                        .par_chunks_mut(n)
+                        .zip(trial_f.par_iter_mut())
+                        .zip(trial_cr.par_iter_mut())
+                        .zip(trial_energies.par_iter_mut())
+                        .enumerate()
+                        .with_min_len(16)
+                        .for_each(|(i, (((trial_slice, f_out), cr_out), energy_out))| {
+                            // Create a fast, deterministic per-individual RNG from a composite
+                            // seed. SmallRng seeds much cheaper than StdRng while preserving
+                            // reproducibility for a fixed configuration/seed.
+                            let mut local_rng: SmallRng = if let Some(base_seed) = self.config.seed
+                            {
+                                SmallRng::seed_from_u64(
+                                    base_seed
+                                        .wrapping_add((iter as u64) << 32)
+                                        .wrapping_add(i as u64),
+                                )
+                            } else {
+                                // Use thread_rng for unseeded runs
+                                let mut thread_rng = rand::rng();
+                                SmallRng::from_rng(&mut thread_rng)
+                            };
 
-                        // Sample mutation factor and crossover rate (adaptive or fixed)
-                        let (f, cr) = if let Some(ref adaptive) = adaptive_state {
-                            // Use adaptive parameter sampling
-                            let adaptive_f = adaptive.sample_f(&mut local_rng);
-                            let adaptive_cr = adaptive.sample_cr(&mut local_rng);
-                            (adaptive_f, adaptive_cr)
-                        } else {
-                            // Use fixed or dithered parameters
-                            (
-                                self.config.mutation.sample(&mut local_rng),
-                                self.config.recombination,
-                            )
-                        };
+                            // Sample mutation factor and crossover rate (adaptive or fixed)
+                            let (f, cr) = if let Some(ref adaptive) = adaptive_state {
+                                // Use adaptive parameter sampling
+                                let adaptive_f = adaptive.sample_f(&mut local_rng);
+                                let adaptive_cr = adaptive.sample_cr(&mut local_rng);
+                                (adaptive_f, adaptive_cr)
+                            } else {
+                                // Use fixed or dithered parameters
+                                (
+                                    self.config.mutation.sample(&mut local_rng),
+                                    self.config.recombination,
+                                )
+                            };
 
-                        let trial_ptr = unsafe { trials_ptr.add(i * n) };
-                        let mut trial_row =
-                            unsafe { ndarray::ArrayViewMut1::from_shape_ptr((n,), trial_ptr) };
+                            MUTANT_SCRATCH.with(|ms| {
+                                let mut scratch = ms.borrow_mut();
+                                if scratch.len() != n {
+                                    *scratch = Array1::zeros(n);
+                                }
 
-                        MUTANT_SCRATCH.with(|ms| {
-                            let mut scratch = ms.borrow_mut();
-                            if scratch.len() != n {
-                                *scratch = Array1::zeros(n);
-                            }
-
-                            // Generate mutant in place based on strategy
-                            match self.config.strategy {
-                                Strategy::Best1Bin | Strategy::Best1Exp => {
-                                    mutant_best1_into(
-                                        &mut scratch,
-                                        i,
-                                        &pop,
-                                        best_idx,
-                                        f,
-                                        &mut local_rng,
-                                    );
-                                }
-                                Strategy::Rand1Bin | Strategy::Rand1Exp => {
-                                    mutant_rand1_into(&mut scratch, i, &pop, f, &mut local_rng);
-                                }
-                                Strategy::Rand2Bin | Strategy::Rand2Exp => {
-                                    mutant_rand2_into(&mut scratch, i, &pop, f, &mut local_rng);
-                                }
-                                Strategy::CurrentToBest1Bin | Strategy::CurrentToBest1Exp => {
-                                    mutant_current_to_best1_into(
-                                        &mut scratch,
-                                        i,
-                                        &pop,
-                                        best_idx,
-                                        f,
-                                        &mut local_rng,
-                                    );
-                                }
-                                Strategy::Best2Bin | Strategy::Best2Exp => {
-                                    mutant_best2_into(
-                                        &mut scratch,
-                                        i,
-                                        &pop,
-                                        best_idx,
-                                        f,
-                                        &mut local_rng,
-                                    );
-                                }
-                                Strategy::RandToBest1Bin | Strategy::RandToBest1Exp => {
-                                    mutant_rand_to_best1_into(
-                                        &mut scratch,
-                                        i,
-                                        &pop,
-                                        best_idx,
-                                        f,
-                                        &mut local_rng,
-                                    );
-                                }
-                                Strategy::AdaptiveBin | Strategy::AdaptiveExp => {
-                                    if let Some(ref adaptive) = adaptive_state {
-                                        mutant_adaptive_into(
+                                // Generate mutant in place based on strategy
+                                match self.config.strategy {
+                                    Strategy::Best1Bin | Strategy::Best1Exp => {
+                                        mutant_best1_into(
                                             &mut scratch,
                                             i,
                                             &pop,
-                                            &sorted_indices,
-                                            adaptive.current_w,
+                                            best_idx,
                                             f,
                                             &mut local_rng,
                                         );
-                                    } else {
+                                    }
+                                    Strategy::Rand1Bin | Strategy::Rand1Exp => {
                                         mutant_rand1_into(&mut scratch, i, &pop, f, &mut local_rng);
                                     }
-                                }
-                                Strategy::LShadeBin | Strategy::LShadeExp => {
-                                    let pbest_size =
+                                    Strategy::Rand2Bin | Strategy::Rand2Exp => {
+                                        mutant_rand2_into(&mut scratch, i, &pop, f, &mut local_rng);
+                                    }
+                                    Strategy::CurrentToBest1Bin | Strategy::CurrentToBest1Exp => {
+                                        mutant_current_to_best1_into(
+                                            &mut scratch,
+                                            i,
+                                            &pop,
+                                            best_idx,
+                                            f,
+                                            &mut local_rng,
+                                        );
+                                    }
+                                    Strategy::Best2Bin | Strategy::Best2Exp => {
+                                        mutant_best2_into(
+                                            &mut scratch,
+                                            i,
+                                            &pop,
+                                            best_idx,
+                                            f,
+                                            &mut local_rng,
+                                        );
+                                    }
+                                    Strategy::RandToBest1Bin | Strategy::RandToBest1Exp => {
+                                        mutant_rand_to_best1_into(
+                                            &mut scratch,
+                                            i,
+                                            &pop,
+                                            best_idx,
+                                            f,
+                                            &mut local_rng,
+                                        );
+                                    }
+                                    Strategy::AdaptiveBin | Strategy::AdaptiveExp => {
+                                        if let Some(ref adaptive) = adaptive_state {
+                                            mutant_adaptive_into(
+                                                &mut scratch,
+                                                i,
+                                                &pop,
+                                                &sorted_indices,
+                                                adaptive.current_w,
+                                                f,
+                                                &mut local_rng,
+                                            );
+                                        } else {
+                                            mutant_rand1_into(
+                                                &mut scratch,
+                                                i,
+                                                &pop,
+                                                f,
+                                                &mut local_rng,
+                                            );
+                                        }
+                                    }
+                                    Strategy::LShadeBin | Strategy::LShadeExp => {
+                                        let pbest_size =
                                         super::super::mutant_current_to_pbest1::compute_pbest_size(
                                             self.config.lshade.p,
                                             pop.nrows(),
                                         );
-                                    let archive_ref =
-                                        external_archive.as_ref().and_then(|a| a.read().ok());
-                                    mutant_current_to_pbest1_into(
-                                        &mut scratch,
-                                        i,
-                                        &pop,
-                                        &sorted_indices,
-                                        pbest_size,
-                                        archive_ref.as_deref(),
-                                        f,
-                                        &mut local_rng,
-                                    );
+                                        let archive_ref =
+                                            external_archive.as_ref().and_then(|a| a.read().ok());
+                                        mutant_current_to_pbest1_into(
+                                            &mut scratch,
+                                            i,
+                                            &pop,
+                                            &sorted_indices,
+                                            pbest_size,
+                                            archive_ref.as_deref(),
+                                            f,
+                                            &mut local_rng,
+                                        );
+                                    }
                                 }
+
+                                // Crossover from target row into the trial row.
+                                let target_row_view = pop.row(i);
+                                let target_slice =
+                                    target_row_view.as_slice().expect("contiguous row");
+                                let mutant_slice = scratch.as_slice().expect("contiguous");
+                                match crossover_type {
+                                    Crossover::Binomial => binomial_crossover_clamp_into(
+                                        trial_slice,
+                                        target_slice,
+                                        mutant_slice,
+                                        cr,
+                                        lower_slice,
+                                        upper_slice,
+                                        &mut local_rng,
+                                    ),
+                                    Crossover::Exponential => exponential_crossover_clamp_into(
+                                        trial_slice,
+                                        target_slice,
+                                        mutant_slice,
+                                        cr,
+                                        lower_slice,
+                                        upper_slice,
+                                        &mut local_rng,
+                                    ),
+                                }
+                            });
+
+                            // Apply WLS if enabled, in place on the trial row.
+                            // The slice-to-view conversion is the safe
+                            // `from_shape`, which checks the length; the checked
+                            // layout above guarantees the chunk length is `n`.
+                            if self.config.adaptive.wls_enabled
+                                && local_rng.random::<f64>() < self.config.adaptive.wls_prob
+                            {
+                                let mut trial_view = ndarray::ArrayViewMut1::from_shape(
+                                    (n,),
+                                    &mut *trial_slice,
+                                )
+                                .expect("par_chunks_mut yielded exactly n elements per trial row");
+                                apply_wls_in_place(
+                                    &mut trial_view,
+                                    &self.lower,
+                                    &self.upper,
+                                    self.config.adaptive.wls_scale,
+                                    &mut local_rng,
+                                );
                             }
 
-                            // Crossover from target row into the trial row.
-                            let target_row_view = pop.row(i);
-                            let target_slice = target_row_view.as_slice().expect("contiguous row");
-                            let mutant_slice = scratch.as_slice().expect("contiguous");
-                            let trial_slice = trial_row.as_slice_mut().expect("contiguous row");
-                            match crossover_type {
-                                Crossover::Binomial => binomial_crossover_clamp_into(
-                                    trial_slice,
-                                    target_slice,
-                                    mutant_slice,
-                                    cr,
-                                    lower_slice,
-                                    upper_slice,
-                                    &mut local_rng,
-                                ),
-                                Crossover::Exponential => exponential_crossover_clamp_into(
-                                    trial_slice,
-                                    target_slice,
-                                    mutant_slice,
-                                    cr,
-                                    lower_slice,
-                                    upper_slice,
-                                    &mut local_rng,
-                                ),
+                            // Apply integrality if provided
+                            if let Some(mask) = &self.config.integrality {
+                                let mut trial_view = ndarray::ArrayViewMut1::from_shape(
+                                    (n,),
+                                    &mut *trial_slice,
+                                )
+                                .expect("par_chunks_mut yielded exactly n elements per trial row");
+                                apply_integrality(&mut trial_view, mask, &self.lower, &self.upper);
                             }
+
+                            let energy = eval_fn(trial_slice);
+
+                            *f_out = f;
+                            *cr_out = cr;
+                            *energy_out = energy;
                         });
-
-                        // Apply WLS if enabled, in place on the trial row.
-                        if self.config.adaptive.wls_enabled
-                            && local_rng.random::<f64>() < self.config.adaptive.wls_prob
-                        {
-                            apply_wls_in_place(
-                                &mut trial_row,
-                                &self.lower,
-                                &self.upper,
-                                self.config.adaptive.wls_scale,
-                                &mut local_rng,
-                            );
-                        }
-
-                        // Apply integrality if provided
-                        if let Some(mask) = &self.config.integrality {
-                            apply_integrality(&mut trial_row, mask, &self.lower, &self.upper);
-                        }
-
-                        let trial_slice = trial_row.as_slice().expect("contiguous row");
-                        let energy = eval_fn(trial_slice);
-
-                        // Safe: each thread writes to distinct indices and the loop
-                        // joins before the values are read in the selection phase.
-                        unsafe {
-                            *(trial_f_ptr as *mut f64).add(i) = f;
-                            *(trial_cr_ptr as *mut f64).add(i) = cr;
-                            *(trial_energies_ptr as *mut f64).add(i) = energy;
-                        }
-                    });
                 }
 
                 let t_build = t_build0.elapsed();
