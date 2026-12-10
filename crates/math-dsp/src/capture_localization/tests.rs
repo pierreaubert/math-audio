@@ -58,6 +58,63 @@ use super::types::loo_diagnostics;
     }
 
     #[test]
+    fn mixed_sigma_loose_range_keeps_high_rms_solution() {
+        // Regression for the adaptive-LM stall: three tight exact ranges
+        // pin the truth, and a fourth loose range offset by +0.2 m at
+        // sigma 0.1 (ratio 2.0, under the exclusion multiple) must still
+        // produce a solution carrying the ~0.1 m RMS as evidence, so the
+        // caller can refuse it, instead of the solver returning None.
+        let mics = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let source = [2.3, -1.1, 0.7];
+        let mut ranges = exact_ranges(&mics, &source, 0.001);
+        let loose = ranges[3].expect("exact range");
+        ranges[3] = Some((loose.0 + 0.2, 0.1));
+        let estimate =
+            solve_position(&mics, &ranges).expect("mixed-sigma case keeps its solution");
+        let error = distance(&estimate.position_m, &source);
+        assert!(error < 1.0e-3, "error {error}");
+        assert!(
+            estimate.rms_residual_m > 0.09 && estimate.rms_residual_m < 0.11,
+            "rms {}",
+            estimate.rms_residual_m
+        );
+        assert!(estimate.used.iter().all(|u| *u));
+    }
+
+    #[test]
+    fn mixed_sigma_five_mic_variant_keeps_tight_cells() {
+        // Five-microphone variant of the stall regression: four tight
+        // exact ranges plus one loose offset range. No tight cell may be
+        // pruned as an outlier, and the loose cell stays under the
+        // exclusion multiple at the fit, so every cell remains used.
+        let mics = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let source = [2.3, -1.1, 0.7];
+        let mut ranges = exact_ranges(&mics, &source, 0.001);
+        let loose = ranges[4].expect("exact range");
+        ranges[4] = Some((loose.0 + 0.2, 0.1));
+        let estimate = solve_position(&mics, &ranges).expect("five-mic variant solves");
+        let error = distance(&estimate.position_m, &source);
+        assert!(error < 1.0e-3, "error {error}");
+        assert!(estimate.used.iter().all(|u| *u), "used {:?}", estimate.used);
+        assert!(
+            estimate.rms_residual_m > 0.08 && estimate.rms_residual_m < 0.1,
+            "rms {}",
+            estimate.rms_residual_m
+        );
+    }
+
+    #[test]
     fn noisy_ranges_recover_within_sigma() {
         let mics = cube_mics();
         let source = [2.3, -1.1, 0.7];

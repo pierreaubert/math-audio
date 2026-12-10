@@ -205,31 +205,60 @@ pub(super) fn srels_init(cells: &Cells) -> Option<Vector3<f64>> {
     pos.iter().all(|c| c.is_finite()).then_some(pos)
 }
 
+/// Dimensionless floor for the relative Levenberg damping in [`refine`].
+/// At this level the damped step is indistinguishable from the plain
+/// Gauss-Newton step, so well-behaved seeds keep the original GN speed.
+const MIN_RELATIVE_DAMPING: f64 = 1.0e-12;
+
+/// Multiplicative growth of the relative damping after a rejected trial
+/// step. Tenfold growth walks from the Gauss-Newton regime into the
+/// gradient-descent regime within a few dozen attempts regardless of the
+/// Hessian scale, which spans many orders of magnitude when tight
+/// (sigma 1e-3) and loose (sigma 1e-1) ranges are mixed.
+const DAMPING_GROWTH: f64 = 10.0;
+
+/// Damping attempts per iteration. From the floor, forty tenfold increases
+/// reach a relative damping of 1e28, far past the point where the trial
+/// step underflows to the current position and is accepted on equal cost;
+/// exhausting the attempts therefore means no descent step exists from
+/// this seed and the seed fails instead of stalling at its start point.
+const MAX_DAMPING_ATTEMPTS: usize = 40;
+
 /// Huber-IRLS Levenberg-Marquardt from one seed. Returns the fixpoint and its
-/// robust cost, or `None` when a modelled distance collapses, the step diverges,
-/// the normal matrix stays singular under damping, or the iteration cap exhausts.
+/// robust cost, or `None` when a modelled distance collapses, no damped
+/// step reduces the cost, the normal matrix stays singular under damping,
+/// or the iteration cap exhausts.
 pub(super) fn refine(seed: Vector3<f64>, cells: &Cells) -> Option<(Vector3<f64>, f64)> {
     if !seed.iter().all(|c| c.is_finite()) {
         return None;
     }
     let mut position = seed;
     let mut current_cost = robust_cost(&position, cells)?;
-    let mut lambda = LEVENBERG_DAMPING;
+    // Relative (Marquardt) damping: the absolute LEVENBERG_DAMPING that
+    // regularizes the plain step is negligible next to diagonal entries
+    // scaled by 1/sigma^2 (1e6 for sigma 1e-3 cells), so an absolute
+    // damping capped at 1e8 could never shrink a rejected step enough to
+    // descend and the seed stalled at its start point. Scaling by the
+    // diagonal makes the damping reach the gradient regime at any scale.
+    let mut damping = MIN_RELATIVE_DAMPING;
     let mut converged = false;
     for _ in 0..MAX_REFINEMENT_ITERATIONS {
         let (normal, gradient) = weighted_normal_system(&position, cells)?;
         let mut accepted = false;
         let mut step_norm = 0.0;
-        for _ in 0..12 {
-            let damped = normal + Matrix3::identity() * lambda;
+        for _ in 0..MAX_DAMPING_ATTEMPTS {
+            let mut damped = normal;
+            for axis in 0..3 {
+                damped[(axis, axis)] += damping * normal[(axis, axis)].abs() + LEVENBERG_DAMPING;
+            }
             let Some(inverse) = damped.try_inverse() else {
-                lambda = (lambda * 10.0).min(1.0e8);
+                damping *= DAMPING_GROWTH;
                 continue;
             };
             let step = inverse * (-gradient);
             let candidate = position + step;
             if !candidate.iter().all(|c| c.is_finite()) || candidate.norm() > 1.0e9 {
-                lambda = (lambda * 10.0).min(1.0e8);
+                damping *= DAMPING_GROWTH;
                 continue;
             }
             if let Some(trial_cost) = robust_cost(&candidate, cells)
@@ -238,16 +267,14 @@ pub(super) fn refine(seed: Vector3<f64>, cells: &Cells) -> Option<(Vector3<f64>,
                 step_norm = step.norm();
                 position = candidate;
                 current_cost = trial_cost;
-                lambda = (lambda * 0.3).max(LEVENBERG_DAMPING);
+                damping = (damping * 0.3).max(MIN_RELATIVE_DAMPING);
                 accepted = true;
                 break;
             }
-            lambda = (lambda * 5.0).min(1.0e8);
+            damping *= DAMPING_GROWTH;
         }
         if !accepted {
-            // Stationary point reached within numerical damping tolerance.
-            converged = true;
-            break;
+            return None;
         }
         if step_norm < CONVERGENCE_STEP_M {
             converged = true;

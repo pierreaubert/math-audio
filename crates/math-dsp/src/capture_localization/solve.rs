@@ -103,6 +103,15 @@ pub(super) fn solve_cells(
             })
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((worst_cell, _)) = worst {
+            // Never prune below the minimum cells for a 3D fix: at the
+            // minimum, an outlier above the multiple means the whole set
+            // is inconsistent, so refuse it here instead of recursing
+            // into an underdetermined solve. Above the minimum, drop only
+            // the worst cell and let the recursion refit and re-evaluate
+            // residuals before any further exclusion.
+            if cells.len() <= MIN_RANGES_FOR_FIX {
+                return None;
+            }
             used[cells.index[worst_cell]] = false;
             return solve_cells(microphones_m, ranges_m, used, cells.len() > MIN_RANGES_FOR_FIX + 1);
         }
