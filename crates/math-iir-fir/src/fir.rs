@@ -1112,6 +1112,7 @@ impl<T: FilterFloat> Fir<T> {
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "neon")]
     #[inline(never)]
     unsafe fn process_block_symmetric_f64_neon(&mut self, samples: &mut [T]) {
