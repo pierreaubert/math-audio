@@ -1026,7 +1026,6 @@ impl<T: FilterFloat> Fir<T> {
     /// Must only be called when `T` is `f64` (checked by the caller via
     /// `TypeId::of::<T>() == TypeId::of::<f64>()`) and when NEON is available on the host.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     #[inline(never)]
     unsafe fn process_block_symmetric_f32_neon(&mut self, samples: &mut [T]) {
@@ -1112,7 +1111,7 @@ impl<T: FilterFloat> Fir<T> {
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[target_feature(enable = "neon")]
     #[inline(never)]
     unsafe fn process_block_symmetric_f64_neon(&mut self, samples: &mut [T]) {
