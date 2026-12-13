@@ -24,7 +24,6 @@ mod tests;
 
 pub use misc::*;
 
-
 /// Allpass-substituted biquad with a numerically conditioned physical realization.
 ///
 /// The transfer is the prototype biquad evaluated at

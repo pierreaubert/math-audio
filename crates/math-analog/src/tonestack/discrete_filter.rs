@@ -198,7 +198,11 @@ pub(super) fn build_filter(
 
 /// Discrete frequency response at one frequency (f64, for the level
 /// reference; 3x3 complex solve by Cramer's rule).
-pub(super) fn discrete_response(filter: &DiscreteFilter, frequency_hz: f64, sample_rate: f64) -> (f64, f64) {
+pub(super) fn discrete_response(
+    filter: &DiscreteFilter,
+    frequency_hz: f64,
+    sample_rate: f64,
+) -> (f64, f64) {
     let theta = 2.0 * std::f64::consts::PI * frequency_hz / sample_rate;
     let (sin, cos) = theta.sin_cos();
     // Solve (zI - Ad) w = Bd with z = cos + j sin.
@@ -231,4 +235,3 @@ pub(super) fn discrete_response(filter: &DiscreteFilter, frequency_hz: f64, samp
     }
     (num_re + f64::from(filter.dd), num_im)
 }
-

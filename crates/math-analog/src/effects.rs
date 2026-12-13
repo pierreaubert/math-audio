@@ -319,8 +319,7 @@ impl DefectConfig {
             return Err("defect parameters must be finite and non-negative");
         }
         let peak_excursion = self.wow_depth_samples + self.flutter_depth_samples;
-        if peak_excursion > 0.0
-            && 2.0 * peak_excursion > max_delay_samples.saturating_sub(2) as f32
+        if peak_excursion > 0.0 && 2.0 * peak_excursion > max_delay_samples.saturating_sub(2) as f32
         {
             return Err("defect delay depth exceeds prepared delay capacity");
         }

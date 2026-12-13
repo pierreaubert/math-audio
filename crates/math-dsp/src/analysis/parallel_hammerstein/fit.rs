@@ -438,4 +438,3 @@ pub fn fit_parallel_hammerstein_reusing_design(
         },
     ))
 }
-

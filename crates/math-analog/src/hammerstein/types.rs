@@ -12,4 +12,3 @@ pub(super) enum HammersteinFilterSpec {
         db_gain: f32,
     },
 }
-

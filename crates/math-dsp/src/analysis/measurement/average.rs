@@ -6,8 +6,8 @@ use super::super::sweep_lag::estimate_sweep_lag_with_confidence;
 use super::super::types::AveragedEssResponse;
 use super::super::types::AveragedResponse;
 use super::super::types::LagEstimate;
-use rustfft::num_complex::Complex;
 use super::misc::median;
+use rustfft::num_complex::Complex;
 
 /// Average repeated deconvolved transfer responses without rejecting captures.
 pub fn average_complex_responses(
@@ -230,4 +230,3 @@ pub fn average_ess_recordings_with_lags(
         lag_estimates,
     })
 }
-

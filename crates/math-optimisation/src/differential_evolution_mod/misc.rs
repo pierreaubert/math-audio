@@ -49,4 +49,3 @@ pub(super) fn validate_checkpoint_vector(
     }
     Ok(())
 }
-

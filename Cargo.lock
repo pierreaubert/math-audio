@@ -1163,6 +1163,7 @@ version = "0.6.8"
 dependencies = [
  "math-analog",
  "math-autodiff",
+ "math-convex-hull",
  "math-delaunay",
  "math-dsp",
  "math-iir-fir",

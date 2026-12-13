@@ -102,7 +102,8 @@ pub trait TransferModule<T: Scalar> {
     /// # Errors
     ///
     /// Returns an error if the contour is incompatible with the module.
-    fn transfer_response(&self, contour: &ZContour<T>) -> Result<Array3<Complex<T>>, AutodiffError>;
+    fn transfer_response(&self, contour: &ZContour<T>)
+    -> Result<Array3<Complex<T>>, AutodiffError>;
 }
 
 #[cfg(test)]

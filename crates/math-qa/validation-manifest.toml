@@ -218,6 +218,7 @@ allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852
 test = "wolfram_analog_circuits"
 metric = "max_error_over_entry_tolerance"
 unit = "ratio"
+allowances = { diode = 1e-10, triode = 0.02 }
 limit = 1.0
 tolerance = "WDF/DK Shockley diode clipper <= 1e-10 V, Koren 12AX7A plate load line <= 0.02 V"
 tier = "smoke"
@@ -441,4 +442,200 @@ metric = "max_absolute_error"
 unit = "area"
 limit = 1e-4
 tolerance = "collinear Voronoi strip areas <= 1e-4 absolute, every site owns a cell"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.iso226-contours.v1"
+owner = "math-dsp"
+script = "iso226_contours.wls"
+golden = "iso226_contours.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_iso226_contours"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-6
+tolerance = "ISO 226:2023 equal-loudness SPL <= 1e-6 dB absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.bark-inverse.v1"
+owner = "math-dsp"
+script = "bark_inverse.wls"
+golden = "bark_inverse.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_bark_inverse"
+metric = "max_absolute_error"
+unit = "Hz"
+limit = 1e-4
+tolerance = "bark_to_hz(hz_to_bark(f)) roundtrip <= 1e-4 Hz across 0..18 kHz"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.geometric-mean.v1"
+owner = "math-dsp"
+script = "geometric_mean.wls"
+golden = "geometric_mean.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_geometric_mean"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-4
+tolerance = "geometric_mean over 1088..16384 elements finite and <= 1e-4 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.clarity-spectrum.v1"
+owner = "math-dsp"
+script = "clarity_spectrum.wls"
+golden = "clarity_spectrum.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_clarity_spectrum"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 0.5
+tolerance = "delayed exponential RIR octave C50/C80 <= 0.5 dB of ISO 3382-1 closed form"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.average-response.v1"
+owner = "math-dsp"
+script = "average_response.wls"
+golden = "average_response.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_average_response"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-4
+tolerance = "compute_average_response with DC bin and clipped log slope <= 1e-4 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.comb-ripple.v1"
+owner = "math-rir"
+script = "comb_ripple.wls"
+golden = "comb_ripple.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_comb_ripple"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1.0
+tolerance = "early reflection comb ripple 20 log10((1+g)/|1-g|) finite for g > 1 <= 1.0 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.peq-loudness-gain.v1"
+owner = "math-iir-fir"
+script = "peq_loudness_gain.wls"
+golden = "peq_loudness_gain.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_peq_loudness_gain"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-4
+tolerance = "broadband flat PEQ loudness gain compensation <= 1e-4 dB for K/A weighting"
+tier = "smoke"
+
+
+[[case]]
+id = "math-qa.reference-decimator.v1"
+owner = "math-analog"
+script = "reference_decimator.wls"
+golden = "reference_decimator.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_reference_decimator"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-3
+tolerance = "downsample_reference passband/stopband sine gain vs 127-tap Blackman FIR <= 1e-3"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.synchronized-sweep.v1"
+owner = "math-analog"
+script = "synchronized_sweep.wls"
+golden = "synchronized_sweep.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_synchronized_sweep"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 0.05
+tolerance = "Novak synchronized sweep harmonic & monomial recovery (incl. even h2/g2) <= 0.05"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.voronoi-clipping.v1"
+owner = "math-delaunay"
+script = "voronoi_clipping.wls"
+golden = "voronoi_clipping.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_voronoi_clipping"
+metric = "max_absolute_error"
+unit = "area"
+limit = 1e-6
+tolerance = "clipped Voronoi cell areas (chords, infinite, corner, small, diagonal collinear) <= 1e-6"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.delaunay-degenerate.v1"
+owner = "math-delaunay"
+script = "delaunay_degenerate.wls"
+golden = "delaunay_degenerate.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_delaunay_degenerate"
+metric = "max_absolute_error"
+unit = "area"
+limit = 1e-4
+tolerance = "single-point, thin-triangle, closely-spaced collinear, and signed-zero Voronoi <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.convex-hull-3d.v1"
+owner = "math-convex-hull"
+script = "convex_hull_3d.wls"
+golden = "convex_hull_3d.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_convex_hull_3d"
+metric = "max_absolute_error"
+unit = "measure"
+limit = 1e-4
+tolerance = "watertight convex manifold 3D hull volume/area on sliver/near-coplanar sets <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.bayesian-qei-1.v1"
+owner = "math-optimisation"
+script = "bayesian_qei_1.wls"
+golden = "bayesian_qei_1.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_bayesian_qei_1"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 0.05
+tolerance = "default BayesOptConfig (batch_size=1, QExpectedImprovement) minimizes (x-1)^2 <= 0.05"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.cobyla-bounds-lp.v1"
+owner = "math-optimisation"
+script = "cobyla_bounds_lp.wls"
+golden = "cobyla_bounds_lp.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_cobyla_bounds_lp"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 1e-3
+tolerance = "COBYLA in-bounds simplex, trstlp active-set exchange at nact==n, ftol_abs <= 1e-3"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.lm-small-scale.v1"
+owner = "math-optimisation"
+script = "lm_small_scale.wls"
+golden = "lm_small_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_lm_small_scale"
+metric = "max_absolute_error"
+unit = "parameter"
+limit = 1e-6
+tolerance = "Levenberg-Marquardt on 1e-7 residual scale (J^T J = 1e-14 I) <= 1e-6"
 tier = "smoke"

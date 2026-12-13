@@ -56,4 +56,3 @@ pub enum SpectralError {
     #[error("log-chirp deconvolution failed: {0}")]
     ChirpDeconvolution(String),
 }
-

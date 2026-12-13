@@ -8,7 +8,9 @@ use super::types::ErrorKind;
 use super::types::HeldOutRecord;
 use super::types::ParallelHammersteinFitOptions;
 
-pub(super) fn validate_options(options: ParallelHammersteinFitOptions) -> Result<(), PolynomialFitError> {
+pub(super) fn validate_options(
+    options: ParallelHammersteinFitOptions,
+) -> Result<(), PolynomialFitError> {
     if options.sample_rate_hz == 0
         || options.support_samples == 0
         || options.support_samples > MAX_SUPPORT_SAMPLES
@@ -64,4 +66,3 @@ pub(super) fn validate_captures(
     }
     Ok(())
 }
-

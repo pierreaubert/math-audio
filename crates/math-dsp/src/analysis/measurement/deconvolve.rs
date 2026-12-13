@@ -58,4 +58,3 @@ pub fn deconvolve_mls_to_ir(recording: &[f32], mls: &[f32]) -> Result<Vec<f32>, 
 pub fn deconvolve_mls(recording: &[f32], mls: &[f32]) -> Result<Vec<f32>, String> {
     deconvolve_mls_to_ir(recording, mls)
 }
-

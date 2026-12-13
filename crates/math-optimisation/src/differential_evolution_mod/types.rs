@@ -2,7 +2,7 @@
 
 use super::super::super::adaptive_state::AdaptiveState;
 pub use super::super::super::error::{DEError, Result};
-use crate :: de_checkpoint :: { DECheckpoint , DETerminalCheckpoint } ;
+use crate::de_checkpoint::{DECheckpoint, DETerminalCheckpoint};
 use chacha20::ChaCha12Rng;
 use ndarray::{Array1, Array2};
 use std::sync::{Arc, RwLock};
@@ -21,7 +21,8 @@ pub(super) struct DECheckpointRuntime<'a> {
     pub(super) best_params: &'a Array1<f64>,
     pub(super) rng: &'a ChaCha12Rng,
     pub(super) adaptive: Option<&'a AdaptiveState>,
-    pub(super) archive: Option<&'a Arc<RwLock<super::super::super::external_archive::ExternalArchive>>>,
+    pub(super) archive:
+        Option<&'a Arc<RwLock<super::super::super::external_archive::ExternalArchive>>>,
     pub(super) terminal: Option<DETerminalCheckpoint>,
 }
 
@@ -34,4 +35,3 @@ pub(super) fn store_checkpoint(
     }
     Ok(())
 }
-

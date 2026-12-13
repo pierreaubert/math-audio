@@ -467,7 +467,8 @@ impl<'a> Voronoi<'a> {
                 self.vectors[v + 3],
             )
         } else {
-            self.clip_finite(i, &points)
+            let clipped = self.clip_finite(i, &points);
+            self.simplify(clipped)
         }
     }
 
@@ -509,12 +510,6 @@ impl<'a> Voronoi<'a> {
                     let sx1 = s[2];
                     let sy1 = s[3];
                     e1 = self.edgecode(sx1, sy1);
-                    if e0 != 0 && e1 != 0 {
-                        {
-                            let len = p.as_ref().unwrap().len();
-                            self.edge(i, e0, e1, p.as_mut().unwrap(), len);
-                        }
-                    }
                     if let Some(ref mut pp) = p {
                         pp.push(sx1);
                         pp.push(sy1);
@@ -545,12 +540,6 @@ impl<'a> Voronoi<'a> {
                         p = Some(vec![sx0, sy0]);
                     }
                     e1 = self.edgecode(sx1, sy1);
-                    if e0 != 0 && e1 != 0 {
-                        {
-                            let len = p.as_ref().unwrap().len();
-                            self.edge(i, e0, e1, p.as_mut().unwrap(), len);
-                        }
-                    }
                     if let Some(ref mut pp) = p {
                         pp.push(sx1);
                         pp.push(sy1);
@@ -579,7 +568,7 @@ impl<'a> Voronoi<'a> {
             ]);
         }
 
-        self.simplify(p)
+        p
     }
 
     /// Clip an infinite cell (hull point with exterior rays).
@@ -621,8 +610,12 @@ impl<'a> Voronoi<'a> {
                 }
                 j += 2;
             }
-            self.simplify(Some(clipped))
-        } else if self.contains(
+            let simplified = self.simplify(Some(clipped));
+            if simplified.as_ref().is_some_and(|s| s.len() >= 6) {
+                return simplified;
+            }
+        }
+        if self.contains(
             i,
             (self.xmin + self.xmax) / 2.0,
             (self.ymin + self.ymax) / 2.0,
@@ -871,27 +864,30 @@ impl<'a> Voronoi<'a> {
         code
     }
 
-    /// Remove collinear points from the polygon.
+    /// Remove collinear or duplicate points from the polygon.
     ///
-    /// The 2D cross product `(j − i) × (k − i)` has units of area
-    /// (`length²`), so the natural relative tolerance is
-    /// `1e-9 · bbox_scale²`. The previous implementation used
-    /// `eps² = (1e-9 · bbox_scale)²`, which is nine orders of magnitude
-    /// tighter than intended and silently retained near-collinear
-    /// vertices that should have been simplified.
+    /// Tests collinearity relative to the local adjacent edge lengths
+    /// (`|sin θ| <= 1e-8` with non-negative forward dot product), so small
+    /// valid cells inside a large bounding box (or in sub-unit boxes) keep
+    /// their genuine corners while near-collinear midpoints are removed.
     fn simplify(&self, p: Option<Vec<f64>>) -> Option<Vec<f64>> {
         let mut p = p?;
         if p.len() > 4 {
-            let bbox = self.bbox_scale();
-            let area_eps = bbox * bbox * 1e-9;
             let mut i = 0;
             while i < p.len() && p.len() > 4 {
                 let j = (i + 2) % p.len();
                 let k = (i + 4) % p.len();
-                // 2D cross product for collinearity (axis-aligned or diagonal)
-                let cross =
-                    (p[j] - p[i]) * (p[k + 1] - p[i + 1]) - (p[j + 1] - p[i + 1]) * (p[k] - p[i]);
-                if cross.abs() <= area_eps {
+                let dx1 = p[j] - p[i];
+                let dy1 = p[j + 1] - p[i + 1];
+                let dx2 = p[k] - p[j];
+                let dy2 = p[k + 1] - p[j + 1];
+                let cross = dx1 * dy2 - dy1 * dx2;
+                let dot = dx1 * dx2 + dy1 * dy2;
+                let len1_sq = dx1 * dx1 + dy1 * dy1;
+                let len2_sq = dx2 * dx2 + dy2 * dy2;
+                let is_degenerate = len1_sq == 0.0 || len2_sq == 0.0;
+                let is_collinear_forward = dot >= 0.0 && cross * cross <= 1e-16 * len1_sq * len2_sq;
+                if is_degenerate || is_collinear_forward {
                     p.remove(j + 1);
                     p.remove(j);
                     if i >= 2 {

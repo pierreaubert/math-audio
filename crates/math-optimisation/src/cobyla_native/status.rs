@@ -150,7 +150,7 @@ where
                 } else if ub_i - x[i] > x[i] - lb_i {
                     r = 0.5 * (ub_i - x[i]);
                 } else {
-                    r = 0.5 * (x[i] - lb_i);
+                    r = -0.5 * (x[i] - lb_i);
                 }
             }
             r
@@ -683,7 +683,7 @@ where
                 // promoted accepted trial points into column `np - 1`).
                 let fbest = datmat[idx2(m, np - 1, mpp)];
                 if fbest < *minf
-                    && stop.ftol_rel > 0.0
+                    && (stop.ftol_rel > 0.0 || stop.ftol_abs > 0.0)
                     && relstop(fbest, *minf, stop.ftol_rel, stop.ftol_abs)
                 {
                     *minf = fbest;
@@ -870,17 +870,11 @@ pub(super) fn trstlp(
                 }
 
                 // L100-L210: add icon to active set if icon > nact.
+                // When nact == n, the nullspace loop below runs 0 times so
+                // tot == 0.0 and execution falls through to the simplex
+                // active-set exchange (deleting an outgoing constraint first).
                 if icon < nact {
                     state = TrLoopState::DeleteFromActive;
-                    continue;
-                }
-                // No room: active set already spans R^n. Any further constraint
-                // is linearly dependent on the current basis, so the trust-region
-                // step from the existing active set is the best feasible solution.
-                // Without this guard, the AddNew path would index `z_ws` and
-                // `zdota` at column/index `n`, which is out of bounds.
-                if nact >= n {
-                    state = TrLoopState::L490Dispatch;
                     continue;
                 }
                 let kk = iact[icon];
@@ -1282,4 +1276,3 @@ pub(super) fn trstlp(
         }
     }
 }
-

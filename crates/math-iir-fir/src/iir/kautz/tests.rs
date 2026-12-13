@@ -613,4 +613,3 @@ fn check_bounds_standalone_reports_worst_points() {
     let report = check_bounds(&bank, &config).expect("check runs");
     assert!(report.passed, "quiet bank must pass");
 }
-

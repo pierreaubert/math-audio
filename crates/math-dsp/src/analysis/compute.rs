@@ -953,8 +953,7 @@ pub(super) fn compute_schroeder_decay(impulse: &[f32]) -> Vec<f32> {
 /// Returns the reverberation time in **seconds** (0.0 when no fit is possible).
 #[must_use]
 pub fn compute_rt60_broadband(impulse: &[f32], sample_rate: f32) -> f32 {
-    estimate_rt60_broadband(impulse, sample_rate)
-        .map_or(0.0, |fit| fit.rt60_seconds)
+    estimate_rt60_broadband(impulse, sample_rate).map_or(0.0, |fit| fit.rt60_seconds)
 }
 
 /// Compute capped broadband clarity relative to the first significant arrival.
@@ -1112,7 +1111,17 @@ pub fn compute_clarity_spectrum(
     let mut band_c80s = Vec::with_capacity(centers.len());
     let mut valid_centers = Vec::with_capacity(centers.len());
 
-    // Time boundaries for clarity calculation
+    // Anchor early/late integration windows to the direct sound arrival
+    // (ISO 3382-1: first sample at >= 1% of absolute peak, matching compute_clarity_broadband).
+    let peak = impulse
+        .iter()
+        .fold(0.0_f32, |acc, &sample| acc.max(sample.abs()));
+    let direct_start = impulse
+        .iter()
+        .position(|&sample| f64::from(sample.abs()) >= f64::from(peak) * 0.01)
+        .unwrap_or(0);
+
+    // Time boundaries for clarity calculation relative to direct arrival
     let samp_50ms = (0.050 * sample_rate) as usize;
     let samp_80ms = (0.080 * sample_rate) as usize;
 
@@ -1148,7 +1157,7 @@ pub fn compute_clarity_spectrum(
         let mut energy_0_80 = 0.0f64;
         let mut energy_80_inf = 0.0f64;
 
-        for (i, &samp) in filtered.iter().enumerate() {
+        for (i, &samp) in filtered[direct_start..].iter().enumerate() {
             let sq = samp * samp;
 
             if i < samp_50ms {
@@ -1245,7 +1254,17 @@ pub(super) fn compute_rt60_clarity_spectra(
     let mut valid_centers = Vec::with_capacity(centers.len());
     let mut fit_summaries = Vec::with_capacity(centers.len());
 
-    // Time boundaries for clarity calculation
+    // Anchor early/late integration windows to the direct sound arrival
+    // (ISO 3382-1: first sample at >= 1% of absolute peak, matching compute_clarity_broadband).
+    let peak = impulse
+        .iter()
+        .fold(0.0_f32, |acc, &sample| acc.max(sample.abs()));
+    let direct_start = impulse
+        .iter()
+        .position(|&sample| f64::from(sample.abs()) >= f64::from(peak) * 0.01)
+        .unwrap_or(0);
+
+    // Time boundaries for clarity calculation relative to direct arrival
     let samp_50ms = (0.050 * sample_rate) as usize;
     let samp_80ms = (0.080 * sample_rate) as usize;
 
@@ -1317,7 +1336,7 @@ pub(super) fn compute_rt60_clarity_spectra(
         let mut energy_0_80 = 0.0f64;
         let mut energy_80_inf = 0.0f64;
 
-        for (i, &samp) in scratch.iter().enumerate() {
+        for (i, &samp) in scratch[direct_start..].iter().enumerate() {
             let sq = samp * samp;
 
             if i < samp_50ms {
@@ -1502,7 +1521,8 @@ pub fn compute_average_response(
         let fa = f0.max(start_freq);
         let fb = f1.min(end_freq);
 
-        if fb <= fa {
+        // Log-frequency integration requires strictly positive frequencies.
+        if fa <= 0.0 || fb <= fa {
             continue;
         }
 
@@ -1510,13 +1530,24 @@ pub fn compute_average_response(
         // weight = log2(fb/fa)
         let weight = (fb / fa).log2();
 
-        // Average magnitude in this segment
-        // We'll use the midpoint value of the segment (or average of endpoints)
-        // If the segment is partially outside start_freq/end_freq, we should interpolate
-        // but for many points simple average of endpoints in the segment is fine.
+        // Interpolate magnitude at clipped endpoints in log-frequency (falling
+        // back to linear frequency only if the unclipped left endpoint is <= 0).
         let m0 = magnitude_db[i];
         let m1 = magnitude_db[i + 1];
-        let avg_m = f32::midpoint(m0, m1);
+        let interp = |f: f32| -> f32 {
+            if f <= f0 {
+                m0
+            } else if f >= f1 {
+                m1
+            } else if f0 > 0.0 && f1 > f0 {
+                let t = (f.ln() - f0.ln()) / (f1.ln() - f0.ln());
+                m0 + t * (m1 - m0)
+            } else {
+                let t = (f - f0) / (f1 - f0);
+                m0 + t * (m1 - m0)
+            }
+        };
+        let avg_m = f32::midpoint(interp(fa), interp(fb));
 
         sum_weighted_db += avg_m * weight;
         sum_weights += weight;
@@ -1597,4 +1628,3 @@ pub fn compute_coherence_from_realizations(
 
     Ok(coherence)
 }
-

@@ -177,7 +177,8 @@ mod tests {
         assert!((fc - 1_000.0).abs() < 1e-9);
 
         let h = 1e-6;
-        let fd = (map.forward_with_deriv(raw + h).0 - map.forward_with_deriv(raw - h).0) / (2.0 * h);
+        let fd =
+            (map.forward_with_deriv(raw + h).0 - map.forward_with_deriv(raw - h).0) / (2.0 * h);
         assert!((dfc - fd).abs() < 1e-5);
     }
 

@@ -1421,4 +1421,3 @@ impl BenchmarkComparison {
         !self.de.success || !self.cmaes.success
     }
 }
-

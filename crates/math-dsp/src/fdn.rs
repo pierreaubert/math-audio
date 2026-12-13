@@ -214,7 +214,11 @@ impl Fdn {
             let pos = self.write_positions[i];
             self.delay_lines[i][pos] = input + self.absorption_state[i];
             let next = pos + 1;
-            self.write_positions[i] = if next == self.delay_lengths[i] { 0 } else { next };
+            self.write_positions[i] = if next == self.delay_lengths[i] {
+                0
+            } else {
+                next
+            };
         }
 
         // Tap outputs (stereo)

@@ -62,4 +62,3 @@ pub(super) fn training_metrics(
     }
     Ok(metrics)
 }
-

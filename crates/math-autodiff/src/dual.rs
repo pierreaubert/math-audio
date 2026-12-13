@@ -179,10 +179,7 @@ impl<T: Scalar, const P: usize> Dual<T, P> {
             eps_s[i] = self.eps[i] * c;
             eps_c[i] = -self.eps[i] * s;
         }
-        (
-            Self { val: s, eps: eps_s },
-            Self { val: c, eps: eps_c },
-        )
+        (Self { val: s, eps: eps_s }, Self { val: c, eps: eps_c })
     }
 
     /// Sine: $\frac{d}{dx}\sin(x) = \cos(x)$.

@@ -43,7 +43,8 @@ fn peak_close_to_nyquist_matches_high_precision_reference() {
     peq.param[[0, 0, 0]] = 2399.0_f64.ln();
     peq.param[[0, 1, 0]] = 19.5_f64.ln();
     peq.param[[0, 2, 0]] = 12.0;
-    let coeffs = Biquad::<f64>::new(BiquadFilterType::Peak, 23_990.0, 48_000.0, 19.5, 12.0).coefficients();
+    let coeffs =
+        Biquad::<f64>::new(BiquadFilterType::Peak, 23_990.0, 48_000.0, 19.5, 12.0).coefficients();
     assert!(coeffs.a1 * coeffs.a1 < 4.0 * coeffs.a2);
     let pole_radius = coeffs.a2.sqrt();
     assert!(pole_radius < 1.0);

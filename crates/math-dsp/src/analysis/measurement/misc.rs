@@ -403,4 +403,3 @@ pub fn correct_clock_drift(
     }
     Ok(corrected)
 }
-

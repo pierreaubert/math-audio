@@ -117,4 +117,3 @@ pub(super) fn chebyshev_5_ad2(x: f64) -> f64 {
     let z = x.tanh();
     tanh_ad2(x) - 2.0 * x + 2.0 * z + (4.0 / 3.0) * z.powi(3)
 }
-

@@ -451,7 +451,7 @@ fn validate_dimension(name: &str, dim: usize) -> Result<(), String> {
         }
     } else if dim == 0 || (matches!(name, "rosenbrock" | "brown") && dim < 2) {
         return Err(format!("{name} does not support {dim} dimensions"));
-    } else if name == "powell" && dim % 4 != 0 {
+    } else if name == "powell" && !dim.is_multiple_of(4) {
         return Err(format!(
             "powell requires a positive multiple of 4 dimensions; got {dim}"
         ));

@@ -45,4 +45,3 @@ impl std::fmt::Debug for CmaEsReport {
             .finish()
     }
 }
-

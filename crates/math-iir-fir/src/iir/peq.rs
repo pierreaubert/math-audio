@@ -8,18 +8,18 @@
 use super::biquad::{Biquad, BiquadFilterType, Peq};
 use crate::{DEFAULT_Q_HIGH_LOW_PASS, q2bw};
 use base64::{Engine as _, engine::general_purpose};
-use byteorder::{BigEndian, WriteBytesExt};
-use ndarray::Array1;
-use std::f64::consts::PI;
-pub use misc::*;
-pub use types::*;
 use biquad::biquad_to_apple_type;
 use biquad::biquad_to_rme_type;
+use byteorder::{BigEndian, WriteBytesExt};
 use consts::K_AUNBANDEQ_PARAM_BANDWIDTH;
 use consts::K_AUNBANDEQ_PARAM_BYPASS_BAND;
 use consts::K_AUNBANDEQ_PARAM_FILTER_TYPE;
 use consts::K_AUNBANDEQ_PARAM_FREQUENCY;
 use consts::K_AUNBANDEQ_PARAM_GAIN;
+pub use misc::*;
+use ndarray::Array1;
+use std::f64::consts::PI;
+pub use types::*;
 
 mod biquad;
 mod consts;
@@ -137,41 +137,32 @@ pub fn peq_loudness_gain(peq: &Peq, weighting: &str) -> f64 {
     // Get PEQ frequency response in dB
     let peq_response_db = peq_spl(freq, peq);
 
-    // Apply perceptual weighting
-    let weighted_change: f64 = freq
-        .iter()
-        .zip(peq_response_db.iter())
-        .map(|(f, peq_db)| {
-            let weight_db = match weighting {
-                "a" => a_weighting_db(*f),
-                "k" => k_weighting_db(*f),
-                _ => 0.0, // No weighting
-            };
+    // Apply perceptual weighting: E_ratio = sum(W_i^2 |H(f_i)|^2) / sum(W_i^2).
+    let mut weight_energy = 0.0_f64;
+    let mut weighted_after = 0.0_f64;
+    for (f, peq_db) in freq.iter().zip(peq_response_db.iter()) {
+        let weight_db = match weighting {
+            "a" => a_weighting_db(*f),
+            "k" => k_weighting_db(*f),
+            _ => 0.0, // No weighting
+        };
 
-            // Convert to linear domain for integration
-            // Original: 10^(weight/20)
-            // After PEQ: 10^((weight + peq)/20)
-            // Ratio: 10^(peq/20)
+        let weight_sq = 10.0_f64.powf(weight_db / 10.0);
+        let peq_power = 10.0_f64.powf(*peq_db / 10.0);
 
-            let weight_linear = 10.0_f64.powf(weight_db / 20.0);
-            let peq_ratio = 10.0_f64.powf(*peq_db / 20.0);
+        weight_energy += weight_sq;
+        weighted_after += weight_sq * peq_power;
+    }
 
-            // Weighted energy change
-            weight_linear * weight_linear * (peq_ratio * peq_ratio - 1.0)
-        })
-        .sum();
-
-    // Average weighted energy change across frequency
-    let avg_energy_change = weighted_change / freq.len() as f64;
-
-    // Convert back to dB (half because we squared for energy)
-    // Negative because we want to compensate (reduce if PEQ increases loudness)
-    // Guard: if total energy is zero or negative (extreme filter combinations),
-    // clamp to a small positive value to avoid NaN from log10()
-    let energy = (1.0 + avg_energy_change).max(f64::MIN_POSITIVE);
+    // Ratio of post-PEQ to pre-PEQ weighted energy; clamp to avoid log10(0).
+    let energy = if weight_energy > 0.0 {
+        (weighted_after / weight_energy).max(f64::MIN_POSITIVE)
+    } else {
+        1.0
+    };
     let loudness_change_db = 10.0 * energy.log10();
 
-    // Clamp to ±60dB — beyond this the filter config is pathological
+    // Negative to compensate (reduce if PEQ increases loudness), clamped to ±60 dB.
     (-loudness_change_db).clamp(-60.0, 60.0)
 }
 
@@ -652,9 +643,7 @@ pub fn peq_format_rme_room(left: &Peq, right: &Peq) -> String {
     lines.push("    <Params>".to_string());
     lines.push("\t<val e=\"REQ Delay\" v=\"0.00,\"/>".to_string());
     process_channel(&left_constrained, &mut lines);
-    lines.push(format!(
-        "\t<val e=\"REQ Chan Gain\" v=\"{preamp_gain},\"/>"
-    ));
+    lines.push(format!("\t<val e=\"REQ Chan Gain\" v=\"{preamp_gain},\"/>"));
     lines.push("    </Params>".to_string());
     lines.push("  </Room EQ L>".to_string());
 
@@ -667,9 +656,7 @@ pub fn peq_format_rme_room(left: &Peq, right: &Peq) -> String {
     } else {
         process_channel(&right_constrained, &mut lines);
     }
-    lines.push(format!(
-        "\t<val e=\"REQ Chan Gain\" v=\"{preamp_gain},\"/>"
-    ));
+    lines.push(format!("\t<val e=\"REQ Chan Gain\" v=\"{preamp_gain},\"/>"));
     lines.push("    </Params>".to_string());
     lines.push("  </Room EQ R>".to_string());
 
@@ -1138,4 +1125,3 @@ pub fn peq_format_roon(comment: &str, peq: &Peq) -> String {
 }}"#
     )
 }
-

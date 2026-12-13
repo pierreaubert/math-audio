@@ -61,9 +61,7 @@ pub use metrics::{
     analyze_iso3382_bands_with_contexts, analyze_iso3382_with_workspace, estimate_noise_cutoff,
     schroeder_curve,
 };
-pub use multi_slope::{
-    DecaySlope, MultiSlopeConfig, MultiSlopeResult, estimate_multi_slope_decay,
-};
+pub use multi_slope::{DecaySlope, MultiSlopeConfig, MultiSlopeResult, estimate_multi_slope_decay};
 pub use types::{RirSegment, SsirResult};
 
 pub mod bands;

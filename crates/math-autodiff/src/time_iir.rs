@@ -82,7 +82,11 @@ pub fn biquad_backward_tdf2<T: Scalar>(
     coeffs: BiquadCoeffs<T>,
     grad_final_state: [T; 2],
 ) -> BiquadGrads<T> {
-    assert_eq!(x.len(), y.len(), "biquad_backward_tdf2: x/y length mismatch");
+    assert_eq!(
+        x.len(),
+        y.len(),
+        "biquad_backward_tdf2: x/y length mismatch"
+    );
     assert_eq!(
         x.len(),
         grad_y.len(),
@@ -289,7 +293,11 @@ fn affine_prefix_scan_in_place<T: Scalar>(elems: &mut Vec<(T, T)>) {
 /// Panics if `a.len() != b.len()`.
 #[must_use]
 pub fn ltv_one_pole_forward<T: Scalar>(a: &[T], b: &[T], s0: T) -> Vec<T> {
-    assert_eq!(a.len(), b.len(), "ltv_one_pole_forward: a/b length mismatch");
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "ltv_one_pole_forward: a/b length mismatch"
+    );
     let n = a.len();
     if n == 0 {
         return Vec::new();

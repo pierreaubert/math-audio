@@ -57,4 +57,3 @@ pub(super) fn validate_oversample_factor(oversample_factor: usize) -> Result<(),
         Err(SpectralError::InvalidOversampleFactor(oversample_factor))
     }
 }
-

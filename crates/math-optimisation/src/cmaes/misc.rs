@@ -108,4 +108,3 @@ pub(super) fn symmetrise_and_regularise(c: &mut DMatrix<f64>) {
         c[(i, i)] = c[(i, i)].max(1e-30);
     }
 }
-

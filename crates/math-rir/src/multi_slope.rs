@@ -310,8 +310,14 @@ mod tests {
         let mut state: u64 = 0x1234_5678_9abc_def0;
         for i in 0..n {
             // Deterministic LCG bipolar sign for zero-mean carrier with exact envelope.
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let sign = if (state >> 63) == 0 { 1.0_f64 } else { -1.0_f64 };
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let sign = if (state >> 63) == 0 {
+                1.0_f64
+            } else {
+                -1.0_f64
+            };
             let t = i as f64 / fs;
             let e_inst = 0.70 * rate1 * (-rate1 * t).exp()
                 + 0.28 * rate2 * (-rate2 * t).exp()

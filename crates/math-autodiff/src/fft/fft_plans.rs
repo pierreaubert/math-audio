@@ -15,9 +15,11 @@ pub struct FftPlans<T: realfft::FftNum> {
     pub(super) inverse: Arc<dyn ComplexToReal<T>>,
 }
 
-pub(super) static FFT_PLAN_CACHE_F32: OnceLock<Mutex<HashMap<usize, Arc<FftPlans<f32>>>>> = OnceLock::new();
+pub(super) static FFT_PLAN_CACHE_F32: OnceLock<Mutex<HashMap<usize, Arc<FftPlans<f32>>>>> =
+    OnceLock::new();
 
-pub(super) static FFT_PLAN_CACHE_F64: OnceLock<Mutex<HashMap<usize, Arc<FftPlans<f64>>>>> = OnceLock::new();
+pub(super) static FFT_PLAN_CACHE_F64: OnceLock<Mutex<HashMap<usize, Arc<FftPlans<f64>>>>> =
+    OnceLock::new();
 
 impl<T: realfft::FftNum> FftPlans<T> {
     pub(super) fn new(nfft: usize) -> Self {
@@ -34,4 +36,3 @@ impl<T: realfft::FftNum> fmt::Debug for FftPlans<T> {
         formatter.write_str("FftPlans")
     }
 }
-

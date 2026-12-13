@@ -35,4 +35,3 @@ pub(super) fn noon_reference_gain(values: ToneStackValues, sample_rate: f64) -> 
     let gain = (re * re + im * im).sqrt();
     (gain.is_finite() && gain > 0.0).then_some(gain)
 }
-

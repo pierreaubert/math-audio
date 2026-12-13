@@ -130,11 +130,14 @@ impl Delaunay {
 
         // Check for collinear points
         if hull.len() > 2 && is_collinear(&tri.triangles, &points) {
+            // Normalize -0.0 to +0.0 before total_cmp so sorting agrees with `==`
+            // and preserves the lowest original index among coincident duplicates.
+            let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
             let mut col: Vec<usize> = (0..n).collect();
             col.sort_by(|&i, &j| {
-                points[2 * i]
-                    .total_cmp(&points[2 * j])
-                    .then(points[2 * i + 1].total_cmp(&points[2 * j + 1]))
+                norm(points[2 * i])
+                    .total_cmp(&norm(points[2 * j]))
+                    .then(norm(points[2 * i + 1]).total_cmp(&norm(points[2 * j + 1])))
             });
             collinear_vec = col;
 
@@ -265,13 +268,27 @@ impl Delaunay {
 
     pub fn neighbors(&self, i: usize) -> Vec<usize> {
         let mut result = Vec::new();
+        if i >= self.len() {
+            return result;
+        }
         if !self.collinear.is_empty() {
-            if let Some(l) = self.collinear.iter().position(|&c| c == i) {
-                if l > 0 {
-                    result.push(self.collinear[l - 1]);
+            // Deduplicate coincident sites along the line, keeping the first
+            // index at each distinct coordinate (matching strip_cell_polygon).
+            let mut unique: Vec<usize> = Vec::new();
+            for &c in &self.collinear {
+                if unique
+                    .last()
+                    .is_none_or(|&last| self.point(last) != self.point(c))
+                {
+                    unique.push(c);
                 }
-                if l < self.collinear.len() - 1 {
-                    result.push(self.collinear[l + 1]);
+            }
+            if let Some(l) = unique.iter().position(|&c| c == i) {
+                if l > 0 {
+                    result.push(unique[l - 1]);
+                }
+                if l + 1 < unique.len() {
+                    result.push(unique[l + 1]);
                 }
             }
             return result;
@@ -282,7 +299,11 @@ impl Delaunay {
         }
         let mut e = e0;
         loop {
-            result.push(self.triangles[e]);
+            let v = self.triangles[e];
+            if v == NO_EDGE || v >= self.len() {
+                return result;
+            }
+            result.push(v);
             e = if e % 3 == 2 { e - 2 } else { e + 1 };
             if self.triangles[e] != i {
                 return result;
@@ -348,6 +369,26 @@ impl Delaunay {
         if i >= self.len() {
             return NO_EDGE;
         }
+        if !self.collinear.is_empty() {
+            // For collinear inputs, walk exact along-line unique neighbors rather
+            // than the jittered triangulation (which can reorder closely-spaced
+            // points and disconnect true neighbors).
+            let pi = self.point(i);
+            if let Some(canon) = (0..i).find(|&j| self.point(j) == pi) {
+                return canon;
+            }
+            let mut c = i;
+            let mut dc = (x - pi.0).powi(2) + (y - pi.1).powi(2);
+            for nb in self.neighbors(i) {
+                let p = self.point(nb);
+                let dt = (x - p.0).powi(2) + (y - p.1).powi(2);
+                if dt < dc {
+                    dc = dt;
+                    c = nb;
+                }
+            }
+            return c;
+        }
         if self.inedges[i] == NO_EDGE {
             return (i + 1) % self.len();
         }
@@ -357,6 +398,9 @@ impl Delaunay {
         let mut e = e0;
         loop {
             let t = self.triangles[e];
+            if t == NO_EDGE || t >= self.len() {
+                break;
+            }
             let dt = (x - self.points[t * 2]).powi(2) + (y - self.points[t * 2 + 1]).powi(2);
             if dt < dc {
                 dc = dt;
@@ -430,16 +474,16 @@ impl Delaunay {
         let ab = (dx * ey - dy * ex) * 2.0;
         let bl = dx * dx + dy * dy;
         let cl = ex * ex + ey * ey;
-        // Translation-invariant scale: sum of squared edge lengths from
-        // vertex 1. The previous absolute-coordinate scale (max |x_i|,
-        // |y_i|) inflated the threshold for valid triangles far from the
-        // origin and substituted the centroid for non-degenerate
-        // triangles.
-        let scale_sq = bl + cl;
+        let fx = x3 - x2;
+        let fy = y3 - y2;
+        let dl = fx * fx + fy * fy;
+        // Translation- and permutation-invariant scale: average squared edge length.
+        let scale_sq = (bl + cl + dl) / 3.0;
         let scale_sq = if scale_sq > 0.0 { scale_sq } else { 1.0 };
-        // `ab` is twice the signed area, compare to a relative area
-        // threshold (units of length²).
-        let threshold = 1e-9 * scale_sq;
+        // `ab` is twice the signed area. Only fall back to centroid when truly
+        // degenerate near machine precision, so valid thin triangles (which pass
+        // `is_collinear` at 1e-10) retain their exact circumcenter.
+        let threshold = 1e-14 * scale_sq;
         if ab.abs() < threshold {
             ((x1 + x2 + x3) / 3.0, (y1 + y2 + y3) / 3.0)
         } else {

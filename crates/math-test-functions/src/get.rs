@@ -133,8 +133,9 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
             global_minima: vec![(vec![5.0, 0.0], -25.0)],
             inequality_constraints: vec![binh_korn_constraint1, binh_korn_constraint2],
             equality_constraints: vec![],
-            description: "Binh-Korn constraints: (x1-5)^2 + x2^2 <= 25 and (x1-8)^2 + (x2+3)^2 >= 7.7"
-                .to_string(),
+            description:
+                "Binh-Korn constraints: (x1-5)^2 + x2^2 <= 25 and (x1-8)^2 + (x2+3)^2 >= 7.7"
+                    .to_string(),
             multimodal: false,
             dimensions: vec![2],
         },
@@ -1470,7 +1471,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "rosenbrock_disk_constraint".to_string(),
             bounds: vec![(-1.5, 1.5); 2],
-            global_minima: vec![(vec![1.0, 1.0], 0.0)],
+            global_minima: vec![(vec![0.0, 0.0], -2.0)],
             inequality_constraints: vec![rosenbrock_disk_constraint],
             equality_constraints: vec![],
             description: "Disk constraint: x^2 + y^2 <= 2".to_string(),
@@ -1797,7 +1798,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         "xin_she_yang_n1".to_string(),
         FunctionMetadata {
             name: "xin_she_yang_n1".to_string(),
-            bounds: vec![(-2.0 * std::f64::consts::PI, 2.0 * std::f64::consts::PI); 2],
+            bounds: vec![(-5.0, 5.0); 2],
             global_minima: vec![(vec![0.0, 0.0], 0.0)],
             inequality_constraints: vec![],
             equality_constraints: vec![],
@@ -2100,9 +2101,7 @@ mod tests {
 
                     println!("  ✓ {func_name} passed with error {error:.2e}");
                 } else {
-                    println!(
-                        "  ⚠ Skipped {func_name} (not implemented in test dispatcher)"
-                    );
+                    println!("  ⚠ Skipped {func_name} (not implemented in test dispatcher)");
                 }
             }
         }
@@ -2402,7 +2401,8 @@ mod tests {
                             meta.bounds.len()
                         );
                         // Only fail if the mismatch is severe (not just 2D vs 4D for example)
-                        assert!(location.len() <= meta.bounds.len() * 2, 
+                        assert!(
+                            location.len() <= meta.bounds.len() * 2,
                             "Function {} has severe dimension mismatch: {} vs bounds {}",
                             name,
                             location.len(),
@@ -2416,4 +2416,3 @@ mod tests {
         println!("✓ All {} functions have complete metadata", metadata.len());
     }
 }
-

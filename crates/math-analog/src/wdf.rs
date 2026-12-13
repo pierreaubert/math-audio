@@ -43,9 +43,7 @@ pub struct WdfResistor {
 impl WdfResistor {
     #[must_use]
     pub fn new(r_ohm: f64) -> Self {
-        Self {
-            r: r_ohm.max(1e-9),
-        }
+        Self { r: r_ohm.max(1e-9) }
     }
 
     pub fn set_resistance(&mut self, r_ohm: f64) {

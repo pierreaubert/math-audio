@@ -33,4 +33,3 @@ pub(super) fn loudness_freq_grid() -> &'static Array1<f64> {
         )
     })
 }
-

@@ -5,15 +5,15 @@
 
 use crate::error::{FirError, FirResult};
 use crate::traits::{FilterFloat, lit};
-use ndarray::Array1;
-use std::fmt;
-pub use fir_filter_type::*;
-pub use types::*;
-pub use window_type::*;
 use design::design_fir_bandpass;
 use design::design_fir_bandstop;
 use design::design_fir_highpass;
 use design::design_fir_lowpass;
+pub use fir_filter_type::*;
+use ndarray::Array1;
+use std::fmt;
+pub use types::*;
+pub use window_type::*;
 
 mod design;
 mod fir_filter_type;
@@ -589,7 +589,9 @@ impl<T: FilterFloat> Fir<T> {
         // SAFETY: caller verified `T` is `f64`. All pointer accesses are within
         // the `coeffs`/`state` slices, and NEON is available on this target.
         unsafe {
-            use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vextq_f64, vfmaq_f64, vaddq_f64, vgetq_lane_f64};
+            use std::arch::aarch64::{
+                vaddq_f64, vdupq_n_f64, vextq_f64, vfmaq_f64, vgetq_lane_f64, vld1q_f64,
+            };
 
             let coeffs_ptr = self.coeffs.as_ptr().cast::<f64>();
             let state_ptr = self.state.as_ptr().cast::<f64>();
@@ -750,7 +752,10 @@ impl<T: FilterFloat> Fir<T> {
         // SAFETY: caller verified `T` is `f64`. All pointer accesses are within
         // the `coeffs`/`state` slices, and NEON is available on this target.
         unsafe {
-            use std::arch::aarch64::{vdupq_n_f64, vld1q_f64_x2, vld1q_f64, vaddq_f64, vextq_f64, vfmaq_f64, vgetq_lane_f64};
+            use std::arch::aarch64::{
+                vaddq_f64, vdupq_n_f64, vextq_f64, vfmaq_f64, vgetq_lane_f64, vld1q_f64,
+                vld1q_f64_x2,
+            };
 
             let coeffs_ptr = self.coeffs.as_ptr().cast::<f64>();
             let state_ptr = self.state.as_ptr().cast::<f64>();
@@ -1031,9 +1036,7 @@ impl<T: FilterFloat> Fir<T> {
     unsafe fn process_block_symmetric_f32_neon(&mut self, samples: &mut [T]) {
         // SAFETY: caller verified `T` is `f32` and NEON is enabled.
         unsafe {
-            use std::arch::aarch64::{
-                vaddq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vst1q_f32,
-            };
+            use std::arch::aarch64::{vaddq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vst1q_f32};
 
             let n_taps = self.coeffs.len();
             let len = samples.len();
@@ -1119,7 +1122,10 @@ impl<T: FilterFloat> Fir<T> {
         // accesses stay within `coeffs`/`state`/`samples`/`scratch`, and this
         // function is compiled with NEON enabled.
         unsafe {
-            use std::arch::aarch64::{vdupq_n_f64, vld1q_f64, vld1q_f64_x4, vaddq_f64, vfmaq_laneq_f64, vfmaq_f64, vst1q_f64};
+            use std::arch::aarch64::{
+                vaddq_f64, vdupq_n_f64, vfmaq_f64, vfmaq_laneq_f64, vld1q_f64, vld1q_f64_x4,
+                vst1q_f64,
+            };
 
             let n_taps = self.coeffs.len();
             let len = samples.len();
@@ -1404,4 +1410,3 @@ pub fn fir_bank_preamp_gain<T: FilterFloat>(fir_bank: &FirBank<T>) -> T {
     // Return negative of max gain (to reduce overall level)
     -max_gain
 }
-

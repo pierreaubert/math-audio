@@ -51,7 +51,13 @@ impl HermiteAdaaTable {
     ///
     /// Panics if `n_intervals == 0` or `x_max <= x_min`.
     #[must_use]
-    pub fn build<F, DF>(x_min: f64, x_max: f64, n_intervals: usize, mut func: F, mut deriv: DF) -> Self
+    pub fn build<F, DF>(
+        x_min: f64,
+        x_max: f64,
+        n_intervals: usize,
+        mut func: F,
+        mut deriv: DF,
+    ) -> Self
     where
         F: FnMut(f64) -> f64,
         DF: FnMut(f64) -> f64,

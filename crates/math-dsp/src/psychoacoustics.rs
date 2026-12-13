@@ -46,15 +46,15 @@ pub const ISO226_FREQS_HZ: [f64; 29] = [
 
 /// Exponent of loudness perception $\alpha_f$ (ISO 226:2023 Table 1).
 const ISO226_ALPHA_F: [f64; 29] = [
-    0.635, 0.602, 0.569, 0.537, 0.509, 0.482, 0.456, 0.433, 0.412, 0.391, 0.373, 0.355, 0.339,
-    0.324, 0.311, 0.298, 0.286, 0.276, 0.267, 0.259, 0.253, 0.250, 0.246, 0.244, 0.243, 0.243,
-    0.243, 0.242, 0.242,
+    0.635, 0.602, 0.569, 0.537, 0.509, 0.482, 0.456, 0.433, 0.412, 0.391, 0.373, 0.357, 0.343,
+    0.330, 0.320, 0.311, 0.303, 0.300, 0.295, 0.292, 0.290, 0.290, 0.289, 0.289, 0.289, 0.293,
+    0.303, 0.323, 0.354,
 ];
 
 /// Linear transfer function normalized at 1 kHz, $L_U$ (dB, ISO 226:2023 Table 1).
 const ISO226_L_U_DB: [f64; 29] = [
-    -31.5, -27.2, -23.1, -19.3, -16.1, -13.1, -10.4, -8.2, -6.3, -4.6, -3.2, -2.1, -1.2, -0.5,
-    0.0, 0.4, 0.5, 0.0, -2.7, -4.2, -1.2, 1.4, 2.3, 1.0, -2.3, -7.2, -11.2, -10.9, -3.5,
+    -31.5, -27.2, -23.1, -19.3, -16.1, -13.1, -10.4, -8.2, -6.3, -4.6, -3.2, -2.1, -1.2, -0.5, 0.0,
+    0.4, 0.5, 0.0, -2.7, -4.2, -1.2, 1.4, 2.3, 1.0, -2.3, -7.2, -11.2, -10.9, -3.5,
 ];
 
 /// Free-field threshold of hearing in quiet $T_f$ (dB SPL, ISO 226:2023 Table 1).
@@ -107,14 +107,12 @@ pub fn iso226_spl_for_phon(freq_hz: f64, phon: f64) -> f64 {
     let alpha_f = interp_iso226(&ISO226_ALPHA_F, freq_hz);
     let l_u = interp_iso226(&ISO226_L_U_DB, freq_hz);
     let t_f = iso226_hearing_threshold_db(freq_hz);
-    const ALPHA_R: f64 = 0.276;
-    const T_R: f64 = 2.4;
-    let term_ref = 10.0_f64.powf(ALPHA_R * (ln_clamped - 94.0) / 10.0);
-    let term_thr_ref = 10.0_f64.powf(ALPHA_R * (T_R - 94.0) / 10.0);
-    let loudness_excess = (term_ref - term_thr_ref).max(0.0);
-    let term_thr_f = 10.0_f64.powf(alpha_f * (t_f + l_u - 94.0) / 10.0);
-    let a_f = loudness_excess + term_thr_f;
-    (10.0 / alpha_f) * a_f.max(1e-30).log10() - l_u + 94.0
+    // ISO 226:2023 Formula (1) with reference 1 kHz parameters (alpha_r = 0.300, T_r = 2.4 dB).
+    let ref_factor = 4.0e-10_f64.powf(0.3 - alpha_f);
+    let loudness_excess = (10.0_f64.powf(0.03 * ln_clamped) - 10.0_f64.powf(0.072)).max(0.0);
+    let term_thr_f = 10.0_f64.powf(alpha_f * (t_f + l_u) / 10.0);
+    let a_f = ref_factor * loudness_excess + term_thr_f;
+    (10.0 / alpha_f) * a_f.max(1e-30).log10() - l_u
 }
 
 /// Approximate Long-Term Average Speech/Music Spectrum (LTASS, dB relative to 500 Hz)
@@ -202,18 +200,23 @@ pub fn hz_to_bark(f: f64) -> f64 {
 
 /// Convert Bark scale value back to Hz using Newton-Raphson iteration.
 pub fn bark_to_hz(z: f64) -> f64 {
-    let mut f = 600.0 * z.sinh() / 7.0;
-    f = f.clamp(1.0, 25000.0);
-    for _ in 0..5 {
+    if !z.is_finite() || z <= 0.0 {
+        return 0.0;
+    }
+    let mut f = (600.0 * (z / 6.0).sinh()).clamp(0.0, 25000.0);
+    for _ in 0..16 {
         let z_est = hz_to_bark(f);
         let err = z_est - z;
-        let delta = f * 1e-6 + 0.01;
-        let dz_df = (hz_to_bark(f + delta) - z_est) / delta;
+        if err.abs() < 1e-12 {
+            break;
+        }
+        let u = 0.00076 * f;
+        let v = f / 7500.0;
+        let dz_df = 13.0 * 0.00076 / (1.0 + u * u) + 7.0 * (v / 7500.0) / (1.0 + v.powi(4));
         if dz_df.abs() < 1e-15 {
             break;
         }
-        f -= err / dz_df;
-        f = f.clamp(1.0, 25000.0);
+        f = (f - err / dz_df).clamp(0.0, 25000.0);
     }
     f
 }
@@ -433,11 +436,7 @@ fn specific_loudness_from_band_levels(band_levels: [f64; 24]) -> [f64; 24] {
         let s_up = (24.0 + 230.0 / fc - 0.2 * l_src).clamp(5.0, 30.0);
         for (dst, slot) in excitation_lin.iter_mut().enumerate() {
             let dz = dst as f64 - src as f64;
-            let atten = if dz < 0.0 {
-                -dz * s_down
-            } else {
-                dz * s_up
-            };
+            let atten = if dz < 0.0 { -dz * s_down } else { dz * s_up };
             let contrib_db = l_src - atten;
             if contrib_db > -100.0 {
                 *slot += 10.0_f64.powf(contrib_db / 10.0);
@@ -739,11 +738,12 @@ mod tests {
 
     #[test]
     fn b12_threshold_13_5khz_and_broadband_anchor_are_fixed() {
-        assert!(
-            THRESHOLD_IN_QUIET[23] < 25.0,
-            "13.5 kHz hearing threshold must follow ISO 226 (~16.5 dB), got {}",
-            THRESHOLD_IN_QUIET[23]
-        );
+        const {
+            assert!(
+                THRESHOLD_IN_QUIET[23] < 25.0,
+                "13.5 kHz hearing threshold must follow ISO 226 (~16.5 dB)",
+            );
+        }
         // Single-bin 1 kHz notch must not shift broadband loudness by several phons.
         let freqs: Vec<f64> = (0..256)
             .map(|i| 20.0 * (20_000.0_f64 / 20.0).powf(i as f64 / 255.0))

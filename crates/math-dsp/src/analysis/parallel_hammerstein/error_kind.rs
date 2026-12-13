@@ -284,4 +284,3 @@ pub(super) fn zeroed_vec(length: usize, max_bytes: usize) -> Result<Vec<f64>, Po
     values.resize(length, 0.0);
     Ok(values)
 }
-

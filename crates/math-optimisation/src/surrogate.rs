@@ -445,11 +445,7 @@ mod tests {
     fn fit_and_fit_auto_sanitize_infinite_targets() {
         let xs = sample_2d(11, 20);
         let mut ys: Vec<f64> = xs.iter().map(smooth_2d).collect();
-        let finite_max = ys
-            .iter()
-            .skip(2)
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
+        let finite_max = ys.iter().skip(2).copied().fold(f64::NEG_INFINITY, f64::max);
         // Simulate refused probes returning +Inf.
         ys[0] = f64::INFINITY;
         ys[1] = f64::INFINITY;

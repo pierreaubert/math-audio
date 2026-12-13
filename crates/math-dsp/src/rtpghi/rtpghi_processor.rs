@@ -205,9 +205,7 @@ impl RtpghiProcessor {
             in_heap[k] = true;
         }
 
-        let wrap_pi = |x: f64| {
-            (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI
-        };
+        let wrap_pi = |x: f64| (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
 
         // Integrate phases dynamically from the max-heap frontier
         while let Some(entry) = heap_pop(&mut self.scratch_heap) {

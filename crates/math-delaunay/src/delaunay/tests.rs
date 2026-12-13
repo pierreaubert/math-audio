@@ -778,13 +778,13 @@ fn test_neighbors_interior_vs_hull() {
 
 #[test]
 fn test_neighbors_coincident_or_no_inedge() {
-    // Single point — degenerate handling sets inedge but triangles point to
-    // itself, so neighbors returns [NO_EDGE] (not empty). This is the
-    // existing behavior for the 1-point degenerate case.
+    // Single point has no other site to be adjacent to; returning
+    // delaunator::EMPTY as a fake neighbor index previously caused step()/find()
+    // to panic with integer overflow on `2 * usize::MAX`.
     let d = Delaunay::from_points(&[(5.0, 5.0)]);
     let nbrs = d.neighbors(0);
-    assert_eq!(nbrs.len(), 1);
-    assert_eq!(nbrs[0], delaunator::EMPTY);
+    assert!(nbrs.is_empty());
+    assert_eq!(d.find(5.0, 5.0, 0), 0);
 
     // Two points
     let d2 = Delaunay::from_points(&[(0.0, 0.0), (1.0, 0.0)]);

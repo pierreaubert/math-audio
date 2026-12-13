@@ -64,6 +64,12 @@ permDBeta[x_] := Module[{d = Length[x]},
   ]]
 ];
 ridge[x_] := x[[1]] + 100. Sqrt[Total[Drop[x, 1]^2]];
+(* SFU Schaffer N.2: Sin[x1^2 - x2^2]^2 in numerator (not x1^2 + x2^2). *)
+schafferN2[x_] := 0.5 + (Sin[x[[1]]^2 - x[[2]]^2]^2 - 0.5)/(1. + 0.001 (x[[1]]^2 + x[[2]]^2))^2;
+(* Deterministic unit-weight Xin-She Yang N.1: Sum[|x_i|^i]. *)
+xinSheYangN1[x_] := Total[Table[Abs[x[[i]]]^i, {i, 1, Length[x]}]];
+(* Rosenbrock disk constraint g(x) = x1^2 + x2^2 - 2: minimum -2 at (0, 0). *)
+rosenbrockDiskMin = Minimize[{x1^2 + x2^2 - 2, -1.5 <= x1 <= 1.5, -1.5 <= x2 <= 1.5}, {x1, x2}][[1]];
 
 points = <|
   "sphere_123" -> {1., 2., 3.},
@@ -90,7 +96,11 @@ points = <|
   "perm_d_12" -> {1., 2.},
   "perm_d_21" -> {2., 1.},
   "ridge_m50" -> {-5., 0.},
-  "ridge_12" -> {1., 2.}
+  "ridge_12" -> {1., 2.},
+  "schaffer_n2_11" -> {1., 1.},
+  "schaffer_n2_21" -> {2., 1.},
+  "xsy1_12" -> {1., 2.},
+  "xsy1_m23" -> {-2., 3.}
 |>;
 payload = <|
   "schema_version" -> 1,
@@ -120,7 +130,12 @@ payload = <|
     "perm_d_12" -> N[permDBeta[points["perm_d_12"]], 16],
     "perm_d_21" -> N[permDBeta[points["perm_d_21"]], 16],
     "ridge_m50" -> N[ridge[points["ridge_m50"]], 16],
-    "ridge_12" -> N[ridge[points["ridge_12"]], 16]
+    "ridge_12" -> N[ridge[points["ridge_12"]], 16],
+    "schaffer_n2_11" -> N[schafferN2[points["schaffer_n2_11"]], 16],
+    "schaffer_n2_21" -> N[schafferN2[points["schaffer_n2_21"]], 16],
+    "xsy1_12" -> N[xinSheYangN1[points["xsy1_12"]], 16],
+    "xsy1_m23" -> N[xinSheYangN1[points["xsy1_m23"]], 16],
+    "rosenbrock_disk_min" -> N[rosenbrockDiskMin, 16]
   |>
 |>;
 WriteString[$Output, ExportString[payload, "RawJSON", "Compact" -> True], "\n"];

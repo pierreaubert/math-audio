@@ -65,7 +65,10 @@ impl SynchronizedSweep {
     /// or `approx_duration_s <= 0`.
     #[must_use]
     pub fn new(f1_hz: f64, f2_hz: f64, approx_duration_s: f64, sample_rate: f64) -> Self {
-        assert!(f1_hz > 0.0 && f2_hz > f1_hz, "invalid sweep frequency range");
+        assert!(
+            f1_hz > 0.0 && f2_hz > f1_hz,
+            "invalid sweep frequency range"
+        );
         assert!(
             sample_rate > 2.0 * f2_hz,
             "sample_rate must exceed 2 * f2_hz"
@@ -150,21 +153,41 @@ impl SynchronizedSweep {
         }
         buf[half] = Complex64::new(0.0, 0.0);
 
+        // Even harmonics in sin^k(phi) carry cos(m*phi) = sin(m*phi + pi/2),
+        // which introduces a +j factor on positive frequencies relative to
+        // sin(m*phi). Rotate positive frequencies by -j (negative by +j) for
+        // even orders so their impulse responses are real and zero-phase
+        // rather than Hilbert transforms.
+        let mut buf_even = if max_order >= 2 {
+            let mut even = vec![Complex64::new(0.0, 0.0); n_fft];
+            let neg_j = Complex64::new(0.0, -1.0);
+            for k in 1..half {
+                even[k] = buf[k] * neg_j;
+                even[n_fft - k] = even[k].conj();
+            }
+            ifft.process(&mut even);
+            even
+        } else {
+            Vec::new()
+        };
+
         ifft.process(&mut buf);
         let scale = 1.0 / n_fft as f64;
 
         // Extract each harmonic impulse response h_m at circular lag -round(L * ln(m) * fs).
         let mut harmonics = Vec::with_capacity(max_order);
         for m in 1..=max_order {
+            let src = if m % 2 == 0 { &buf_even } else { &buf };
             let shift_samples = (self.rate_l * (m as f64).ln() * self.sample_rate).round() as usize;
             let start = (n_fft - (shift_samples % n_fft)) % n_fft;
             let mut h_m = Vec::with_capacity(ir_len);
             for i in 0..ir_len {
                 let idx = (start + i) % n_fft;
-                h_m.push(buf[idx].re * scale);
+                h_m.push(src[idx].re * scale);
             }
             harmonics.push(h_m);
         }
+        let _ = &mut buf_even;
         harmonics
     }
 }
@@ -202,7 +225,11 @@ pub fn harmonics_to_monomial_branches(harmonics: &[Vec<f64>]) -> Vec<Vec<f64>> {
             // For odd k: sin^k(phi) = (1/2^(k-1)) sum_{r=0}^{(k-1)/2} (-1)^((k-1)/2 - r) C(k, r) sin((k-2r)phi)
             // For even k: sin^k(phi) = C(k,k/2)/2^k + (1/2^(k-1)) sum_{r=0}^{k/2-1} (-1)^(k/2 - r) C(k, r) cos((k-2r)phi)
             let exp_sign = if k % 2 == 1 {
-                if ((k - 1) / 2 - r) % 2 == 0 { 1.0 } else { -1.0 }
+                if ((k - 1) / 2 - r) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                }
             } else if (k / 2 - r) % 2 == 0 {
                 1.0
             } else {

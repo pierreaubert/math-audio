@@ -69,13 +69,12 @@ impl DualRelease {
         self.prev_gr = gain_reduction_db;
 
         // Fast changes or silence → low sustain; steady active GR → high sustain.
-        let sustained = if gain_reduction_db > Self::ACTIVE_GR_DB
-            && delta < self.steady_delta_threshold
-        {
-            1.0
-        } else {
-            0.0
-        };
+        let sustained =
+            if gain_reduction_db > Self::ACTIVE_GR_DB && delta < self.steady_delta_threshold {
+                1.0
+            } else {
+                0.0
+            };
         self.sustain_tracker = sustained + self.sustain_coeff * (self.sustain_tracker - sustained);
 
         // Blend between fast and slow based on sustain level

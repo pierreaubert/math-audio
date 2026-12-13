@@ -26,12 +26,15 @@ pub fn mean(input: &[f32]) -> f32 {
 /// Optimized geometric mean (from bliss, courtesy of Jacques-Henri Jourdan).
 /// Only works for input of size a multiple of 8, with values in [0, 2^65].
 pub fn geometric_mean(input: &[f32]) -> f32 {
+    if input.is_empty() {
+        return 0.0;
+    }
     assert!(
         input.len().is_multiple_of(8),
         "geometric_mean input length must be a multiple of 8, got {}",
         input.len()
     );
-    let mut exponents: i32 = 0;
+    let mut exponents: i64 = 0;
     let mut mantissas: f64 = 1.;
     for ch in input.as_chunks::<8>().0 {
         let mut m = (ch[0] as f64 * ch[1] as f64) * (ch[2] as f64 * ch[3] as f64);
@@ -40,12 +43,17 @@ pub fn geometric_mean(input: &[f32]) -> f32 {
         if m == 0. {
             return 0.;
         }
-        exponents += (m.to_bits() >> 52) as i32;
-        mantissas *= f64::from_bits((m.to_bits() & 0xFFFFFFFFFFFFF) | 0x3FF0000000000000);
+        let bits = m.to_bits();
+        exponents += (bits >> 52) as i64;
+        mantissas *= f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
+        // Re-normalize mantissas into [1, 2) so large arrays cannot overflow f32 or f64.
+        let mb = mantissas.to_bits();
+        exponents += ((mb >> 52) as i64) - 1023;
+        mantissas = f64::from_bits((mb & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
     }
 
-    let n = input.len() as u32;
-    (((mantissas as f32).log2() + exponents as f32) / n as f32 - (1023. + 500.) / 8.).exp2()
+    let n = input.len() as f64;
+    ((mantissas.log2() + exponents as f64) / n - (1023. + 500.) / 8.).exp2() as f32
 }
 
 /// Count zero-crossings in a signal (Essentia algorithm).

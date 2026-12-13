@@ -95,12 +95,11 @@ pub(super) fn score_candidate(
     let x_norm = normalize(x, bounds);
     let (mean, std) = gp.predict(&x_norm);
     let score = match (acquisition, rng) {
-        (BayesAcquisition::ExpectedImprovement, _) => {
+        (BayesAcquisition::ExpectedImprovement | BayesAcquisition::QExpectedImprovement, _) => {
             expected_improvement(best_y, mean, std, exploration)
         }
         (BayesAcquisition::Thompson, Some(rng)) => mean + std * standard_normal(rng),
-        (BayesAcquisition::QExpectedImprovement | BayesAcquisition::Thompson, None)
-        | (BayesAcquisition::QExpectedImprovement, Some(_)) => mean,
+        (BayesAcquisition::Thompson, None) => mean,
     };
     (score, x.clone())
 }

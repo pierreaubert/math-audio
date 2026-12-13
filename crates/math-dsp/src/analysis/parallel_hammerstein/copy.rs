@@ -40,4 +40,3 @@ pub(super) fn copy_factor_with_capacity_limit(
     copy.extend_from_slice(factor);
     Ok(copy)
 }
-

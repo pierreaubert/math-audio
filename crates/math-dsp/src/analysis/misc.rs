@@ -17,6 +17,9 @@ pub(super) fn generate_log_frequencies(
     min_freq: f32,
     max_freq: f32,
 ) -> Vec<f32> {
+    if num_points == 0 {
+        return Vec::new();
+    }
     if num_points == 1 {
         return vec![(min_freq * max_freq).sqrt()];
     }

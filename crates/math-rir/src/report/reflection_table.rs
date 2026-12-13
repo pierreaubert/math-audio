@@ -342,8 +342,9 @@ pub fn early_reflection_table(
             } else {
                 f64::INFINITY
             };
-            let ripple = if g < 1.0 {
-                20.0 * ((1.0 + g) / (1.0 - g)).log10()
+            let denom = (1.0 - g).abs();
+            let ripple = if denom > 0.0 {
+                20.0 * ((1.0 + g) / denom).log10()
             } else {
                 f64::INFINITY
             };
@@ -537,9 +538,10 @@ mod tests {
     }
 
     #[test]
-    fn hotter_reflection_reports_positive_gain_infinite_ripple() {
-        // Reflection stronger than the direct sound: g > 1 → the comb
-        // formula has a pole, reported as +∞ ripple.
+    fn hotter_reflection_reports_positive_gain_finite_ripple() {
+        // Reflection stronger than direct sound (g = 1.5 > 1): |1 + g e^{-jw dt}|
+        // ranges over [g - 1, 1 + g] = [0.5, 2.5], so ripple = 20*log10(5) ~= 13.98 dB.
+        // Only exact g == 1 has a null (+∞ ripple).
         let sr = 48000.0;
         let rir = synthetic_rir(sr, 480, &[(240, 1.5)]);
         let table = early_reflection_table(&rir, sr, &ReflectionTableConfig::default());
@@ -547,7 +549,7 @@ mod tests {
         let r = &table.reflections[0];
         assert!(r.gain_db > 3.0, "gain_db = {}", r.gain_db);
         assert!(
-            r.comb_ripple_db.is_infinite(),
+            r.comb_ripple_db.is_finite() && (r.comb_ripple_db - 13.98).abs() < 1.5,
             "ripple = {}",
             r.comb_ripple_db
         );

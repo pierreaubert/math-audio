@@ -47,12 +47,16 @@ impl HullFace {
         let p1 = &vertices[v1];
         let p2 = &vertices[v2];
 
-        // Compute normal; reject degenerate zero-area faces.
+        // Compute normal; reject truly degenerate zero-area faces using a
+        // symmetric scale across all three edges so valid slivers are not
+        // dropped asymmetrically.
         let e1 = p1.sub(p0);
         let e2 = p2.sub(p0);
+        let e3 = p2.sub(p1);
         let cross = e1.cross(&e2);
         let mag = cross.magnitude();
-        if mag <= epsilon * e1.magnitude().max(e2.magnitude()) {
+        let max_edge = e1.magnitude().max(e2.magnitude()).max(e3.magnitude());
+        if !mag.is_finite() || mag <= 1e-15 * max_edge * max_edge {
             return None;
         }
         let normal = cross.scale(1.0 / mag);
@@ -312,13 +316,30 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
             continue;
         }
 
-        // Find horizon edges and collect orphaned points
-        find_horizon_optimized(
+        // Expand the visible set into a convex topological disk whose horizon
+        // is a single simple closed cycle and whose cone faces are all valid,
+        // outward-oriented, and convex against adjacent kept faces.
+        let built_valid_cone = refine_visible_and_build_cone_faces(
             &hull_faces,
-            &scratch.visible_face_indices,
-            &mut scratch.edge_to_face,
-            &mut scratch.horizon_edges,
+            active_face_count,
+            face_idx,
+            point_idx,
+            &unique_vertices,
+            &simplex_centroid,
+            relative_eps,
+            &mut scratch,
         );
+        if !built_valid_cone {
+            // Degenerate point within hull tolerance: drop it cleanly without
+            // disturbing the closed manifold.
+            let face = &mut hull_faces[face_idx];
+            face.outside_points.retain(|&p| p != point_idx);
+            if face.furthest_point == Some(point_idx) {
+                face.furthest_point = None;
+                face.furthest_distance = 0.0;
+            }
+            continue;
+        }
 
         // Collect orphaned points from visible faces
         for &face_idx in &scratch.visible_face_indices {
@@ -333,30 +354,6 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
             hull_faces[face_idx].deleted = true;
             hull_faces[face_idx].outside_points.clear(); // Free memory
             active_face_count -= 1;
-        }
-
-        // Create new faces from horizon edges to the new point
-        for edge in &scratch.horizon_edges {
-            // Create face with correct orientation (outward normal).
-            // Degenerate zero-area faces are rejected (skipped).
-            let Some(face1) =
-                HullFace::new(edge.v0, edge.v1, point_idx, &unique_vertices, relative_eps)
-            else {
-                continue;
-            };
-
-            // Check orientation: normal should point away from interior
-            let to_interior = simplex_centroid.sub(&unique_vertices[face1.vertices[0]]);
-            let dot = face1.normal.dot(&to_interior);
-
-            if dot < 0.0 {
-                scratch.new_faces.push(face1);
-            } else if let Some(flipped) =
-                HullFace::new(edge.v1, edge.v0, point_idx, &unique_vertices, relative_eps)
-            {
-                // Flip orientation
-                scratch.new_faces.push(flipped);
-            }
         }
 
         // Reassign orphaned points to new faces first, then existing faces
@@ -635,6 +632,224 @@ fn find_face_with_furthest_point(
     }
 
     result
+}
+
+/// Expand `scratch.visible_face_indices` until the visible patch is a single
+/// connected topological disk whose horizon is a simple closed cycle and every
+/// horizon edge forms a valid, outward-oriented, convex cone face to `point_idx`.
+///
+/// Populates `scratch.new_faces` and returns `true` on success, or returns
+/// `false` if expansion would consume the entire hull (indicating `point_idx`
+/// is degenerate/coplanar and should be discarded without modifying the mesh).
+#[allow(clippy::too_many_arguments)]
+fn refine_visible_and_build_cone_faces(
+    hull_faces: &[HullFace],
+    active_face_count: usize,
+    seed_face_idx: usize,
+    point_idx: usize,
+    vertices: &[Vertex],
+    simplex_centroid: &Vertex,
+    relative_eps: f64,
+    scratch: &mut ScratchBuffers,
+) -> bool {
+    let point = vertices[point_idx];
+    let mut visible_flags = vec![false; hull_faces.len()];
+    for &fi in &scratch.visible_face_indices {
+        visible_flags[fi] = true;
+    }
+    if !visible_flags[seed_face_idx] {
+        visible_flags[seed_face_idx] = true;
+        scratch.visible_face_indices.push(seed_face_idx);
+    }
+
+    let mut horizon_rev: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut adj_faces: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut to_absorb: Vec<usize> = Vec::new();
+
+    for _ in 0..active_face_count {
+        if scratch.visible_face_indices.len() >= active_face_count {
+            return false;
+        }
+
+        find_horizon_optimized(
+            hull_faces,
+            &scratch.visible_face_indices,
+            &mut scratch.edge_to_face,
+            &mut scratch.horizon_edges,
+        );
+        if scratch.horizon_edges.len() < 3 {
+            return false;
+        }
+
+        // Map each reverse directed horizon edge (v1, v0) -> horizon index so
+        // one linear pass over non-visible active faces finds all twins.
+        horizon_rev.clear();
+        for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
+            horizon_rev.insert((e.v1, e.v0), h_idx);
+        }
+        adj_faces.clear();
+        adj_faces.resize(scratch.horizon_edges.len(), None);
+        for (fi, face) in hull_faces.iter().enumerate() {
+            if face.deleted || visible_flags[fi] {
+                continue;
+            }
+            let [a, b, c] = face.vertices;
+            for (u, v, w) in [(a, b, c), (b, c, a), (c, a, b)] {
+                if let Some(&h_idx) = horizon_rev.get(&(u, v)) {
+                    adj_faces[h_idx] = Some((fi, w));
+                }
+            }
+        }
+
+        // Test every horizon edge for convexity, outward orientation, and non-degeneracy.
+        to_absorb.clear();
+        scratch.new_faces.clear();
+        for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
+            let Some((adj_fi, opposite_v)) = adj_faces[h_idx] else {
+                // Should never happen on a closed manifold; fail safely.
+                return false;
+            };
+            // Coplanar or positive-side adjacent face must be merged into visible set.
+            if hull_faces[adj_fi].signed_distance(&point) >= 0.0 {
+                to_absorb.push(adj_fi);
+                continue;
+            }
+            let Some(cone) = HullFace::new(e.v0, e.v1, point_idx, vertices, relative_eps) else {
+                to_absorb.push(adj_fi);
+                continue;
+            };
+            let to_interior = simplex_centroid.sub(&vertices[e.v0]);
+            if cone.normal.dot(&to_interior) >= 0.0 {
+                to_absorb.push(adj_fi);
+                continue;
+            }
+            // Concave ridge: adjacent kept face's third vertex lies outside cone plane.
+            if cone.signed_distance(&vertices[opposite_v]) > relative_eps {
+                to_absorb.push(adj_fi);
+                continue;
+            }
+            scratch.new_faces.push(cone);
+        }
+
+        if !to_absorb.is_empty() {
+            let mut added = false;
+            for &fi in &to_absorb {
+                if !visible_flags[fi] {
+                    visible_flags[fi] = true;
+                    scratch.visible_face_indices.push(fi);
+                    added = true;
+                }
+            }
+            if !added {
+                return false;
+            }
+            continue;
+        }
+
+        // Check topological manifoldness: horizon must be a single simple closed cycle.
+        let mut out_next: HashMap<usize, Vec<usize>> =
+            HashMap::with_capacity(scratch.horizon_edges.len());
+        for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
+            out_next.entry(e.v0).or_default().push(h_idx);
+        }
+
+        // Resolve any pinch vertex (out-degree > 1) by absorbing the best-aligned adjacent face.
+        if let Some((&pinch_v, _)) = out_next.iter().find(|(_, list)| list.len() > 1) {
+            let mut best_adj: Option<(usize, f64)> = None;
+            for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
+                if (e.v0 == pinch_v || e.v1 == pinch_v)
+                    && let Some((adj_fi, _)) = adj_faces[h_idx]
+                    && !visible_flags[adj_fi]
+                {
+                    let sd = hull_faces[adj_fi].signed_distance(&point);
+                    if best_adj.is_none_or(|(_, best_sd)| sd > best_sd) {
+                        best_adj = Some((adj_fi, sd));
+                    }
+                }
+            }
+            if let Some((adj_fi, _)) = best_adj {
+                visible_flags[adj_fi] = true;
+                scratch.visible_face_indices.push(adj_fi);
+                continue;
+            }
+            return false;
+        }
+
+        // Walk the cycle from horizon_edges[0]; if it visits all edges, we have a single loop.
+        let mut visited = 0usize;
+        let mut cur_v = scratch.horizon_edges[0].v0;
+        let start_v = cur_v;
+        while let Some(next_list) = out_next.get(&cur_v) {
+            let h_idx = next_list[0];
+            cur_v = scratch.horizon_edges[h_idx].v1;
+            visited += 1;
+            if cur_v == start_v || visited > scratch.horizon_edges.len() {
+                break;
+            }
+        }
+        if visited == scratch.horizon_edges.len() && cur_v == start_v {
+            debug_assert_eq!(scratch.new_faces.len(), scratch.horizon_edges.len());
+            return true;
+        }
+
+        // Multiple disjoint horizon loops (disconnected visible patch or interior island):
+        // first restrict `visible` to the connected component containing `seed_face_idx`.
+        let mut visible_edge_faces: HashMap<Edge, Vec<usize>> = HashMap::new();
+        for &fi in &scratch.visible_face_indices {
+            let [a, b, c] = hull_faces[fi].vertices;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                visible_edge_faces
+                    .entry(Edge::new(u, v))
+                    .or_default()
+                    .push(fi);
+            }
+        }
+        let mut comp_flags = vec![false; hull_faces.len()];
+        let mut stack = vec![seed_face_idx];
+        comp_flags[seed_face_idx] = true;
+        let mut comp_list = Vec::new();
+        while let Some(fi) = stack.pop() {
+            comp_list.push(fi);
+            let [a, b, c] = hull_faces[fi].vertices;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                if let Some(nbs) = visible_edge_faces.get(&Edge::new(u, v)) {
+                    for &nb in nbs {
+                        if !comp_flags[nb] {
+                            comp_flags[nb] = true;
+                            stack.push(nb);
+                        }
+                    }
+                }
+            }
+        }
+        if comp_list.len() < scratch.visible_face_indices.len() {
+            visible_flags = comp_flags;
+            scratch.visible_face_indices = comp_list;
+            continue;
+        }
+
+        // Connected visible set with an interior non-visible island: absorb the highest-sd
+        // non-visible face bordering the horizon to merge the island.
+        let mut best_adj: Option<(usize, f64)> = None;
+        for adj in &adj_faces {
+            if let Some((adj_fi, _)) = *adj
+                && !visible_flags[adj_fi]
+            {
+                let sd = hull_faces[adj_fi].signed_distance(&point);
+                if best_adj.is_none_or(|(_, best_sd)| sd > best_sd) {
+                    best_adj = Some((adj_fi, sd));
+                }
+            }
+        }
+        if let Some((adj_fi, _)) = best_adj {
+            visible_flags[adj_fi] = true;
+            scratch.visible_face_indices.push(adj_fi);
+            continue;
+        }
+        return false;
+    }
+
+    false
 }
 
 /// Find horizon edges with optimized HashMap usage

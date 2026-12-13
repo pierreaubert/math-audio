@@ -11,7 +11,7 @@ use super::consts::K_AUNBANDEQ_FILTER_TYPE_RESONANT_LOW_PASS;
 #[cfg(test)]
 mod peq_tests {
     use super::super::*;
-    
+
     use ndarray::array;
 
     fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
@@ -1276,4 +1276,3 @@ mod format_tests {
         assert!(rme_str.contains("REQ Band1 Freq"));
     }
 }
-

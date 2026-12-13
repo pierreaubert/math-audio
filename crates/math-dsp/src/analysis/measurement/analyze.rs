@@ -6,9 +6,9 @@ use super::super::plan::plan_fft_inverse;
 use super::super::sweep_lag::estimate_sweep_lag_with_confidence;
 use super::super::types::EssAnalysisResult;
 use super::super::types::LagEstimate;
-use rustfft::num_complex::Complex;
 use super::misc::effective_sweep_duration_seconds;
 use super::misc::extract_log_sweep_harmonic_impulse_responses;
+use rustfft::num_complex::Complex;
 
 /// Run the canonical tail-aware exponential-sine-sweep measurement path.
 ///
@@ -157,4 +157,3 @@ pub fn analyze_log_sweep_recording(
 ) -> Result<EssAnalysisResult, String> {
     analyze_ess_recording(recording, reference, sample_rate, sweep_range)
 }
-

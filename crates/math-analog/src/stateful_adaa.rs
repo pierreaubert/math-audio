@@ -87,25 +87,29 @@ impl StatefulAdaaDiodeClipper {
         let mut v = self.v_prev.clamp(-1.5, 1.5);
         for _ in 0..24 {
             let (f1, i_d, di_dv) = self.diode_f1_i_di(v);
-            let (i_bar, di_bar_dv) = if !self.initialized || (v - self.v_prev).abs() < Self::SECANT_TOL
-            {
-                let v_mid = if self.initialized {
-                    0.5 * (v + self.v_prev)
+            let (i_bar, di_bar_dv) =
+                if !self.initialized || (v - self.v_prev).abs() < Self::SECANT_TOL {
+                    let v_mid = if self.initialized {
+                        0.5 * (v + self.v_prev)
+                    } else {
+                        v
+                    };
+                    let (_, i_mid, di_mid) = self.diode_f1_i_di(v_mid);
+                    let slope = if self.initialized {
+                        0.5 * di_mid
+                    } else {
+                        di_mid
+                    };
+                    (i_mid, slope)
                 } else {
-                    v
+                    let dv = v - self.v_prev;
+                    let sec = (f1 - self.f1_prev) / dv;
+                    // d/dv [(F1(v) - F1(v_prev)) / (v - v_prev)] = (i_d(v) - sec) / dv
+                    let dsec = (i_d - sec) / dv;
+                    // Guard against tiny negative numerical slope near flat regions.
+                    let _ = di_dv;
+                    (sec, dsec.max(0.0))
                 };
-                let (_, i_mid, di_mid) = self.diode_f1_i_di(v_mid);
-                let slope = if self.initialized { 0.5 * di_mid } else { di_mid };
-                (i_mid, slope)
-            } else {
-                let dv = v - self.v_prev;
-                let sec = (f1 - self.f1_prev) / dv;
-                // d/dv [(F1(v) - F1(v_prev)) / (v - v_prev)] = (i_d(v) - sec) / dv
-                let dsec = (i_d - sec) / dv;
-                // Guard against tiny negative numerical slope near flat regions.
-                let _ = di_dv;
-                (sec, dsec.max(0.0))
-            };
 
             let res = g_lin * v + i_bar - rhs;
             if res.abs() < 1e-13 {

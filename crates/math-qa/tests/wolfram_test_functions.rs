@@ -5,8 +5,10 @@
 //! at the known zeros).
 
 use math_audio_test_functions::{
-    ackley, ackley_n2, binh_korn_constraint1, expanded_griewank_rosenbrock, katsuura, levy_n13,
-    perm_d_beta, pinter, rastrigin, ridge, rosenbrock, sphere, xin_she_yang_n3, xin_she_yang_n4,
+    ackley, ackley_n2, binh_korn_constraint1, expanded_griewank_rosenbrock, get_function_metadata,
+    katsuura, levy_n13, perm_d_beta, pinter, rastrigin, ridge, rosenbrock,
+    rosenbrock_disk_constraint, schaffer_n2, sphere, xin_she_yang_n1, xin_she_yang_n3,
+    xin_she_yang_n4,
 };
 use math_qa::{
     QaResult, assert_close_abs, assert_finite_close, emit_result, provenance, reference,
@@ -26,7 +28,13 @@ fn wolfram_test_functions() {
     assert_eq!(ref_json["case"], CASE_ID);
     let values: serde_json::Value = ref_json["values"].clone();
 
-    let cases: [(&str, f64, Option<f64>); 25] = [
+    let meta = get_function_metadata();
+    let rd_meta = meta
+        .get("rosenbrock_disk_constraint")
+        .expect("rosenbrock_disk_constraint metadata");
+    let rd_min_x = Array1::from(rd_meta.global_minima[0].0.clone());
+
+    let cases: [(&str, f64, Option<f64>); 30] = [
         (
             "sphere_123",
             sphere(&Array1::from(vec![1.0, 2.0, 3.0])),
@@ -151,6 +159,31 @@ fn wolfram_test_functions() {
             "ridge_12",
             ridge(&Array1::from(vec![1.0, 2.0])),
             Some(201.0),
+        ),
+        (
+            "schaffer_n2_11",
+            schaffer_n2(&Array1::from(vec![1.0, 1.0])),
+            None,
+        ),
+        (
+            "schaffer_n2_21",
+            schaffer_n2(&Array1::from(vec![2.0, 1.0])),
+            None,
+        ),
+        (
+            "xsy1_12",
+            xin_she_yang_n1(&Array1::from(vec![1.0, 2.0])),
+            Some(5.0),
+        ),
+        (
+            "xsy1_m23",
+            xin_she_yang_n1(&Array1::from(vec![-2.0, 3.0])),
+            Some(11.0),
+        ),
+        (
+            "rosenbrock_disk_min",
+            rosenbrock_disk_constraint(&rd_min_x),
+            Some(-2.0),
         ),
     ];
     let mut max_err: f64 = 0.0;

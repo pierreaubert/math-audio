@@ -1677,7 +1677,17 @@ fn test_find_max_abs_simd_ignores_nan_across_lanes_and_tail() {
 
 #[test]
 fn test_hardclip_static_simd_propagates_nan() {
-    let mut input = vec![-2.0_f32, 0.25, 2.0, f32::NAN, -1.5, 0.5, 1.5, -0.5, f32::NAN];
+    let mut input = vec![
+        -2.0_f32,
+        0.25,
+        2.0,
+        f32::NAN,
+        -1.5,
+        0.5,
+        1.5,
+        -0.5,
+        f32::NAN,
+    ];
     let mut output = vec![0.0_f32; input.len()];
     super::analog::hardclip_static_simd(&input, &mut output);
     assert_eq!(output[0], -1.0);

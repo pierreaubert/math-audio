@@ -48,4 +48,3 @@ pub(super) fn check_band<T: FilterFloat>(freq_low: T, freq_high: T, srate: T) ->
     }
     Ok(())
 }
-

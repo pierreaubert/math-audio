@@ -293,8 +293,7 @@ pub fn diode_clipper_backward(
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffDiodeClipperParams, diode_clipper_backward, diode_clipper_forward,
-        implicit_root_nd_vjp,
+        DiffDiodeClipperParams, diode_clipper_backward, diode_clipper_forward, implicit_root_nd_vjp,
     };
 
     #[test]
@@ -337,7 +336,10 @@ mod tests {
         let fd_s0 = (loss(&u, s0 + eps_s, params) - loss(&u, s0 - eps_s, params)) / (2.0 * eps_s);
         assert!((grads.grad_s0 - fd_s0).abs() < 1e-5);
 
-        let check_param = |got: f64, base: f64, mut make: Box<dyn FnMut(f64) -> DiffDiodeClipperParams>, name: &str| {
+        let check_param = |got: f64,
+                           base: f64,
+                           mut make: Box<dyn FnMut(f64) -> DiffDiodeClipperParams>,
+                           name: &str| {
             let h = base * 1e-5;
             let fd = (loss(&u, s0, make(base + h)) - loss(&u, s0, make(base - h))) / (2.0 * h);
             let rel = (got - fd).abs() / fd.abs().max(1e-12);
@@ -353,7 +355,10 @@ mod tests {
         check_param(
             grads.grad_c_farad,
             params.c_farad,
-            Box::new(|v| DiffDiodeClipperParams { c_farad: v, ..params }),
+            Box::new(|v| DiffDiodeClipperParams {
+                c_farad: v,
+                ..params
+            }),
             "c_farad",
         );
         check_param(
@@ -365,7 +370,10 @@ mod tests {
         check_param(
             grads.grad_eta_vt,
             params.eta_vt,
-            Box::new(|v| DiffDiodeClipperParams { eta_vt: v, ..params }),
+            Box::new(|v| DiffDiodeClipperParams {
+                eta_vt: v,
+                ..params
+            }),
             "eta_vt",
         );
     }
@@ -379,8 +387,8 @@ mod tests {
         let grad_v = [1.0_f64, -0.5];
         let mut grad_theta = [0.0_f64; 2];
 
-        let lambda = implicit_root_nd_vjp(&jac_v, &jac_theta, &grad_v, &mut grad_theta)
-            .expect("invertible");
+        let lambda =
+            implicit_root_nd_vjp(&jac_v, &jac_theta, &grad_v, &mut grad_theta).expect("invertible");
         // A^-1 = (1/5) * [[2, -1], [-1, 3]]
         // grad_theta0 = (A^-T grad_v)[0] = (2*1 + (-1)*(-0.5))/5 = 0.5
         // grad_theta1 = 2 * (A^-T grad_v)[1] = 2 * (-1*1 + 3*(-0.5))/5 = -1.0

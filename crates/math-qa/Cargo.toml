@@ -22,6 +22,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 math-analog = { path = "../math-analog" }
+math-convex-hull = { path = "../math-convex-hull" }
 math-delaunay = { path = "../math-delaunay" }
 math-autodiff = { path = "../math-autodiff" }
 math-dsp = { workspace = true }

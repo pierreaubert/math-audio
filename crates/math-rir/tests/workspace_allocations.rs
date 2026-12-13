@@ -39,11 +39,14 @@ fn long_record_band_and_decay_outputs_are_reused() {
         cold.bytes_allocated
     );
     // The retained figure is asserted, not only printed: two bandpass f64
-    // buffers, f32 output, and two decay f64 buffers (36 bytes/sample),
-    // plus coefficient-cache slack.
+    // buffers (including the 250 ms zero-pad on each end used to prevent
+    // filtfilt edge-reflection ringing), f32 output, and two decay f64
+    // buffers, plus coefficient-cache slack.
+    let pad = (0.25 * 48_000.0_f64).ceil() as usize;
+    let model_bytes = (input.len() + 2 * pad) * 16 + input.len() * 20;
     assert!(
-        cold.bytes_allocated - cold.bytes_deallocated <= input.len() * 36 + 65_536,
-        "retained workspace exceeds the 36 B/sample model: {cold:?}"
+        cold.bytes_allocated - cold.bytes_deallocated <= model_bytes + 65_536,
+        "retained workspace exceeds the 36 B/sample + pad model: {cold:?}"
     );
     for length in [480000, 24000, 480000] {
         let region = Region::new(GLOBAL);

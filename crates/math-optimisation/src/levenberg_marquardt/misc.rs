@@ -28,7 +28,7 @@ pub(super) fn jacobian_step(eps: f64, x: f64) -> f64 {
 /// elimination with partial pivoting. Returns `None` if the matrix is singular.
 ///
 /// The singularity test is scale-aware: the pivot threshold is
-/// `1e-12 * max(1.0, max|A_ij|)`, so a fixed absolute cutoff neither rejects
+/// `1e-12 * max|A_ij|`, so a fixed absolute cutoff neither rejects
 /// legitimate tiny-scale systems below unit magnitude nor mistakes pure
 /// roundoff for a usable pivot in large-scale systems.
 pub(super) fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Option<Array1<f64>> {
@@ -41,7 +41,10 @@ pub(super) fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Option<Ar
     for v in a.iter() {
         anorm = anorm.max(v.abs());
     }
-    let pivot_tol = 1e-12 * anorm.max(1.0);
+    if anorm == 0.0 || !anorm.is_finite() {
+        return None;
+    }
+    let pivot_tol = 1e-12 * anorm;
 
     // Augmented matrix [A | b]
     let mut aug = Array2::zeros((n, n + 1));

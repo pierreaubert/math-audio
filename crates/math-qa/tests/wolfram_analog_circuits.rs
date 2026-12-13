@@ -13,7 +13,7 @@
 use math_audio_analog::TriodeStageModel;
 use math_audio_analog::dk::DkCircuit;
 use math_audio_analog::wdf::WdfDiodeClipper;
-use math_qa::{QaResult, assert_close_abs, emit_result, provenance, reference};
+use math_qa::{NormalizedErrors, assert_close_abs, reference};
 
 const CASE: &str = "analog_circuits";
 const CASE_ID: &str = "math-qa.analog-circuits.v1";
@@ -76,15 +76,8 @@ fn wolfram_analog_circuits() {
         max_triode_err = max_triode_err.max((actual - exp).abs());
     }
 
-    let max_ratio = (max_diode_err / TOL_DIODE_V).max(max_triode_err / TOL_TRIODE_V);
-    emit_result(&QaResult {
-        case: CASE_ID.to_string(),
-        pass: true,
-        metric: "max_error_over_entry_tolerance".to_string(),
-        unit: "ratio".to_string(),
-        error: max_ratio,
-        tolerance: 1.0,
-        allowance_sha256: math_qa::allowance_digest(&ref_json).expect("numeric oracle allowances"),
-        provenance: provenance(),
-    });
+    let mut errors = NormalizedErrors::new(CASE_ID);
+    errors.record("diode", max_diode_err);
+    errors.record("triode", max_triode_err);
+    errors.emit(CASE_ID, &ref_json);
 }

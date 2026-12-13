@@ -179,7 +179,10 @@ impl DkCircuit<1, 1> {
     }
 }
 
-fn solve_small_linear<const N: usize>(mat_in: &[[f64; N]; N], rhs_in: &[f64; N]) -> Option<[f64; N]> {
+fn solve_small_linear<const N: usize>(
+    mat_in: &[[f64; N]; N],
+    rhs_in: &[f64; N],
+) -> Option<[f64; N]> {
     let mut mat = *mat_in;
     let mut rhs = *rhs_in;
 

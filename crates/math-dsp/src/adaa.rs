@@ -163,14 +163,8 @@ impl Adaa2 {
         let ad1_x = (self.ad1)(x);
         let ad2_x = (self.ad2)(x);
 
-        let (lead, next_tail) = self.segment_integrals(
-            self.x_prev,
-            self.ad1_prev,
-            self.ad2_prev,
-            x,
-            ad1_x,
-            ad2_x,
-        );
+        let (lead, next_tail) =
+            self.segment_integrals(self.x_prev, self.ad1_prev, self.ad2_prev, x, ad1_x, ad2_x);
         let result = self.prev_tail + lead;
 
         self.x_prev = x;

@@ -6,9 +6,11 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-5, 5]
 pub fn xin_she_yang_n1(x: &Array1<f64>) -> f64 {
-    let sum_abs: f64 = x.iter().map(|&xi| xi.abs()).sum();
-    let sum_sin_sq: f64 = x.iter().map(|&xi| xi.powi(2).sin()).sum();
-    sum_abs * (-sum_sin_sq).exp()
+    // Deterministic unit-weight Xin-She Yang N.1: sum_{i=1}^D |x_i|^i.
+    x.iter()
+        .enumerate()
+        .map(|(i, &xi)| xi.abs().powi((i + 1) as i32))
+        .sum()
 }
 #[cfg(test)]
 mod tests {
