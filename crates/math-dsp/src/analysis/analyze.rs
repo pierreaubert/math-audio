@@ -207,7 +207,7 @@ pub(crate) fn align_signals<'a>(
 /// surface. Keeping this conversion here means the recording entry point no
 /// longer has a second ESS deconvolution implementation while preserving the
 /// metrics and CSV shape expected by existing callers.
-fn analysis_result_from_ess(ess: EssAnalysisResult, sample_rate: u32) -> AnalysisResult {
+pub(super) fn analysis_result_from_ess(ess: EssAnalysisResult, sample_rate: u32) -> AnalysisResult {
     let frequencies = generate_log_frequencies(2000, 20.0, 20_000.0);
     let magnitudes_db: Vec<f32> = ess
         .frequency_response
@@ -251,7 +251,13 @@ fn analysis_result_from_ess(ess: EssAnalysisResult, sample_rate: u32) -> Analysi
         .iter()
         .map(|curve| interpolate_log(&ess.frequencies, curve, &frequencies))
         .collect();
-    let excess_group_delay_ms = compute_group_delay(&frequencies, &phase_deg);
+    // Differentiate on the dense FFT grid, then resample the delay:
+    // on the 2000-point log grid the phase step of even a 10 ms delay
+    // exceeds 180 degrees at high frequencies, so unwrapping there
+    // aliases and the reported delay flips sign.
+    let dense_group_delay_ms = compute_group_delay(&ess.frequencies, &phases_deg);
+    let excess_group_delay_ms =
+        interpolate_log(&ess.frequencies, &dense_group_delay_ms, &frequencies);
     let (rt60_ms, clarity_c50_db, clarity_c80_db) =
         compute_rt60_clarity_spectra(&impulse_response, sample_rate as f32, &frequencies);
     let (spectrogram_db, _, _) =
@@ -457,6 +463,26 @@ fn analyze_recording_at_lag(
     let freq_resolution = sample_rate as f32 / fft_size as f32;
     let num_bins = fft_size / 2; // Single-sided spectrum
 
+    // Group delay must be differentiated on this dense FFT grid and
+    // only then averaged into log bands: unwrapping the resampled
+    // log-grid phase aliases wherever its step exceeds 180 degrees.
+    // Include the Nyquist bin (index num_bins): the averaging loop
+    // below is inclusive of it, and skipping its group delay while
+    // still counting the bin would shrink the top band's average.
+    let dense_len = (num_bins + 1)
+        .min(ref_spectrum.len())
+        .min(rec_spectrum.len());
+    let dense_freqs: Vec<f32> = (0..dense_len).map(|k| k as f32 * freq_resolution).collect();
+    let dense_phase_deg: Vec<f32> = (0..dense_len)
+        .map(|k| {
+            (ref_spectrum[k].conj() * rec_spectrum[k])
+                .arg()
+                .to_degrees()
+        })
+        .collect();
+    let dense_group_delay_ms = compute_group_delay(&dense_freqs, &dense_phase_deg);
+    let mut excess_group_delay_ms = Vec::with_capacity(num_output_points);
+
     // Compute regularization threshold relative to the peak reference energy.
     // Bins where the reference has very little energy (e.g., disconnected speaker
     // with a misaligned sweep) produce unreliable transfer functions — division by
@@ -505,6 +531,7 @@ fn analyze_recording_at_lag(
             frequencies.push(target_freq);
             spl_db.push(-200.0);
             phase_deg.push(0.0);
+            excess_group_delay_ms.push(0.0);
             continue;
         }
 
@@ -512,6 +539,7 @@ fn analyze_recording_at_lag(
         let mut sum_magnitude = 0.0;
         let mut sum_sin = 0.0; // For circular averaging of phase
         let mut sum_cos = 0.0;
+        let mut sum_group_delay = 0.0;
         let mut bin_count = 0;
 
         for k in bin_lower..=bin_upper {
@@ -539,6 +567,9 @@ fn analyze_recording_at_lag(
             sum_magnitude += magnitude;
             sum_sin += phase_rad.sin();
             sum_cos += phase_rad.cos();
+            if k < dense_group_delay_ms.len() {
+                sum_group_delay += dense_group_delay_ms[k];
+            }
             bin_count += 1;
         }
 
@@ -569,6 +600,11 @@ fn analyze_recording_at_lag(
         frequencies.push(target_freq);
         spl_db.push(db);
         phase_deg.push(phase);
+        excess_group_delay_ms.push(if bin_count > 0 {
+            sum_group_delay / bin_count as f32
+        } else {
+            0.0
+        });
     }
 
     log::debug!(
@@ -652,8 +688,8 @@ fn analyze_recording_at_lag(
     let thd_percent = vec![0.0; frequencies.len()];
     let harmonic_distortion_db = Vec::new();
 
-    // --- Compute Excess Group Delay ---
-    let excess_group_delay_ms = compute_group_delay(&frequencies, &phase_deg);
+    // Excess group delay was differentiated on the dense FFT grid and
+    // averaged into log bands above (see dense_group_delay_ms).
 
     // --- Compute Acoustic Metrics ---
     // Debug: Log impulse response stats

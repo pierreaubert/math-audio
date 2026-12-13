@@ -1,3 +1,14 @@
+# 0.6.3
+
+## Fixes
+
+- DE now rejects populations too small to form the mutant
+  (`DEError::PopulationTooSmall` from `Strategy::min_population`:
+  rand/2 needs NP >= 6, best/2 NP >= 5). Previously
+  `distinct_indices_into` returned a short count that
+  `mutant_rand2`/`mutant_best2` ignored, silently reusing index 0.
+  Proven by the `math-qa.de-min-population.v1` Wolfram case.
+
 # 0.6.1
 
 ## Fixes

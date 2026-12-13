@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.9] - 2026-12-13
+
+### Fixed
+- `HalfBand2x::downsample` paired the even polyphase branch with the
+  same-pair odd sample instead of the previous one: the implemented
+  filter was missing the `z^-1` in `H(z) = Ae(z^2) + z^-1 Ao(z^2)`,
+  passing 0.94 at 0.30 F_up where the design gives 0.040. Proven by
+  the `math-qa.halfband-response.v1` Wolfram case (allpass-branch
+  phase closed form vs measured sine gain, error 1.5e-15).
+- Corrected the documented response of the 4+4 coefficient set
+  (was "~95 dB stopband, 8th-order elliptic"): measured flat to
+  0.20 F_up, -3.01 dB at 0.25 F_up, about -28 dB at 0.30 F_up.
+
 ## [0.5.7] - 2026-12-06
 
 ### Fixed

@@ -10,6 +10,11 @@ const MIN_VALUE: f32 = -90.0;
 
 /// Compute loudness features (mean and std deviation of RMS in dB).
 ///
+/// The `10 * log10(rms)` scaling below is not the physical amplitude
+/// decibel (`20 * log10(rms)`); it reproduces upstream bliss-audio's
+/// feature definition exactly, which this module must stay
+/// database-compatible with. Do not "correct" the factor.
+///
 /// Returns `[loudness_mean, loudness_std]` normalized to [-1, 1].
 pub fn compute_loudness(samples: &[f32]) -> Vec<f32> {
     let mut rms_values = Vec::new();

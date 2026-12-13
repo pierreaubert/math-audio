@@ -41,9 +41,8 @@ pub(super) fn compute_lowpass_highpass_coeffs<T: Scalar>(
 /// Compute normalized RBJ bandpass coefficients without gradients.
 #[allow(clippy::similar_names)]
 pub(super) fn compute_bandpass_coeffs<T: Scalar>(fc1: T, fc2: T, gain: T, fs: T) -> ([T; 3], [T; 3]) {
-    let omega1 = fconst::<T>(2.0) * fconst::<T>(PI) * fc1 / fs;
-    let omega2 = fconst::<T>(2.0) * fconst::<T>(PI) * fc2 / fs;
-    let omega_c = (omega1 + omega2) / fconst::<T>(2.0);
+    // RBJ bandpass from its -3 dB edges: geometric centre, octave BW.
+    let omega_c = fconst::<T>(2.0) * fconst::<T>(PI) * (fc1 * fc2).sqrt() / fs;
     let bw = (fc2 / fc1).log2();
 
     let sn_c = omega_c.sin();
@@ -162,9 +161,8 @@ pub(super) fn compute_lowpass_highpass<T: Scalar>(fc: T, gain: T, fs: T, highpas
 /// gradients.
 #[allow(clippy::similar_names)]
 pub(super) fn compute_bandpass<T: Scalar>(fc1: T, fc2: T, gain: T, fs: T) -> SectionCoeffs<T> {
-    let omega1 = fconst::<T>(2.0) * fconst::<T>(PI) * fc1 / fs;
-    let omega2 = fconst::<T>(2.0) * fconst::<T>(PI) * fc2 / fs;
-    let omega_c = (omega1 + omega2) / fconst::<T>(2.0);
+    // RBJ bandpass from its -3 dB edges: geometric centre, octave BW.
+    let omega_c = fconst::<T>(2.0) * fconst::<T>(PI) * (fc1 * fc2).sqrt() / fs;
     let bw = (fc2 / fc1).log2();
 
     let sn_c = omega_c.sin();
@@ -193,8 +191,9 @@ pub(super) fn compute_bandpass<T: Scalar>(fc1: T, fc2: T, gain: T, fs: T) -> Sec
     let a2_n = a2 / a0;
 
     // Derivatives of omega_c and BW w.r.t. physical cutoffs.
-    let domega_c_dfc1 = fconst::<T>(PI) / fs;
-    let domega_c_dfc2 = fconst::<T>(PI) / fs;
+    // omega_c is proportional to sqrt(fc1 * fc2), hence the halves.
+    let domega_c_dfc1 = omega_c / (fconst::<T>(2.0) * fc1);
+    let domega_c_dfc2 = omega_c / (fconst::<T>(2.0) * fc2);
     let ln2 = fconst::<T>(2.0).ln();
     let dbw_dfc1 = -T::one() / (fc1 * ln2);
     let dbw_dfc2 = T::one() / (fc2 * ln2);

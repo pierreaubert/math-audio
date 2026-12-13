@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-13
+
+### Fixed
+- `ParametricEq` low/high shelves ignored Q entirely (hard-wired
+  S = 1 shelf term), so `grad_q` was exactly zero for shelf bands.
+  Shelf term is now `2*sqrt(A)*alpha` with `alpha = sin(w)/(2Q)`,
+  matching `math-iir-fir` `Biquad` (Wolfram `math-qa.shelf-q.v1`).
+- RBJ `Biquad` bandpass used the arithmetic mean of its edge
+  frequencies as centre (peak at 1650 Hz for 300/3000 Hz edges);
+  centre is now the geometric mean `sqrt(f1*f2)` (949 Hz), with the
+  analytic derivatives updated (Wolfram
+  `math-qa.autodiff-bandpass.v1`; finite-difference gradient tests
+  re-verified).
+
 ## [0.6.0] - 2026-12-06
 
 ### Breaking Changes

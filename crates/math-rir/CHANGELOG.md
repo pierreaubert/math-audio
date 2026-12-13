@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.17] - 2026-12-13
+
+### Fixed
+- `BandpassWorkspace` now zero-pads 250 ms at both ends before
+  filtfilt (as the STI caller already did). Odd reflection of an RIR
+  starting at the direct arrival invented a constant pre-step whose
+  ringing peaked 52x the true zero-phase band peak (0.398 vs the
+  Parseval value 0.00759 for the 250 Hz octave at 48 kHz). Proven by
+  the `math-qa.bands-edge.v1` Wolfram case. The
+  `bandpass_dc_is_suppressed` unit test now measures the settled
+  middle of a 1 s record, since zero-extension correctly rings at
+  the record edges.
+
 ## [0.5.15] - 2026-12-06
 
 ### Fixed

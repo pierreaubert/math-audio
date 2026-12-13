@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-13
+
+### Added
+- 16 Wolfram cases from the 2026-12-13 bug-fix sweep, each failing on
+  the pre-fix code and passing after (except group-delay, which pins
+  the dense-grid differentiation strategy at the public boundary; its
+  two production call sites are pinned by failing-pre-fix in-crate
+  tests in math-dsp), with live-regenerated goldens:
+  dynamics-static, smoother-recurrence, halfband-response,
+  windowed-fr, bands-edge, delaunay-bbox, warped-guard,
+  kirkeby-window, smooth-response, shelf-q, autodiff-bandpass,
+  third-octave-partition, phase-interp, de-min-population,
+  group-delay, voronoi-collinear. `test_functions` gained 10 points
+  (ackley_n2, levy_n13, xin_she_yang_n3, perm_d_beta, ridge).
+- `math-delaunay` added as a dev-dependency for the new geometry cases.
+
 ## [0.5.6] - 2026-12-06
 
 ### Added

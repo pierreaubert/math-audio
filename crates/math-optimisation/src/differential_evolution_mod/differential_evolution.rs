@@ -283,6 +283,11 @@ where
         } else {
             self.config.popsize * n_free
         };
+        if initial_npop < self.config.strategy.min_population() {
+            return Err(DEError::PopulationTooSmall {
+                pop_size: initial_npop,
+            });
+        }
         let mut npop = initial_npop;
         if resume.is_none() {
             let minimum_evaluations = initial_npop

@@ -23,7 +23,9 @@ pub(super) fn calculate_compress_gr(input_db: f32, threshold: f32, ratio: f32, k
 
 /// Expander attenuation: below-threshold expansion with range cap.
 ///
-/// Returns attenuation in dB (positive value) for signals below threshold,
+/// The downward-expander static curve below threshold is
+/// `out = T + R * (in - T)`, so attenuation grows at `R - 1` dB per dB
+/// below threshold. Returns attenuation in dB (positive value),
 /// capped at range_db.
 #[inline]
 pub(super) fn calculate_expand_atten(
@@ -33,7 +35,7 @@ pub(super) fn calculate_expand_atten(
     knee: f32,
     range_db: f32,
 ) -> f32 {
-    let slope = 1.0 - 1.0 / ratio.max(1.0);
+    let slope = ratio.max(1.0) - 1.0;
     let atten = if knee < 0.1 {
         if input_db >= threshold {
             0.0

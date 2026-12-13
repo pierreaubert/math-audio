@@ -18,9 +18,15 @@ pub fn interpolate_phase_complex(
     src_phase_rad: &[f64],
     target_freqs: &[f64],
 ) -> Vec<f64> {
-    if src_freqs.is_empty() || src_phase_rad.is_empty() {
+    // Only the paired prefix may be searched or indexed: mismatched
+    // slice lengths clamp targets to the last paired phase instead
+    // of indexing out of bounds.
+    let n = src_freqs.len().min(src_phase_rad.len());
+    if n == 0 {
         return vec![0.0; target_freqs.len()];
     }
+    let src_freqs = &src_freqs[..n];
+    let src_phase_rad = &src_phase_rad[..n];
 
     target_freqs
         .iter()
@@ -47,6 +53,53 @@ pub fn interpolate_phase_complex(
 
             // Convert back to phase
             z_interp.1.atan2(z_interp.0)
+        })
+        .collect()
+}
+
+/// Interpolate unwrapped phase log-linearly in frequency.
+///
+/// Unlike [`interpolate_phase_complex`], which contracts wrapped
+/// phase in [-π, π] and interpolates the short arc, this preserves
+/// the winding of already-unwrapped phase (e.g. the output of
+/// group-delay smoothing): between sparse points whose unwrapped
+/// phase differs by more than π, the short arc would run backwards.
+///
+/// Interpolation is linear in log frequency, matching
+/// [`interpolate_phase_complex`]. Note a pure delay's phase is
+/// linear in f, not in log f, so on sparse source grids this is an
+/// approximation between points (exact at the points themselves);
+/// it is intended for dense measurement grids.
+///
+/// # Arguments
+/// * `src_freqs` - Source frequency points in Hz
+/// * `src_phase_rad` - Source unwrapped phase values in radians
+/// * `target_freqs` - Target frequency points for interpolation
+///
+/// # Returns
+/// * Interpolated unwrapped phase values in radians
+pub fn interpolate_phase_unwrapped(
+    src_freqs: &[f64],
+    src_phase_rad: &[f64],
+    target_freqs: &[f64],
+) -> Vec<f64> {
+    // Paired prefix only, as in interpolate_phase_complex.
+    let n = src_freqs.len().min(src_phase_rad.len());
+    if n == 0 {
+        return vec![0.0; target_freqs.len()];
+    }
+    let src_freqs = &src_freqs[..n];
+    let src_phase_rad = &src_phase_rad[..n];
+
+    target_freqs
+        .iter()
+        .map(|&f| {
+            let (lower_idx, upper_idx, t) = find_interpolation_indices(src_freqs, f);
+            if lower_idx == upper_idx {
+                return src_phase_rad[lower_idx];
+            }
+            let phase_low = src_phase_rad[lower_idx];
+            phase_low + t * (src_phase_rad[upper_idx] - phase_low)
         })
         .collect()
 }

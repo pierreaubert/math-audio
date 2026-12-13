@@ -1624,6 +1624,105 @@ fn align_signals_rejects_lag_overflow() {
 }
 
 #[test]
+fn ess_adapter_group_delay_of_pure_delay_is_flat() {
+    // A pure 480-sample (10 ms) delay has group delay 10 ms at every
+    // frequency. Differentiating phase after resampling it onto the
+    // 2000-point log grid aliases the unwrap at high frequencies
+    // (phase step > 180 degrees between log neighbours), so the
+    // adapter must differentiate on the dense FFT grid first.
+    let sample_rate = 48_000u32;
+    let n_fft = 32_768usize;
+    let n_bins = n_fft / 2 + 1;
+    let df = sample_rate as f32 / n_fft as f32;
+    let tau = 480.0 / sample_rate as f32;
+    let frequencies: Vec<f32> = (0..n_bins).map(|k| k as f32 * df).collect();
+    let frequency_response: Vec<Complex<f32>> = frequencies
+        .iter()
+        .map(|&f| Complex::from_polar(1.0, -2.0 * PI * f * tau))
+        .collect();
+    let mut impulse_response = vec![0.0f32; 4096];
+    impulse_response[480] = 1.0;
+    let ess = EssAnalysisResult {
+        frequencies: frequencies.clone(),
+        frequency_response,
+        impulse_response,
+        harmonic_impulse_responses: Vec::new(),
+        thd_percent: vec![0.0; n_bins],
+        harmonic_distortion_db: Vec::new(),
+        lag: LagEstimate {
+            lag_samples: 480,
+            normalized_peak: 1.0,
+            peak_to_sidelobe_db: f32::INFINITY,
+            confidence: 1.0,
+        },
+        sweep_duration_seconds: 1.0,
+    };
+    let result = super::analyze::analysis_result_from_ess(ess, sample_rate);
+    for (freq, gd) in result
+        .frequencies
+        .iter()
+        .zip(result.excess_group_delay_ms.iter())
+    {
+        if *freq >= 200.0 {
+            assert!(
+                (gd - 10.0).abs() <= 0.5,
+                "group delay at {freq} Hz is {gd} ms, expected 10 ms"
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_fft_group_delay_of_pure_delay_is_flat() {
+    // Same pure-delay invariant through the legacy FFT path
+    // (analyze_recording_at_lag): a 400-sample delay at 40 kHz is
+    // 10 ms at every frequency, including the top band, whose
+    // averaging range includes the Nyquist bin itself. The accepted
+    // lag is zero, so the delay stays in the measured phase.
+    let sample_rate = 40_000u32;
+    let mut reference = vec![0.0f32; 1000];
+    reference[100] = 1.0;
+    let mut recorded = vec![0.0f32; 1000];
+    recorded[500] = 1.0;
+
+    let dir = std::env::temp_dir().join(format!("sotf_test_gd_legacy_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("recorded.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for &s in &recorded {
+        writer.write_sample(s).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let lag = LagEstimate {
+        lag_samples: 0,
+        normalized_peak: 1.0,
+        peak_to_sidelobe_db: f32::INFINITY,
+        confidence: 1.0,
+    };
+    let result =
+        super::analyze_recording_with_lag(&path, &reference, sample_rate, None, lag).unwrap();
+    for (freq, gd) in result
+        .frequencies
+        .iter()
+        .zip(result.excess_group_delay_ms.iter())
+    {
+        if *freq >= 1000.0 {
+            assert!(
+                (gd - 10.0).abs() <= 0.5,
+                "legacy group delay at {freq} Hz is {gd} ms, expected 10 ms"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_coherence_bins_zero() {
     let r0: Vec<Complex<f32>> = vec![];
     let r1: Vec<Complex<f32>> = vec![];

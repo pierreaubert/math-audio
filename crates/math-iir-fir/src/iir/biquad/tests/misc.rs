@@ -365,6 +365,35 @@ fn test_notch_update_params_respects_q() {
 }
 
 #[test]
+fn test_shelf_q_zero_uses_shelf_default() {
+    // q == 0 is the documented "use default" sentinel: shelves store
+    // DEFAULT_Q_HIGH_LOW_SHELF (bw2q(0.9)) and, since the RBJ Q-form
+    // fix, the response must equal an explicitly constructed shelf
+    // at that Q (before, the response silently used S = 1 while
+    // storing and exporting the default Q).
+    for filter_type in [BiquadFilterType::Lowshelf, BiquadFilterType::Highshelf] {
+        let defaulted = Biquad::new(filter_type, 1000.0, 48000.0, 0.0, 6.0);
+        assert!(approx_eq(
+            defaulted.q,
+            crate::DEFAULT_Q_HIGH_LOW_SHELF,
+            1e-12
+        ));
+        let explicit = Biquad::new(
+            filter_type,
+            1000.0,
+            48000.0,
+            crate::DEFAULT_Q_HIGH_LOW_SHELF,
+            6.0,
+        );
+        let (d, e) = (defaulted.coefficients(), explicit.coefficients());
+        assert_eq!(
+            (d.b0, d.b1, d.b2, d.a1, d.a2),
+            (e.b0, e.b1, e.b2, e.a1, e.a2)
+        );
+    }
+}
+
+#[test]
 fn test_try_new_q_zero_uses_default() {
     let result = Biquad::try_new(BiquadFilterType::Lowpass, 1000.0, 48000.0, 0.0, 0.0);
     assert!(result.is_ok());

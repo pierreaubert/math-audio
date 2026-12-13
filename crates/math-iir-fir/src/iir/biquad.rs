@@ -428,20 +428,24 @@ impl<T: FilterFloat> Biquad<T> {
                 a2 = one - (alpha / a);
             }
             BiquadFilterType::Lowshelf => {
-                b0 = a * ((a + one) - (a - one) * cs + beta * sn);
+                // RBJ shelf with Q specified: term is 2*sqrt(A)*alpha
+                // with alpha = sin(w)/(2Q), so Q sets the steepness.
+                let shelf = two * a.sqrt() * alpha;
+                b0 = a * ((a + one) - (a - one) * cs + shelf);
                 b1 = two * a * ((a - one) - (a + one) * cs);
-                b2 = a * ((a + one) - (a - one) * cs - beta * sn);
-                a0 = (a + one) + (a - one) * cs + beta * sn;
+                b2 = a * ((a + one) - (a - one) * cs - shelf);
+                a0 = (a + one) + (a - one) * cs + shelf;
                 a1 = -two * ((a - one) + (a + one) * cs);
-                a2 = (a + one) + (a - one) * cs - beta * sn;
+                a2 = (a + one) + (a - one) * cs - shelf;
             }
             BiquadFilterType::Highshelf => {
-                b0 = a * ((a + one) + (a - one) * cs + beta * sn);
+                let shelf = two * a.sqrt() * alpha;
+                b0 = a * ((a + one) + (a - one) * cs + shelf);
                 b1 = -two * a * ((a - one) + (a + one) * cs);
-                b2 = a * ((a + one) + (a - one) * cs - beta * sn);
-                a0 = (a + one) - (a - one) * cs + beta * sn;
+                b2 = a * ((a + one) + (a - one) * cs - shelf);
+                a0 = (a + one) - (a - one) * cs + shelf;
                 a1 = two * ((a - one) - (a + one) * cs);
-                a2 = (a + one) - (a - one) * cs - beta * sn;
+                a2 = (a + one) - (a - one) * cs - shelf;
             }
             BiquadFilterType::AllPass => {
                 b0 = one - alpha;

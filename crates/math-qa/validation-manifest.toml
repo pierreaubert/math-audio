@@ -234,3 +234,211 @@ unit = "gradient"
 limit = 1e-11
 tolerance = "TDF-II biquad adjoint and damped Delay analytical gradients <= 1e-11 absolute"
 tier = "smoke"
+
+[[case]]
+id = "math-qa.dynamics-static.v1"
+owner = "math-dsp"
+script = "dynamics_static.wls"
+golden = "dynamics_static.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dynamics_static"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-5
+tolerance = "compressor/expander static-curve gain reduction <= 1e-5 dB absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.smoother-recurrence.v1"
+owner = "math-dsp"
+script = "smoother_recurrence.wls"
+golden = "smoother_recurrence.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_smoother_recurrence"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 5e-6
+tolerance = "one-pole smoother after n steps (incl. n=0 identity) <= 5e-6 absolute (f32 coeff^480)"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.halfband-response.v1"
+owner = "math-analog"
+script = "halfband_response.wls"
+golden = "halfband_response.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_halfband_response"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 2e-3
+tolerance = "half-band decimation sine gain vs allpass-phase closed form <= 2e-3 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.windowed-fr.v1"
+owner = "math-dsp"
+script = "windowed_fr.wls"
+golden = "windowed_fr.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_windowed_fr"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 0.01
+tolerance = "windowed IR delta level (FFT 256/2048/8192) <= 0.01 dB absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.bands-edge.v1"
+owner = "math-rir"
+script = "bands_edge.wls"
+golden = "bands_edge.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_bands_edge"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 0.02
+tolerance = "octave-band delta peak (Parseval) <= 2e-3 relative, edge energy share <= 0.02 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.delaunay-bbox.v1"
+owner = "math-delaunay"
+script = "delaunay_bbox.wls"
+golden = "delaunay_bbox.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_delaunay_bbox"
+metric = "max_absolute_error"
+unit = "area"
+limit = 1e-12
+tolerance = "odd-length flat coords: triangle area and bbox scale over complete pairs <= 1e-12 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.warped-guard.v1"
+owner = "math-iir-fir"
+script = "warped_guard.wls"
+golden = "warped_guard.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_warped_guard"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "update_params vs new warped response (lambda 1/-2/0.5/NaN/inf) <= 1e-9 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.kirkeby-window.v1"
+owner = "math-iir-fir"
+script = "kirkeby_window.wls"
+golden = "kirkeby_window.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_kirkeby_window"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "Kirkeby Blackman/Hann tap ratio vs closed-form window ratio <= 1e-9 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.smooth-response.v1"
+owner = "math-dsp"
+script = "smooth_response.wls"
+golden = "smooth_response.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_smooth_response"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-12
+tolerance = "1-octave band means <= 1e-12 absolute; mismatched slices return the paired prefix"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.shelf-q.v1"
+owner = "math-iir-fir"
+script = "shelf_q.wls"
+golden = "shelf_q.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_shelf_q"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "RBJ shelf (Q specified) complex relative error <= 1e-9 at Q=2 and Q=0.5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.autodiff-bandpass.v1"
+owner = "math-autodiff"
+script = "autodiff_bandpass.wls"
+golden = "autodiff_bandpass.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_autodiff_bandpass"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "RBJ bandpass geometric-centre complex relative error <= 1e-9"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.third-octave-partition.v1"
+owner = "math-dsp"
+script = "third_octave_partition.wls"
+golden = "third_octave_partition.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_third_octave_partition"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 0.75
+tolerance = "delta-at-direct flat-spectrum band levels and gap-tone energy conservation <= 0.75 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.phase-interp.v1"
+owner = "math-iir-fir"
+script = "phase_interp.wls"
+golden = "phase_interp.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_phase_interp"
+metric = "max_absolute_error"
+unit = "rad"
+limit = 1e-9
+tolerance = "log-linear unwrapped-phase interpolation <= 1e-9 rad absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.de-min-population.v1"
+owner = "math-optimisation"
+script = "de_min_population.wls"
+golden = "de_min_population.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_de_min_population"
+metric = "max_absolute_error"
+unit = "individuals"
+limit = 0.0
+tolerance = "rand/2 rejected below NP=6 and best/2 below NP=5 (PopulationTooSmall), accepted at the bound"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.group-delay.v1"
+owner = "math-dsp"
+script = "group_delay.wls"
+golden = "group_delay.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_group_delay"
+metric = "max_absolute_error"
+unit = "ms"
+limit = 0.05
+tolerance = "pure-delay group delay on the dense FFT grid <= 0.05 ms absolute (f32 grids)"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.voronoi-collinear.v1"
+owner = "math-delaunay"
+script = "voronoi_collinear.wls"
+golden = "voronoi_collinear.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_voronoi_collinear"
+metric = "max_absolute_error"
+unit = "area"
+limit = 1e-4
+tolerance = "collinear Voronoi strip areas <= 1e-4 absolute, every site owns a cell"
+tier = "smoke"

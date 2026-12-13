@@ -3,7 +3,7 @@
 use ndarray::Array1;
 
 /// Ridge function - challenging unimodal function
-/// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
+/// Global minimum on [-5, 5]^n: f(x) = -5 at x = (-5, 0, ..., 0)
 /// Bounds: x_i in [-5, 5]
 pub fn ridge(x: &Array1<f64>) -> f64 {
     if x.is_empty() {

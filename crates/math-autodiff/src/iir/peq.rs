@@ -294,7 +294,6 @@ fn compute_peq_coeffs_with_grads<T: Scalar>(
     let omega = fc_d.scale(2.0 * std::f64::consts::PI / fs_f);
     let (sn, cs) = omega.sin_cos();
     let alpha = sn / q_d.scale(2.0);
-    let beta = (a + a).sqrt();
     let one = Dual::one();
     let two = Dual::from_f64(2.0);
     let neg_two = Dual::from_f64(-2.0);
@@ -312,7 +311,8 @@ fn compute_peq_coeffs_with_grads<T: Scalar>(
         PeqBandType::Lowshelf => {
             let ap1 = a + one;
             let am1 = a - one;
-            let bsn = beta * sn;
+            // RBJ shelf with Q specified (matches math-iir-fir Biquad).
+            let bsn = two * a.sqrt() * alpha;
             let b0 = a * (ap1 - am1 * cs + bsn);
             let b1 = two * a * (am1 - ap1 * cs);
             let b2 = a * (ap1 - am1 * cs - bsn);
@@ -324,7 +324,7 @@ fn compute_peq_coeffs_with_grads<T: Scalar>(
         PeqBandType::Highshelf => {
             let ap1 = a + one;
             let am1 = a - one;
-            let bsn = beta * sn;
+            let bsn = two * a.sqrt() * alpha;
             let b0 = a * (ap1 + am1 * cs + bsn);
             let b1 = neg_two * a * (am1 + ap1 * cs);
             let b2 = a * (ap1 + am1 * cs - bsn);

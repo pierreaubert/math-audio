@@ -243,6 +243,16 @@ fn peq_gradient_finite_difference() {
                         finite_diff,
                         relative_error
                     );
+                    // Regression guard: the relative-error check above
+                    // passes vacuously when both gradients are 0.0,
+                    // which is exactly how the dead shelf Q (hard-wired
+                    // S = 1 term) hid. Q must actually move the loss.
+                    if p == 1 {
+                        assert!(
+                            analytical_val.abs() > 1e-12,
+                            "band_type={band_type:?} section={section} ch={ch}: grad_q must be non-zero, got {analytical_val}"
+                        );
+                    }
                 }
             }
         }

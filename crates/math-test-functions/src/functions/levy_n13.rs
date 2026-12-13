@@ -11,10 +11,10 @@ pub fn levy_n13(x: &Array1<f64>) -> f64 {
         "levy_n13 requires 2 dimensions, got {}",
         x.len()
     );
-    let w1 = 1.0 + (x[0] - 1.0) / 4.0;
-    let w2 = 1.0 + (x[1] - 1.0) / 4.0;
+    let x1 = x[0];
+    let x2 = x[1];
 
-    (3.0 * std::f64::consts::PI * w1).sin().powi(2)
-        + (w1 - 1.0).powi(2) * (1.0 + (3.0 * std::f64::consts::PI * w2).sin().powi(2))
-        + (w2 - 1.0).powi(2) * (1.0 + (2.0 * std::f64::consts::PI * w2).sin().powi(2))
+    (3.0 * std::f64::consts::PI * x1).sin().powi(2)
+        + (x1 - 1.0).powi(2) * (1.0 + (3.0 * std::f64::consts::PI * x2).sin().powi(2))
+        + (x2 - 1.0).powi(2) * (1.0 + (2.0 * std::f64::consts::PI * x2).sin().powi(2))
 }

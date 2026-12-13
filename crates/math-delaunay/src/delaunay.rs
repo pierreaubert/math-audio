@@ -54,6 +54,12 @@ pub struct Delaunay {
     pub(crate) hull_index: Vec<usize>,
     /// Collinear point indices (sorted), or empty.
     pub(crate) collinear: Vec<usize>,
+    /// Jittered coordinates the triangulation was actually built from
+    /// when the input was collinear. Circumcenters must be computed
+    /// from these (as in d3-delaunay, whose stored points are the
+    /// jittered ones): from the original collinear coordinates every
+    /// triangle is exactly degenerate and has no circumcenter.
+    pub(crate) jittered_points: Option<Vec<f64>>,
 }
 
 impl Delaunay {
@@ -73,7 +79,7 @@ impl Delaunay {
     ///
     /// Returns an error if the length is odd or a coordinate is non-finite.
     pub fn try_new(points: Vec<f64>) -> Result<Self, CoordinateError> {
-        if points.len() % 2 != 0 {
+        if !points.len().is_multiple_of(2) {
             return Err(CoordinateError::OddLength);
         }
         if let Some(index) = points.iter().position(|coordinate| !coordinate.is_finite()) {
@@ -116,6 +122,7 @@ impl Delaunay {
         let mut inedges = vec![NO_EDGE; n];
         let mut hull_index = vec![NO_EDGE; n];
         let mut collinear_vec = Vec::new();
+        let mut jittered_points: Option<Vec<f64>> = None;
 
         let mut triangles = tri.triangles.clone();
         let mut halfedges = tri.halfedges.clone();
@@ -154,6 +161,7 @@ impl Delaunay {
             triangles = tri2.triangles;
             halfedges = tri2.halfedges;
             hull = tri2.hull;
+            jittered_points = Some(jittered.iter().flat_map(|p| [p.x, p.y]).collect());
         }
 
         // Compute inedges. If the input was collinear, the triangulation
@@ -191,7 +199,15 @@ impl Delaunay {
             inedges,
             hull_index,
             collinear: collinear_vec,
+            jittered_points,
         }
+    }
+
+    /// Coordinates the triangulation was built from: the jittered
+    /// points for collinear input, otherwise the original points.
+    /// Circumcenter geometry must use these, not `points()`.
+    pub(crate) fn triangulation_points(&self) -> &[f64] {
+        self.jittered_points.as_deref().unwrap_or(&self.points)
     }
 
     pub fn len(&self) -> usize {
@@ -394,16 +410,17 @@ impl Delaunay {
         if i1 >= self.len() {
             return (0.0, 0.0);
         }
-        let (x1, y1) = (self.points[i1 * 2], self.points[i1 * 2 + 1]);
+        let coords = self.triangulation_points();
+        let (x1, y1) = (coords[i1 * 2], coords[i1 * 2 + 1]);
         if i2 >= self.len() || i3 >= self.len() {
             return (x1, y1);
         }
-        let (x2, y2) = (self.points[i2 * 2], self.points[i2 * 2 + 1]);
+        let (x2, y2) = (coords[i2 * 2], coords[i2 * 2 + 1]);
         // Degenerate 2-point triangle [h0, h1, h1]: exact midpoint so Voronoi bisector is at 1/2.
         if i2 == i3 {
             return (0.5 * (x1 + x2), 0.5 * (y1 + y2));
         }
-        let (x3, y3) = (self.points[i3 * 2], self.points[i3 * 2 + 1]);
+        let (x3, y3) = (coords[i3 * 2], coords[i3 * 2 + 1]);
         // Translated coordinates with vertex 1 at the origin (same trick
         // `delaunator::circumradius2` uses for conditioning).
         let dx = x2 - x1;

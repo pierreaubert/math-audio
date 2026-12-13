@@ -5,8 +5,8 @@
 //! at the known zeros).
 
 use math_audio_test_functions::{
-    ackley, binh_korn_constraint1, expanded_griewank_rosenbrock, katsuura, pinter, rastrigin,
-    rosenbrock, sphere, xin_she_yang_n4,
+    ackley, ackley_n2, binh_korn_constraint1, expanded_griewank_rosenbrock, katsuura, levy_n13,
+    perm_d_beta, pinter, rastrigin, ridge, rosenbrock, sphere, xin_she_yang_n3, xin_she_yang_n4,
 };
 use math_qa::{
     QaResult, assert_close_abs, assert_finite_close, emit_result, provenance, reference,
@@ -26,7 +26,7 @@ fn wolfram_test_functions() {
     assert_eq!(ref_json["case"], CASE_ID);
     let values: serde_json::Value = ref_json["values"].clone();
 
-    let cases: [(&str, f64, Option<f64>); 15] = [
+    let cases: [(&str, f64, Option<f64>); 25] = [
         (
             "sphere_123",
             sphere(&Array1::from(vec![1.0, 2.0, 3.0])),
@@ -101,6 +101,56 @@ fn wolfram_test_functions() {
             "binh_korn_c1",
             binh_korn_constraint1(&Array1::from(vec![2.0, 3.0])),
             Some(-7.0),
+        ),
+        (
+            "ackley_n2_00",
+            ackley_n2(&Array1::from(vec![0.0, 0.0])),
+            Some(-200.0),
+        ),
+        (
+            "ackley_n2_asym",
+            ackley_n2(&Array1::from(vec![0.5, 0.25])),
+            None,
+        ),
+        (
+            "levy_n13_00",
+            levy_n13(&Array1::from(vec![0.0, 0.0])),
+            Some(2.0),
+        ),
+        (
+            "levy_n13_asym",
+            levy_n13(&Array1::from(vec![2.0, 0.5])),
+            Some(2.25),
+        ),
+        (
+            "xsy3_00",
+            xin_she_yang_n3(&Array1::from(vec![0.0, 0.0])),
+            Some(-1.0),
+        ),
+        (
+            "xsy3_12",
+            xin_she_yang_n3(&Array1::from(vec![1.0, 2.0])),
+            None,
+        ),
+        (
+            "perm_d_12",
+            perm_d_beta(&Array1::from(vec![1.0, 2.0])),
+            Some(0.0),
+        ),
+        (
+            "perm_d_21",
+            perm_d_beta(&Array1::from(vec![2.0, 1.0])),
+            Some(1.328125),
+        ),
+        (
+            "ridge_m50",
+            ridge(&Array1::from(vec![-5.0, 0.0])),
+            Some(-5.0),
+        ),
+        (
+            "ridge_12",
+            ridge(&Array1::from(vec![1.0, 2.0])),
+            Some(201.0),
         ),
     ];
     let mut max_err: f64 = 0.0;

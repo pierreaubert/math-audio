@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.phase-interp.v1","src_freqs_hz":[1.0e2,1.0e3],"src_phase_rad":[-0.6283185307179586,-6.283185307179586],"target_hz":3.1622776601683796e2,"expected_rad":-3.455751918948772}

@@ -8,11 +8,10 @@
 /// smoothing must convert to linear power before calling and convert back after.
 /// Uses a prefix sum with two-pointer sliding window for O(n) complexity.
 pub fn smooth_response_f64(frequencies: &[f64], values: &[f64], octaves: f64) -> Vec<f64> {
-    if octaves <= 0.0 || frequencies.is_empty() || values.is_empty() {
-        return values.to_vec();
-    }
-
     let paired_len = frequencies.len().min(values.len());
+    if octaves <= 0.0 || paired_len == 0 {
+        return values[..paired_len].to_vec();
+    }
 
     // Prefix sum for O(1) range averages
     let mut prefix = Vec::with_capacity(paired_len + 1);
@@ -65,11 +64,10 @@ pub fn smooth_response_f64(frequencies: &[f64], values: &[f64], octaves: f64) ->
 /// smoothing must convert to linear power before calling and convert back after.
 /// Uses a prefix sum with two-pointer sliding window for O(n) complexity.
 pub fn smooth_response_f32(frequencies: &[f32], values: &[f32], octaves: f32) -> Vec<f32> {
-    if octaves <= 0.0 || frequencies.is_empty() || values.is_empty() {
-        return values.to_vec();
-    }
-
     let paired_len = frequencies.len().min(values.len());
+    if octaves <= 0.0 || paired_len == 0 {
+        return values[..paired_len].to_vec();
+    }
 
     // Prefix sum for O(1) range averages (accumulate in f64 to avoid precision loss)
     let mut prefix = Vec::with_capacity(paired_len + 1);

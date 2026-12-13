@@ -43,12 +43,12 @@ fn test_expand_attenuation() {
     assert_eq!(atten, 0.0);
 
     // 12 dB below threshold with 4:1 ratio, no knee
-    // atten = 12 * (1 - 1/4) = 9 dB
+    // atten = 12 * (4 - 1) = 36 dB (out = T + R * (in - T))
     let atten = core.calculate_gain_reduction(-32.0, -20.0, 4.0, 0.0);
-    assert!((atten - 9.0).abs() < 0.01, "expected ~9.0, got {atten}");
+    assert!((atten - 36.0).abs() < 0.01, "expected ~36.0, got {atten}");
 
     // Test range cap: 60 dB below threshold with 4:1
-    // uncapped = 60 * 0.75 = 45, but range_db = 40
+    // uncapped = 60 * 3 = 180, but range_db = 40
     let atten = core.calculate_gain_reduction(-80.0, -20.0, 4.0, 0.0);
     assert!(
         (atten - 40.0).abs() < 0.01,

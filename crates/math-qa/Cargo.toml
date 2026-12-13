@@ -1,6 +1,6 @@
 [package]
 name = "math-qa"
-version = "0.5.6"
+version = "0.6.8"
 edition = { workspace = true }
 authors = { workspace = true }
 description = "Quality assurance suite: Wolfram Engine cross-validation for math-audio"
@@ -22,6 +22,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 math-analog = { path = "../math-analog" }
+math-delaunay = { path = "../math-delaunay" }
 math-autodiff = { path = "../math-autodiff" }
 math-dsp = { workspace = true }
 math-iir-fir = { workspace = true }

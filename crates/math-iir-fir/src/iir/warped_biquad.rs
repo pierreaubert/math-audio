@@ -147,6 +147,14 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         db_gain: T,
         lambda: T,
     ) {
+        // Same stability guard as new(): |lambda| < 1 is required for
+        // the warped allpass, non-finite maps to the unwarped filter.
+        let max_lambda: T = lit(0.9999);
+        let lambda = if lambda.is_finite() {
+            lambda.clamp(-max_lambda, max_lambda)
+        } else {
+            T::zero()
+        };
         // An identical retune must preserve the populated observable state
         // bit-for-bit, rather than remapping it through allpass coordinates.
         if self.physical.is_some()

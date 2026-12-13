@@ -71,7 +71,9 @@ impl<'a> Voronoi<'a> {
         // Compute exterior cell rays for hull edges
         if !delaunay.hull.is_empty() {
             let hull = &delaunay.hull;
-            let points = &delaunay.points;
+            // Hull rays follow the jittered hull cycle for collinear
+            // input, so they must use the triangulation coordinates.
+            let points = delaunay.triangulation_points();
             let mut h = *hull.last().unwrap();
             let mut x1 = points[2 * h];
             let mut y1 = points[2 * h + 1];
@@ -114,8 +116,9 @@ impl<'a> Voronoi<'a> {
         let mut fx1 = f64::NEG_INFINITY;
         let mut fy1 = f64::NEG_INFINITY;
         let pts = delaunay.points();
-        for i in (0..pts.len()).step_by(2) {
-            let (x, y) = (pts[i], pts[i + 1]);
+        // Complete pairs only: an unpaired trailing coordinate is not a point.
+        for pair in pts.as_chunks::<2>().0 {
+            let (x, y) = (pair[0], pair[1]);
             if !x.is_finite() || !y.is_finite() {
                 continue;
             }
@@ -221,6 +224,12 @@ impl<'a> Voronoi<'a> {
     /// the `1e-9` floor, and coordinates vastly larger than the box may
     /// dedupe more aggressively than expected.
     pub fn cell_polygon(&self, i: usize) -> Option<Vec<(f64, f64)>> {
+        // Fully collinear sites have no circumcenters (they lie at
+        // infinity perpendicular to the line); their cells are exact
+        // bisector strips clipped to the bounds.
+        if self.delaunay.collinear().len() == self.delaunay.len() && self.delaunay.len() >= 2 {
+            return self.strip_cell_polygon(i);
+        }
         let clipped = self.clip(i)?;
         if clipped.len() < 4 {
             return None; // need at least 2 points (4 floats)
@@ -252,6 +261,129 @@ impl<'a> Voronoi<'a> {
             return None;
         }
         Some(result)
+    }
+
+    /// Exact cell for fully collinear sites: the perpendicular
+    /// bisector strip between neighbouring sites along the line,
+    /// clipped to the bounds rectangle. Coincident duplicates after
+    /// the first own no cell, as in the generic path.
+    fn strip_cell_polygon(&self, i: usize) -> Option<Vec<(f64, f64)>> {
+        let delaunay = self.delaunay;
+        if i >= delaunay.len() {
+            return None;
+        }
+        let (xi, yi) = delaunay.point(i);
+        if (0..i).any(|j| delaunay.point(j) == (xi, yi)) {
+            return None;
+        }
+        // Unique sites in along-line (lexicographic) order.
+        let mut unique: Vec<usize> = Vec::new();
+        for &j in delaunay.collinear() {
+            if unique
+                .last()
+                .is_none_or(|&last| delaunay.point(last) != delaunay.point(j))
+            {
+                unique.push(j);
+            }
+        }
+        let rect = vec![
+            (self.xmin, self.ymin),
+            (self.xmax, self.ymin),
+            (self.xmax, self.ymax),
+            (self.xmin, self.ymax),
+        ];
+        if unique.len() < 2 {
+            return Some(rect);
+        }
+        let (x0, y0) = delaunay.point(unique[0]);
+        let (x1, y1) = delaunay.point(*unique.last().unwrap());
+        let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        if len == 0.0 {
+            return Some(rect);
+        }
+        let (ux, uy) = ((x1 - x0) / len, (y1 - y0) / len);
+        let along = |j: usize| {
+            let (x, y) = delaunay.point(j);
+            (x - x0) * ux + (y - y0) * uy
+        };
+        let m = unique.iter().position(|&j| j == i)?;
+        let s = along(i);
+        let lo = if m == 0 {
+            f64::NEG_INFINITY
+        } else {
+            0.5 * (along(unique[m - 1]) + s)
+        };
+        let hi = if m + 1 == unique.len() {
+            f64::INFINITY
+        } else {
+            0.5 * (s + along(unique[m + 1]))
+        };
+        // Sutherland-Hodgman clip of the bounds rectangle against
+        // lo <= s(p) <= hi, with s measured from the first site.
+        let s_of = |p: (f64, f64)| (p.0 - x0) * ux + (p.1 - y0) * uy;
+        let clip_half = |poly: Vec<(f64, f64)>, keep_above: bool, bound: f64| {
+            let inside = |p: (f64, f64)| {
+                if keep_above {
+                    s_of(p) >= bound
+                } else {
+                    s_of(p) <= bound
+                }
+            };
+            let mut out = Vec::new();
+            if poly.is_empty() {
+                return out;
+            }
+            let mut prev = *poly.last().unwrap();
+            for curr in poly {
+                if inside(curr) {
+                    if !inside(prev) {
+                        let t = (bound - s_of(prev)) / (s_of(curr) - s_of(prev));
+                        out.push((
+                            prev.0 + t * (curr.0 - prev.0),
+                            prev.1 + t * (curr.1 - prev.1),
+                        ));
+                    }
+                    out.push(curr);
+                } else if inside(prev) {
+                    let t = (bound - s_of(prev)) / (s_of(curr) - s_of(prev));
+                    out.push((
+                        prev.0 + t * (curr.0 - prev.0),
+                        prev.1 + t * (curr.1 - prev.1),
+                    ));
+                }
+                prev = curr;
+            }
+            out
+        };
+        let clipped = clip_half(clip_half(rect, true, lo), false, hi);
+        // Inclusive half-plane bounds emit duplicate vertices when a
+        // bisector passes through a box corner (intersection at
+        // t == 0 or t == 1 next to the corner itself), and a bisector
+        // grazing one corner emits that corner three times. Apply the
+        // same epsilon deduplication as the generic cell path so
+        // degenerate results collapse to None below.
+        let eps = self.epsilon();
+        let mut poly: Vec<(f64, f64)> = Vec::new();
+        for p in clipped {
+            if poly.last().is_none_or(|last: &(f64, f64)| {
+                (p.0 - last.0).abs() > eps || (p.1 - last.1).abs() > eps
+            }) {
+                poly.push(p);
+            }
+        }
+        while poly.len() > 1 {
+            let first = poly[0];
+            let last = *poly.last().unwrap();
+            if (first.0 - last.0).abs() <= eps && (first.1 - last.1).abs() <= eps {
+                poly.pop();
+            } else {
+                break;
+            }
+        }
+        if poly.len() < 3 {
+            return None;
+        }
+        Some(poly)
     }
 
     /// Iterate over all cell polygons.

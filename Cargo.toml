@@ -28,13 +28,13 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 
 # CLI and system
-base64 = "0.23"
-byteorder = "1.5"
-clap = { version = "4.5", features = ["derive"] }
+base64 = "0"
+byteorder = "1"
+clap = { version = "4", features = ["derive"] }
 directories = "6"
-log = "0.4.28"
-thiserror = "2.0.17"
-criterion = "0.8.2"
+log = "0.4"
+thiserror = "2"
+criterion = "0.8"
 
 # Optimization and math
 ndarray = { version = "0.17", default-features = false, features = ["rayon", "serde"] }
@@ -51,11 +51,11 @@ rustfft = "6.4"
 delaunator = "1"
 
 # Workspace crates
-math-dsp = { path = "crates/math-dsp", version = "0.5" }
-math-iir-fir = { path = "crates/math-iir-fir", version = "0.5" }
+math-dsp = { path = "crates/math-dsp", version = "0.6" }
+math-iir-fir = { path = "crates/math-iir-fir", version = "0.6" }
 math-optimisation = { path = "crates/math-optimisation", version = "0.6" }
-math-rir = { path = "crates/math-rir", version = "0.5" }
-math-test-functions = { path = "crates/math-test-functions", version = "0.5", default-features = false }
+math-rir = { path = "crates/math-rir", version = "0.6" }
+math-test-functions = { path = "crates/math-test-functions", version = "0.6", default-features = false }
 
 # Plotting and visualization
 plotly = { version = "0.14.1" }

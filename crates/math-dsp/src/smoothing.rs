@@ -49,7 +49,10 @@ impl Smoother {
     /// Process N sample steps at once (updates current value)
     #[inline]
     pub fn next_n(&mut self, n: usize) -> f32 {
-        if self.coeff == 0.0 || (self.current - self.target).abs() < 1e-5 || n == 0 {
+        if n == 0 {
+            return self.current;
+        }
+        if self.coeff == 0.0 || (self.current - self.target).abs() < 1e-5 {
             self.current = self.target;
         } else {
             // current = target + coeff^n * (current - target)

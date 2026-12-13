@@ -12,7 +12,13 @@ pub(crate) fn mutant_best2_into<R: Rng + ?Sized>(
     rng: &mut R,
 ) {
     let mut idxs = [0usize; 4];
-    distinct_indices_into(i, 4, pop.nrows(), rng, &mut idxs);
+    let n_found = distinct_indices_into(i, 4, pop.nrows(), rng, &mut idxs);
+    assert_eq!(
+        n_found,
+        4,
+        "best/2 needs NP >= 5, got population {}",
+        pop.nrows()
+    );
     let r0 = idxs[0];
     let r1 = idxs[1];
     let r2 = idxs[2];

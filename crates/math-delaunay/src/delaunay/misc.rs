@@ -17,9 +17,11 @@ pub(super) fn bbox_scale_sq(coords: &[f64]) -> f64 {
     let mut xmax = f64::NEG_INFINITY;
     let mut ymin = f64::INFINITY;
     let mut ymax = f64::NEG_INFINITY;
-    for i in (0..coords.len()).step_by(2) {
-        let x = coords[i];
-        let y = coords[i + 1];
+    // Complete pairs only: Delaunay::new retains an unpaired trailing
+    // coordinate, which is not a point.
+    for pair in coords.as_chunks::<2>().0 {
+        let x = pair[0];
+        let y = pair[1];
         if !x.is_finite() || !y.is_finite() {
             continue;
         }

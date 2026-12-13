@@ -130,15 +130,28 @@ impl BandpassWorkspace {
             sections
         });
 
-        self.scratch.resize(rir.len(), 0.0);
+        // Zero-pad both ends before filtfilt. Its odd-reflection edge
+        // extension (2*x[0] - x[i]) turns a record that starts at the
+        // direct arrival into a fictitious pre-step that rings through
+        // the narrow bandpass; with 250 ms of leading zeros the
+        // extension is (near-)zero, matching the STI caller. The pad
+        // is trimmed again below.
+        let pad = ((0.25 * sample_rate).ceil() as usize).min(1 << 20);
+        self.scratch.resize(rir.len() + 2 * pad, 0.0);
+        // Only the pads need zeroing on reuse; the middle is fully
+        // overwritten by the copy below. (Callers such as analyze_sti
+        // that already zero-pad their input simply get a longer zero
+        // extension here, which is harmless.)
+        self.scratch[..pad].fill(0.0);
+        self.scratch[pad + rir.len()..].fill(0.0);
         self.output.resize(rir.len(), 0.0);
 
         for (i, &s) in rir.iter().enumerate() {
-            self.scratch[i] = f64::from(s);
+            self.scratch[pad + i] = f64::from(s);
         }
 
         let filtered = self.filter.process(&self.scratch, coeffs);
-        for (output, &sample) in self.output.iter_mut().zip(filtered) {
+        for (output, &sample) in self.output.iter_mut().zip(&filtered[pad..pad + rir.len()]) {
             *output = sample as f32;
         }
 
@@ -302,12 +315,14 @@ mod tests {
     fn bandpass_dc_is_suppressed() {
         // DC offset → highpass leg should strongly attenuate.
         let sr = 48000.0;
-        let mut sig = vec![1.0f32; (sr * 0.2) as usize];
-        // Trigger filtfilt edge effects only by dropping the first 100 ms.
+        let mut sig = vec![1.0f32; sr as usize];
         let in_rms = rms(&sig);
         let out = bandpass(&sig, 1000.0, BandWidth::Octave, sr, 4);
-        let trim = (sr * 0.1) as usize;
-        let out_rms = rms(&out[trim..]);
+        // Measure the settled middle: zero-extension sees a step at each
+        // record edge, so edge samples carry the (correct) step ring.
+        let mid_start = (sr * 0.45) as usize;
+        let mid_end = (sr * 0.55) as usize;
+        let out_rms = rms(&out[mid_start..mid_end]);
         // After settling the band-limited DC should be well below the
         // input level — 40 dB is conservative for order=4 (filtfilt
         // doubles it).

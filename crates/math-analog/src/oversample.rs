@@ -1,8 +1,11 @@
 //! Zero-allocation polyphase allpass half-band 2x and 4x oversampling wrappers.
 //!
 //! Uses a 2-path polyphase IIR half-band architecture (Valenzuela & Constantinides /
-//! HIIR) with 4 cascaded 1st-order allpass sections per branch (`~95 dB` stopband
-//! rejection, minimal phase latency, zero heap allocations per sample).
+//! HIIR) with 4 cascaded 1st-order allpass sections per branch (minimal phase
+//! latency, zero heap allocations per sample). With the coefficients below the
+//! response is flat to `0.20 * F_up`, `-3.01 dB` at `0.25 * F_up`, about
+//! `-28 dB` at `0.30 * F_up` and about `-42 dB` at `0.45 * F_up` (pinned by
+//! the `math-qa.halfband-response.v1` Wolfram case).
 
 /// Single 1st-order allpass section `H(z) = (a + z^-1) / (1 + a * z^-1)`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,14 +38,18 @@ impl Allpass1 {
     }
 }
 
-/// 2x polyphase half-band IIR upsampler/downsampler (8th-order elliptic half-band).
+/// 2x polyphase half-band IIR upsampler/downsampler (8th-order half-band).
 #[derive(Debug, Clone)]
 pub struct HalfBand2x {
-    // Standard HIIR 4+4 polyphase allpass coefficients (~95 dB stopband, 0.05 transition).
+    // HIIR 4+4 polyphase allpass coefficients (see module docs for the
+    // measured magnitude response of this set).
     up_even: [Allpass1; 4],
     up_odd: [Allpass1; 4],
     dn_even: [Allpass1; 4],
     dn_odd: [Allpass1; 4],
+    // Previous odd-branch output: H(z) = Ae(z^2) + z^-1 Ao(z^2) pairs the
+    // even output at k with the odd branch output at k - 1.
+    dn_odd_prev: f64,
 }
 
 const COEFF_EVEN: [f64; 4] = [
@@ -85,6 +92,7 @@ impl HalfBand2x {
             up_odd: odd,
             dn_even: even,
             dn_odd: odd,
+            dn_odd_prev: 0.0,
         }
     }
 
@@ -99,6 +107,7 @@ impl HalfBand2x {
         {
             s.reset();
         }
+        self.dn_odd_prev = 0.0;
     }
 
     /// Upsample 1 base-rate sample into 2 oversampled samples `[s0, s1]`.
@@ -126,7 +135,9 @@ impl HalfBand2x {
         for ap in &mut self.dn_odd {
             o = ap.tick(o);
         }
-        0.5 * (e + o)
+        let y = 0.5 * (e + self.dn_odd_prev);
+        self.dn_odd_prev = o;
+        y
     }
 
     /// Process one base-rate sample through a nonlinear closure `f` at 2x rate.

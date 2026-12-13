@@ -65,6 +65,65 @@ Work present in the tree but not yet committed or released:
   QA gates added (v0.5.6).
 - Crate versions aligned across the workspace; `rust-version = "1.99.0"`
   declared; the `nalgebra` patch is removed after updating.
+- Bug-fix sweep (2026-12-13), every fix proven against a new `math-qa`
+  Wolfram Engine oracle (checked-in golden regenerated live, case IDs in
+  `crates/math-qa/validation-manifest.toml`):
+  - `math-test-functions` 0.6.7: corrected `ackley_n2` (removed spurious
+    cosine factors), `levy_n13` (dropped the Levy w-transform),
+    `xin_she_yang_n3` (full BenchmarkFcns formula), `perm_d_beta`
+    (`(x_j/j)^i - 1`, minimum 0 at (1, 2, ...)), and `ridge` metadata
+    (minimum -5 at (-5, 0, ...)).
+  - `math-analog` 0.6.9: `HalfBand2x::downsample` paired the even branch
+    with the wrong odd sample (missing `z^-1` in
+    `H(z) = Ae(z^2) + z^-1 Ao(z^2)`), passing ~94% at 0.30 F_up instead of
+    4%; documented stopband corrected to the measured response.
+  - `math-dsp` 0.6.40: windowed IR frequency response no longer scales by
+    1/FFT-size (unit delta read -48..-78 dB instead of 0 dB); expander
+    attenuation uses `(R - 1)` per dB below threshold (was compression
+    slope); `Smoother::next_n(0)` is the identity; `smooth_response`
+    returns the paired prefix when octaves = 0; third-octave bands now
+    partition the spectrum (geometric-mean boundaries, gap tones lost
+    18 dB) and the segment window no longer zeroes the direct arrival
+    (flat-top IR window); excess group delay is differentiated on the
+    dense FFT grid before log resampling (sparse-grid unwrap flipped
+    its sign); documented that bliss-compatible loudness intentionally
+    keeps upstream's `10*log10(rms)` scaling.
+  - `math-iir-fir` 0.6.32: RBJ low/high shelves honor Q
+    (`2*sqrt(A)*alpha` with `alpha = sin(w)/(2Q)`; Q was stored/exported
+    but had zero effect); Kirkeby correction honors `config.window`
+    (was hardcoded Hann); `WarpedBiquad::update_params` applies the
+    constructor's lambda clamp; new `interpolate_phase_unwrapped` keeps
+    phase winding when interpolating smoothed phase in Kirkeby design.
+  - `math-autodiff` 0.6.1: shelf Q fix as above (its gradient was
+    exactly 0); RBJ bandpass uses the geometric centre
+    `sqrt(f1*f2)` (was arithmetic mean, peak at 1650 Hz instead of
+    949 Hz for 300/3000 Hz edges), gradients updated.
+  - `math-rir` 0.6.17: octave/third-octave `bandpass` zero-pads 250 ms
+    before filtfilt; odd reflection of an RIR starting at the direct
+    arrival invented a pre-step 52x the true band peak.
+  - `math-delaunay` 0.6.7: odd-length flat coordinates no longer panic
+    (complete-pairs iteration, as documented); collinear Voronoi cells
+    are exact bisector strips (were wrong or missing) and circumcenters
+    use the jittered triangulation coordinates as in d3-delaunay.
+  - `math-optimisation` 0.6.3: DE rejects populations that cannot form
+    the mutant (`Strategy::min_population`: rand/2 needs NP >= 6,
+    best/2 NP >= 5) instead of silently reusing index 0.
+  - `math-qa` 0.6.8: 16 new Wolfram cases (dynamics-static,
+    smoother-recurrence, halfband-response, windowed-fr, bands-edge,
+    delaunay-bbox, warped-guard, kirkeby-window, smooth-response,
+    shelf-q, autodiff-bandpass, third-octave-partition, phase-interp,
+    de-min-population, group-delay, voronoi-collinear) and 10 new
+    `test_functions` points, each failing on the pre-fix code except
+    group-delay: that Wolfram case pins the dense-grid differentiation
+    strategy at the public `compute_group_delay` boundary (correct
+    before and after), while the two fixed production call sites are
+    pinned by the failing-pre-fix in-crate ESS and legacy FFT
+    pure-delay tests in `math-dsp`.
+- Version alignment to 0.6: every `0.5.x` crate moved to `0.6.(x+1)`
+  (and `math-convex-hull` 0.3.5 to 0.6.6, version-only, no code
+  change); crates already on `0.6.x` (`math-autodiff` 0.6.1,
+  `math-optimisation` 0.6.3) are unchanged. Workspace dependency
+  requirements updated to `0.6` to match.
 
 ## [0.5.5] - 2026-10-31
 

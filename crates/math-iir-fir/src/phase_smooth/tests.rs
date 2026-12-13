@@ -2,6 +2,7 @@ use super::misc::compute_group_delay;
 use super::misc::find_interpolation_indices;
 use super::misc::integrate_group_delay;
 use super::misc::interpolate_phase_complex;
+use super::misc::interpolate_phase_unwrapped;
 use super::misc::unwrap_phase;
 use super::smooth::smooth_octave;
 use super::smooth::smooth_phase_via_group_delay;
@@ -180,6 +181,34 @@ fn test_interpolate_phase_complex_basic() {
     assert!(approx_eq(result[0], 0.0, 0.1));
     assert!(approx_eq(result[2], -PI / 2.0, 0.1));
     assert!(approx_eq(result[4], -PI, 0.1));
+}
+
+#[test]
+fn test_interpolate_phase_mismatched_lengths_use_paired_prefix() {
+    // Longer frequency slice than phase slice: only the paired
+    // prefix may be searched or indexed (no out-of-bounds panic),
+    // and targets above it clamp to the last paired phase.
+    let src_freqs = vec![100.0, 1000.0, 10000.0];
+    let src_phase = vec![0.0, -PI / 2.0];
+    let targets = vec![100.0, 1000.0, 10000.0];
+
+    let complex = interpolate_phase_complex(&src_freqs, &src_phase, &targets);
+    assert!(approx_eq(complex[0], 0.0, 1e-12));
+    assert!(approx_eq(complex[1], -PI / 2.0, 1e-12));
+    assert!(approx_eq(complex[2], -PI / 2.0, 1e-12));
+
+    let unwrapped = interpolate_phase_unwrapped(&src_freqs, &src_phase, &targets);
+    assert!(approx_eq(unwrapped[0], 0.0, 1e-12));
+    assert!(approx_eq(unwrapped[1], -PI / 2.0, 1e-12));
+    assert!(approx_eq(unwrapped[2], -PI / 2.0, 1e-12));
+
+    // Longer phase slice than frequency slice: extra phases ignored.
+    let short_freqs = vec![100.0, 1000.0];
+    let long_phase = vec![0.0, -PI / 2.0, -PI];
+    let complex = interpolate_phase_complex(&short_freqs, &long_phase, &targets);
+    assert!(approx_eq(complex[2], -PI / 2.0, 1e-12));
+    let unwrapped = interpolate_phase_unwrapped(&short_freqs, &long_phase, &targets);
+    assert!(approx_eq(unwrapped[2], -PI / 2.0, 1e-12));
 }
 
 #[test]

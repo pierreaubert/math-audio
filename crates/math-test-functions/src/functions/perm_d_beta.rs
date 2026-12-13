@@ -3,8 +3,8 @@
 use ndarray::Array1;
 
 /// Perm Function d, β - another variant of the perm function
-/// Global minimum: f(x) = 0 at x = (1/1, 1/2, 1/3, ..., 1/d)
-/// Bounds: x_i in [-1, 1]
+/// Global minimum: f(x) = 0 at x = (1, 2, 3, ..., d)
+/// Bounds: x_i in [-d, d]
 pub fn perm_d_beta(x: &Array1<f64>) -> f64 {
     let d = x.len();
     let beta = 0.5; // Parameter β
@@ -14,8 +14,8 @@ pub fn perm_d_beta(x: &Array1<f64>) -> f64 {
         let mut inner_sum = 0.0;
         for j in 1..=d {
             let xj = x[j - 1];
-            inner_sum += ((j as f64).powf(i as f64) + beta)
-                * (xj.powf(i as f64) - (1.0 / j as f64).powf(i as f64));
+            inner_sum +=
+                ((j as f64).powf(i as f64) + beta) * ((xj / j as f64).powf(i as f64) - 1.0);
         }
         outer_sum += inner_sum.powi(2);
     }

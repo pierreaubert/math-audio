@@ -45,6 +45,32 @@ pub enum Strategy {
 }
 
 impl Strategy {
+    /// Smallest population that can form this strategy's mutant.
+    ///
+    /// Mutation draws indices distinct from each other and from the
+    /// target: rand/2 needs 5 such indices (NP >= 6) and best/2
+    /// needs 4 (NP >= 5). Every /1 strategy needs at most 3, so the
+    /// global DE minimum of 4 applies.
+    #[must_use]
+    pub fn min_population(self) -> usize {
+        match self {
+            Strategy::Rand2Bin | Strategy::Rand2Exp => 6,
+            Strategy::Best2Bin | Strategy::Best2Exp => 5,
+            Strategy::Best1Bin
+            | Strategy::Best1Exp
+            | Strategy::Rand1Bin
+            | Strategy::Rand1Exp
+            | Strategy::CurrentToBest1Bin
+            | Strategy::CurrentToBest1Exp
+            | Strategy::RandToBest1Bin
+            | Strategy::RandToBest1Exp
+            | Strategy::AdaptiveBin
+            | Strategy::AdaptiveExp
+            | Strategy::LShadeBin
+            | Strategy::LShadeExp => 4,
+        }
+    }
+
     /// Returns the crossover type implied by the strategy name.
     #[must_use]
     pub fn crossover(self) -> Crossover {

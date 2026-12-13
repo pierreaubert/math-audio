@@ -36,7 +36,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
             inequality_constraints: vec![],
             equality_constraints: vec![],
             description: "Modified Ackley N.2 function".to_string(),
-            multimodal: true,
+            multimodal: false,
             dimensions: vec![2],
         },
     );
@@ -1330,7 +1330,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "perm_d_beta".to_string(),
             bounds: vec![(-2.0, 2.0); 2],
-            global_minima: vec![(vec![1.0, 0.5], 0.0)],
+            global_minima: vec![(vec![1.0, 2.0], 0.0)],
             inequality_constraints: vec![],
             equality_constraints: vec![],
             description: "Perm d,β function".to_string(),
@@ -1442,7 +1442,7 @@ pub fn get_function_metadata() -> HashMap<String, FunctionMetadata> {
         FunctionMetadata {
             name: "ridge".to_string(),
             bounds: vec![(-5.0, 5.0); 2],
-            global_minima: vec![(vec![0.0, 0.0], 0.0)],
+            global_minima: vec![(vec![-5.0, 0.0], -5.0)],
             inequality_constraints: vec![],
             equality_constraints: vec![],
             description: "Ridge function".to_string(),
@@ -2210,6 +2210,8 @@ mod tests {
         // Test Perm 0,d,β at (1, 1/2)
         let x = Array1::from_vec(vec![1.0, 0.5]);
         assert!((perm_0_d_beta(&x) - 0.0).abs() < tolerance);
+        // Test Perm d,β at (1, 2)
+        let x = Array1::from_vec(vec![1.0, 2.0]);
         assert!((perm_d_beta(&x) - 0.0).abs() < tolerance);
     }
 

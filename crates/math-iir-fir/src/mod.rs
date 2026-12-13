@@ -96,7 +96,10 @@ pub use fir_design::{
 };
 
 // Re-export phase smoothing functions
-pub use phase_smooth::{interpolate_phase_complex, smooth_phase_via_group_delay, unwrap_phase};
+pub use phase_smooth::{
+    interpolate_phase_complex, interpolate_phase_unwrapped, smooth_phase_via_group_delay,
+    unwrap_phase,
+};
 
 // Re-export SVF filter types
 pub use svf::{SvfFilter, SvfFilterType};

@@ -633,8 +633,9 @@ pub fn compute_windowed_fr(
         }
         fft_forward.process(&mut buf);
 
-        // Normalize by FFT size
-        let norm = 1.0 / fft_size as f32;
+        // No 1/N normalization: the DFT of an impulse response is a
+        // transfer function, so a unit delta must read 0 dB at any
+        // zero-padded FFT size.
 
         // Generate log-spaced output frequencies and compute magnitude in dB
         let log_start = 20.0_f32.ln();
@@ -653,7 +654,7 @@ pub fn compute_windowed_fr(
 
             // Map to nearest FFT bin
             let bin = ((target_freq / freq_resolution).round() as usize).clamp(1, num_bins - 1);
-            let mag = buf[bin].norm() * norm;
+            let mag = buf[bin].norm();
             let db = if mag > 1e-20 {
                 20.0 * mag.log10()
             } else {

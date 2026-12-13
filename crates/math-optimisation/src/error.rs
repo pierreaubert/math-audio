@@ -29,8 +29,10 @@ pub enum DEError {
         upper: f64,
     },
 
-    /// Population size is too small (must be >= 4).
-    #[error("population size ({pop_size}) must be >= 4 for DE algorithm")]
+    /// Population size is too small for the selected algorithm or
+    /// strategy (DE needs at least 4; rand/2 needs 6 and best/2
+    /// needs 5 distinct-index slots).
+    #[error("population size ({pop_size}) is too small for the selected algorithm or strategy")]
     PopulationTooSmall {
         /// The invalid population size
         pop_size: usize,

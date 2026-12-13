@@ -50,6 +50,20 @@ expandedGriewankRosenbrock[x_] := Module[{n = Length[x], sum = 0., f},
   sum
 ];
 binhKornC1[x_] := (x[[1]] - 5.)^2 + x[[2]]^2 - 25.;
+(* Jamil & Yang 2013 Ackley 2 (unimodal, no cosine factors). *)
+ackleyN2[x_] := -200. Exp[-0.02 Sqrt[x[[1]]^2 + x[[2]]^2]];
+(* SFU Levy N.13: x used directly (the w transform belongs to Levy). *)
+levyN13[x_] := (Sin[3 Pi x[[1]]]^2 + (x[[1]] - 1.)^2 (1. + Sin[3 Pi x[[2]]]^2) + (x[[2]] - 1.)^2 (1. + Sin[2 Pi x[[2]]]^2));
+(* BenchmarkFcns Xin-She Yang N.3, beta = 15, m = 5. *)
+xinSheYangN3[x_] := (Exp[-Total[(# / 15.)^10 & /@ x]] - 2. Exp[-Total[#^2 & /@ x]] Product[Cos[xi]^2, {xi, x}]);
+(* SFU Perm d, beta (beta = 0.5): zero at x = (1, 2, ..., d). *)
+permDBeta[x_] := Module[{d = Length[x]},
+  Total[Table[
+    Total[Table[(j^i + 0.5) ((x[[j]] / j)^i - 1.), {j, 1, d}]]^2,
+    {i, 1, d}
+  ]]
+];
+ridge[x_] := x[[1]] + 100. Sqrt[Total[Drop[x, 1]^2]];
 
 points = <|
   "sphere_123" -> {1., 2., 3.},
@@ -66,7 +80,17 @@ points = <|
   "xsy4_asym" -> {0.4, -0.6},
   "egr_11" -> {1., 1.},
   "egr_asym" -> {0.5, -0.25, 0.75},
-  "binh_korn_c1" -> {2., 3.}
+  "binh_korn_c1" -> {2., 3.},
+  "ackley_n2_00" -> {0., 0.},
+  "ackley_n2_asym" -> {0.5, 0.25},
+  "levy_n13_00" -> {0., 0.},
+  "levy_n13_asym" -> {2., 0.5},
+  "xsy3_00" -> {0., 0.},
+  "xsy3_12" -> {1., 2.},
+  "perm_d_12" -> {1., 2.},
+  "perm_d_21" -> {2., 1.},
+  "ridge_m50" -> {-5., 0.},
+  "ridge_12" -> {1., 2.}
 |>;
 payload = <|
   "schema_version" -> 1,
@@ -86,7 +110,17 @@ payload = <|
     "xsy4_asym" -> N[xinSheYangN4[points["xsy4_asym"]], 16],
     "egr_11" -> N[expandedGriewankRosenbrock[points["egr_11"]], 16],
     "egr_asym" -> N[expandedGriewankRosenbrock[points["egr_asym"]], 16],
-    "binh_korn_c1" -> N[binhKornC1[points["binh_korn_c1"]], 16]
+    "binh_korn_c1" -> N[binhKornC1[points["binh_korn_c1"]], 16],
+    "ackley_n2_00" -> N[ackleyN2[points["ackley_n2_00"]], 16],
+    "ackley_n2_asym" -> N[ackleyN2[points["ackley_n2_asym"]], 16],
+    "levy_n13_00" -> N[levyN13[points["levy_n13_00"]], 16],
+    "levy_n13_asym" -> N[levyN13[points["levy_n13_asym"]], 16],
+    "xsy3_00" -> N[xinSheYangN3[points["xsy3_00"]], 16],
+    "xsy3_12" -> N[xinSheYangN3[points["xsy3_12"]], 16],
+    "perm_d_12" -> N[permDBeta[points["perm_d_12"]], 16],
+    "perm_d_21" -> N[permDBeta[points["perm_d_21"]], 16],
+    "ridge_m50" -> N[ridge[points["ridge_m50"]], 16],
+    "ridge_12" -> N[ridge[points["ridge_12"]], 16]
   |>
 |>;
 WriteString[$Output, ExportString[payload, "RawJSON", "Compact" -> True], "\n"];

@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.dynamics-static.v1","threshold_db":-2.0e1,"range_cap_db":4.0e1,"values":{"comp_r4_m8":9.0,"comp_r4_knee_m20":0.5625,"exp_r2_m30":1.0e1,"exp_r4_m30":3.0e1,"exp_r4_m32":3.6e1,"exp_r4_knee_m20":2.25,"exp_r4_m80_capped":4.0e1}}

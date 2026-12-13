@@ -9,7 +9,7 @@ use num_complex::Complex64;
 use rustfft::FftPlanner;
 use rustfft::num_traits::Zero;
 
-use super::super::fir::{WindowType, generate_window};
+use super::super::fir::generate_window;
 use super::fir_design_config::FirDesignConfig;
 use super::fir_phase::{FirPhase, finalize_impulse_response};
 use super::misc::interpolate_log_space;
@@ -270,7 +270,8 @@ impl FirDesignContext {
             meas_phase_deg.map(|phase_deg| {
                 let meas_phase_rad: Vec<f64> = phase_deg.iter().map(|&d| d.to_radians()).collect();
 
-                let smoothed_phase_rad = if config.phase_smoothing_octaves > 0.0 {
+                let smoothed = config.phase_smoothing_octaves > 0.0;
+                let smoothed_phase_rad = if smoothed {
                     super::super::phase_smooth::smooth_phase_via_group_delay(
                         meas_freqs,
                         &meas_phase_rad,
@@ -280,11 +281,22 @@ impl FirDesignContext {
                     meas_phase_rad
                 };
 
-                let meas_phase_interp = super::super::phase_smooth::interpolate_phase_complex(
-                    meas_freqs,
-                    &smoothed_phase_rad,
-                    &linear_freqs,
-                );
+                // Smoothed phase is unwrapped: interpolate it log-linearly
+                // so winding survives sparse grids. Raw measured phase is
+                // wrapped, where the complex chord method applies.
+                let meas_phase_interp = if smoothed {
+                    super::super::phase_smooth::interpolate_phase_unwrapped(
+                        meas_freqs,
+                        &smoothed_phase_rad,
+                        &linear_freqs,
+                    )
+                } else {
+                    super::super::phase_smooth::interpolate_phase_complex(
+                        meas_freqs,
+                        &smoothed_phase_rad,
+                        &linear_freqs,
+                    )
+                };
 
                 let min_phase = self.compute_minimum_phase_from_magnitude(&meas_spl_interp);
 
@@ -368,7 +380,10 @@ impl FirDesignContext {
         self.real_buf[..fft_len].rotate_right(shift);
 
         let start_idx = shift - n_taps / 2;
-        let window = generate_window(n_taps, WindowType::Hann, 0.0);
+        // Kaiser beta 5.0 matches fir_phase.rs; beta is ignored by
+        // the other window types, and 0.0 would silently turn Kaiser
+        // into a rectangular window.
+        let window = generate_window(n_taps, config.window, 5.0);
         self.window_buf[..n_taps].copy_from_slice(&window[..n_taps]);
         let mut coeffs = vec![0.0; n_taps];
         for (i, coeff) in coeffs.iter_mut().enumerate() {

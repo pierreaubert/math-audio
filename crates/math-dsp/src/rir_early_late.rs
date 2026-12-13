@@ -18,7 +18,9 @@
 //!   [`third_octave_spl`] aggregates FFT power into the ISO third-octave
 //!   centres [`THIRD_OCTAVE_CENTERS_HZ`] (energy domain) and reports dB
 //!   relative to each segment's own broadband peak (0 dB = loudest band).
-//!   FFT uses a Hann window and next-pow-2 size; this path compares only
+//!   FFT uses a flat-top IR window with a Hann fade over the last
+//!   quarter (segments start at the direct arrival) and next-pow-2
+//!   size; this path compares only
 //!   spectral shape because each segment has a separate 0 dB reference.
 //!   [`third_octave_contributions`] instead keeps the early, late, and full
 //!   energy contributions on one common reference for report comparisons.
@@ -166,10 +168,49 @@ pub fn split_early_late_auto(ir: &[f32], sample_rate: f64, split_ms: f64) -> (Ve
     split_early_late(ir, direct, sample_rate, split_ms)
 }
 
-fn hann(n: usize) -> Vec<f64> {
+/// IR window: flat over the first three quarters, Hann fade-out over
+/// the last quarter. Segments start at the direct arrival, so a
+/// symmetric Hann (first tap exactly 0) would erase the direct sound;
+/// the fade-in half of the Hann belongs to the silence before it.
+/// The flat top also keeps neighbor-band leakage under the QA
+/// ceiling that a full-length fade-out would breach.
+fn ir_window(n: usize) -> Vec<f64> {
+    let fade = (n / 4).max(1);
+    let flat_end = n - fade;
     (0..n)
-        .map(|i| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()))
+        .map(|i| {
+            if i < flat_end {
+                1.0
+            } else {
+                0.5 * (1.0 + (std::f64::consts::PI * (i - flat_end) as f64 / fade as f64).cos())
+            }
+        })
         .collect()
+}
+
+/// Band index for frequency `f`: geometric-mean boundaries between
+/// adjacent nominal centres (outer edges at `fc * 2^(+-1/6)`), so the
+/// bands partition `[100/2^(1/6), 10000*2^(1/6)]` with no gaps. The
+/// nominal skirts `fc * 2^(+-1/6)` of neighbouring centres do not
+/// meet (e.g. 1403–1425 Hz between 1250 and 1600), and bins there
+/// must still land in exactly one band.
+fn band_index(f: f64) -> Option<usize> {
+    let edge = 2f64.powf(1.0 / 6.0);
+    if f < THIRD_OCTAVE_CENTERS_HZ[0] / edge
+        || f > THIRD_OCTAVE_CENTERS_HZ[THIRD_OCTAVE_CENTERS_HZ.len() - 1] * edge
+    {
+        return None;
+    }
+    let mut best = 0usize;
+    let mut best_d = f64::INFINITY;
+    for (b, &fc) in THIRD_OCTAVE_CENTERS_HZ.iter().enumerate() {
+        let d = (f.ln() - fc.ln()).abs();
+        if d < best_d {
+            best_d = d;
+            best = b;
+        }
+    }
+    Some(best)
 }
 
 fn segment_band_power(segment: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
@@ -182,7 +223,7 @@ fn segment_band_power(segment: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
         .next_power_of_two()
         .max(16);
     let n_fft = segment.len().next_power_of_two().max(16).max(min_n);
-    let window = hann(segment.len());
+    let window = ir_window(segment.len());
     let mut buf: Vec<Complex<f64>> = vec![Complex::new(0.0, 0.0); n_fft];
     let mut wsum = 0.0;
     for (i, &s) in segment.iter().enumerate() {
@@ -204,22 +245,12 @@ fn segment_band_power(segment: &[f32], sample_rate: f64) -> Vec<(f64, f64)> {
         if k > 0 && k < half {
             p *= 2.0; // fold negative frequencies
         }
-        // Nearest-centre assignment in log frequency (fixed-centre variant).
+        // Nearest-centre assignment in log frequency (fixed-centre
+        // variant); the bands partition the covered range (band_index).
         if f <= 0.0 {
             continue;
         }
-        let mut best = 0usize;
-        let mut best_d = f64::INFINITY;
-        for (b, &fc) in THIRD_OCTAVE_CENTERS_HZ.iter().enumerate() {
-            let d = (f.ln() - fc.ln()).abs();
-            if d < best_d {
-                best_d = d;
-                best = b;
-            }
-        }
-        // Only count bins inside the band's third-octave skirts.
-        let edge = 2f64.powf(1.0 / 6.0);
-        if f >= THIRD_OCTAVE_CENTERS_HZ[best] / edge && f <= THIRD_OCTAVE_CENTERS_HZ[best] * edge {
+        if let Some(best) = band_index(f) {
             bands[best] += p;
         }
     }
@@ -317,18 +348,13 @@ pub fn third_octave_contributions(
         fft.process(&mut buf);
         let mut power = vec![0.0; THIRD_OCTAVE_CENTERS_HZ.len()];
         let df = sample_rate / n_fft as f64;
-        let edge = 2f64.powf(1.0 / 6.0);
         for (k, bin) in buf.iter().enumerate().take(n_fft / 2 + 1).skip(1) {
             let f = k as f64 * df;
             let mut p = bin.norm_sqr() / n_fft as f64;
             if k < n_fft / 2 {
                 p *= 2.0;
             }
-            if let Some((i, _)) = THIRD_OCTAVE_CENTERS_HZ
-                .iter()
-                .enumerate()
-                .find(|(_, fc)| f >= **fc / edge && f <= **fc * edge)
-            {
+            if let Some(i) = band_index(f) {
                 power[i] += p;
             }
         }
