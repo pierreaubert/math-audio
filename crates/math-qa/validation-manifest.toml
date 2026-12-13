@@ -639,3 +639,55 @@ unit = "parameter"
 limit = 1e-6
 tolerance = "Levenberg-Marquardt on 1e-7 residual scale (J^T J = 1e-14 I) <= 1e-6"
 tier = "smoke"
+
+[[case]]
+id = "math-qa.isres-stochastic-ranking.v1"
+owner = "math-optimisation"
+script = "isres_stochastic_ranking.wls"
+golden = "isres_stochastic_ranking.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_isres_stochastic_ranking"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 0.25
+tolerance = "ISRES Runarsson & Yao stochastic ranking crosses infeasible barrier to global optimum <= 0.25"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.cmaes-ipop-hsig.v1"
+owner = "math-optimisation"
+script = "cmaes_ipop_hsig.wls"
+golden = "cmaes_ipop_hsig.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_cmaes_ipop_hsig"
+metric = "max_absolute_error"
+unit = "sigma"
+limit = 1e-10
+tolerance = "CMA-ES post-IPOP-restart h_sigma uses per-restart generation counter (sigma2 <= 1e-10)"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.tukey-window.v1"
+owner = "math-dsp"
+script = "tukey_window.wls"
+golden = "tukey_window.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_tukey_window"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-5
+tolerance = "apply_tukey_window matches exact Wolfram TukeyWindow <= 1e-5 across even/odd N and alpha"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.zwicker-sharpness.v1"
+owner = "math-dsp"
+script = "zwicker_sharpness.wls"
+golden = "zwicker_sharpness.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_zwicker_sharpness"
+metric = "max_absolute_error"
+unit = "acum"
+limit = 1e-6
+tolerance = "SHARPNESS_WEIGHT and sharpness() match Fastl & Zwicker Eq. (9.1) <= 1e-6 acum"
+tier = "smoke"

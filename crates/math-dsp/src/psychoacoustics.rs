@@ -132,10 +132,34 @@ pub fn ltass_program_weight_db(freq_hz: f64) -> f64 {
     }
 }
 
-/// Sharpness weighting function per Bark band.
+/// Sharpness weighting function per Bark band (`g(z)` in Fastl & Zwicker,
+/// *Psychoacoustics: Facts and Models*, 3rd ed., Ch. 9, Eq. 9.1):
+/// `1.0` for `z <= 16`, `0.066 * exp(0.171 * z)` for `z > 16`.
 pub const SHARPNESS_WEIGHT: [f64; 24] = [
-    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.2, 1.5, 1.8, 2.2,
-    2.7, 3.3, 4.0, 5.0, 6.2,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.207_919_505_828_205,
+    1.433_185_319_228_043,
+    1.700_461_122_897_802,
+    2.017_581_391_389_314,
+    2.393_841_656_281_774,
+    2.840_270_979_801_138,
+    3.369_955_242_248_883,
+    3.998_420_719_545_521,
 ];
 
 const ROUGHNESS_B1: f64 = 3.5;
@@ -476,12 +500,15 @@ pub fn total_loudness(specific: &[f64; 24]) -> f64 {
 
 /// Compute Zwicker sharpness in acum from specific loudness.
 pub fn sharpness(specific_loudness: &[f64; 24]) -> f64 {
+    let denominator = total_loudness(specific_loudness);
+    if !denominator.is_finite() || denominator <= 0.0 {
+        return 0.0;
+    }
     let numerator = specific_loudness
         .iter()
         .enumerate()
         .map(|(z, n)| n * SHARPNESS_WEIGHT[z] * (z + 1) as f64)
         .sum::<f64>();
-    let denominator = total_loudness(specific_loudness).max(0.001);
     0.11 * numerator / denominator
 }
 

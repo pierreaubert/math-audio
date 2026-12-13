@@ -255,22 +255,14 @@ fn stochastic_rank<R: Rng + ?Sized>(pop: &mut [Individual], pf: f64, rng: &mut R
     for _ in 0..n.saturating_sub(1) {
         let mut swapped = false;
         for i in 0..(n - 1) {
-            // If both are feasible, always compare by objective; if both are
-            // infeasible, always compare by violation. Otherwise apply the
-            // pf coin flip — this is the original R&Y prescription.
+            // Runarsson & Yao (2000) Fig. 1: if both are feasible, always
+            // compare by objective; whenever at least one is infeasible,
+            // compare by objective with probability `pf` and by violation
+            // otherwise so lower-f infeasible offspring can bridge barriers.
             let a = &pop[i];
             let b = &pop[i + 1];
             let both_feasible = a.max_violation <= 0.0 && b.max_violation <= 0.0;
-            let both_infeasible = a.max_violation > 0.0 && b.max_violation > 0.0;
-            let compare_by_fun = if both_feasible {
-                true
-            } else if both_infeasible {
-                rng.random::<f64>() < pf
-            } else {
-                // One feasible, one not — feasible always wins (feasibility
-                // is treated as an absolute preference outside of ranking).
-                false
-            };
+            let compare_by_fun = both_feasible || rng.random::<f64>() < pf;
 
             let need_swap = if compare_by_fun {
                 a.fun > b.fun

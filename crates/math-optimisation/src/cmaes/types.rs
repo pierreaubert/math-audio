@@ -196,6 +196,7 @@ where
     let mut min_viol = initial_viol;
     let mut nfev = 1usize;
     let mut nit = 0usize;
+    let mut restart_gen = 0usize;
     let mut last_improvement_fun = best_fun;
     let mut last_improvement_viol = min_viol;
     let mut stagnation_counter = 0usize;
@@ -319,7 +320,7 @@ where
         }
         let norm_ps = ps.norm();
 
-        let hsig_den = (1.0 - (1.0 - coeffs.cs).powi(2 * (nit as i32 + 1))).sqrt() * chi_n;
+        let hsig_den = (1.0 - (1.0 - coeffs.cs).powi(2 * (restart_gen as i32 + 1))).sqrt() * chi_n;
         let hsig = if hsig_den > 0.0 {
             norm_ps / hsig_den < 1.4 + 2.0 / (n_f + 1.0)
         } else {
@@ -416,6 +417,7 @@ where
         }
 
         nit += 1;
+        restart_gen += 1;
         // Progress means a better feasible value, or — while nothing
         // feasible is known — a smaller constraint violation.
         let improved = if constrained && !found_feasible {
@@ -491,6 +493,7 @@ where
                 invsqrt_c = DMatrix::<f64>::identity(n, n);
                 pc.fill(0.0);
                 ps.fill(0.0);
+                restart_gen = 0;
                 sigma = sigma0_init;
                 stagnation_counter = 0;
                 last_improvement_fun = best_fun;

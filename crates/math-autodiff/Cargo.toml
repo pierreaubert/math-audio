@@ -31,5 +31,6 @@ harness = false
 approx = { workspace = true }
 rand = { workspace = true }
 criterion = { workspace = true }
+proptest = { workspace = true }
 
 [lints]

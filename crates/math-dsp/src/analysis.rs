@@ -43,6 +43,7 @@ mod write;
 
 pub use analyze::*;
 pub use analyzer::*;
+pub use apply::apply_tukey_window;
 pub use capture_quality::*;
 pub use common_clock::*;
 pub use compute::*;

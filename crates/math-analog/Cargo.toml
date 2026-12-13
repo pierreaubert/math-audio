@@ -31,6 +31,7 @@ fitting = ["dep:math-optimisation", "dep:ndarray", "dep:serde"]
 libc = "=0.2.191"
 approx = { workspace = true }
 criterion = { workspace = true }
+proptest = { workspace = true }
 stats_alloc = "0.1.10"
 
 [[bench]]
