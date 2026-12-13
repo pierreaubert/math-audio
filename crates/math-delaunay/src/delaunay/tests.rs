@@ -873,10 +873,39 @@ fn test_circumcenter_out_of_bounds_panics() {
 #[test]
 fn test_neighbors_empty_for_out_of_range() {
     let d = Delaunay::from_points(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]);
-    // neighbors() takes usize; passing a non-existent index will try to read
-    // inedges[out_of_range] which panics in debug. We don't test that.
-    // Just test that all valid indices have neighbors.
+    assert!(d.neighbors(d.len()).is_empty());
+    assert!(!d.halfedges().is_empty());
+    assert!(!d.inedges().is_empty());
+    assert!(!d.hull_index().is_empty());
     for i in 0..d.len() {
         assert!(!d.neighbors(i).is_empty());
     }
+}
+
+#[test]
+fn test_collinear_find_step_and_coordinate_error_display() {
+    let err_odd = Delaunay::try_new(vec![1.0]).err().unwrap();
+    assert!(err_odd.to_string().contains("complete x, y pairs"));
+    let err_nan = Delaunay::try_new(vec![0.0, f64::NAN]).err().unwrap();
+    assert!(err_nan.to_string().contains("not finite"));
+
+    // Closely-spaced collinear points with a duplicate site
+    let pts = [
+        (0.0, 0.0),
+        (1e-7, 0.0),
+        (2e-7, 0.0),
+        (1e-7, 0.0),
+        (-0.0, 0.0),
+    ];
+    let d = Delaunay::from_points(&pts);
+    assert!(!d.collinear().is_empty());
+    assert_eq!(d.find(2.1e-7, 0.0, 0), 2);
+    assert_eq!(d.find(0.0, 0.0, 3), 0);
+    assert_eq!(d.step(3, 1e-7, 0.0), 1);
+
+    // Thin non-degenerate triangle circumcenter
+    let d_thin = Delaunay::from_points(&[(0.0, 0.0), (1.0, 0.0), (0.5, 2e-10)]);
+    let (cx, cy) = d_thin.circumcenter(0);
+    assert!((cx - 0.5).abs() < 1e-6);
+    assert!((cy - (-6.25e8)).abs() / 6.25e8 < 1e-6);
 }

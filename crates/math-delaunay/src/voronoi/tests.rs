@@ -582,3 +582,58 @@ fn test_voronoi_bbox_scale_and_epsilon_small() {
     assert!((v.bbox_scale() - 1.0).abs() < 1e-12);
     assert!((v.epsilon() - 1e-9).abs() < 1e-12);
 }
+
+#[test]
+fn test_voronoi_collinear_strips_single_and_corner_clipping() {
+    let poly_area = |poly: &[(f64, f64)]| -> f64 {
+        let n = poly.len();
+        let mut s = 0.0;
+        for i in 0..n {
+            let (x0, y0) = poly[i];
+            let (x1, y1) = poly[(i + 1) % n];
+            s += x0 * y1 - x1 * y0;
+        }
+        0.5 * s.abs()
+    };
+
+    // Single point covers full box
+    let d1 = Delaunay::from_points(&[(2.0, 3.0)]);
+    let v1 = d1.voronoi([0.0, 0.0, 10.0, 10.0]);
+    let p1 = v1.cell_polygon(0).expect("single-point cell");
+    assert!((poly_area(&p1) - 100.0).abs() < 1e-9);
+    assert!(v1.contains(0, 5.0, 5.0));
+
+    // Collinear diagonal sites with a duplicate site
+    let pts_diag = [(0.0, 0.0), (5.0, 5.0), (10.0, 10.0), (5.0, 5.0)];
+    let dd = Delaunay::from_points(&pts_diag);
+    let vd = dd.voronoi([0.0, 0.0, 10.0, 10.0]);
+    assert!(vd.cell_polygon(3).is_none()); // duplicate site yields None
+    assert!(vd.cell_polygon(99).is_none());
+    let total_diag: f64 = (0..3)
+        .map(|i| poly_area(&vd.cell_polygon(i).expect("strip cell")))
+        .sum();
+    assert!((total_diag - 100.0).abs() < 1e-6);
+
+    // All-coincident sites (degenerate len == 0 strip)
+    let dc = Delaunay::from_points(&[(3.0, 4.0), (3.0, 4.0)]);
+    let vc = dc.voronoi([0.0, 0.0, 10.0, 10.0]);
+    assert!((poly_area(&vc.cell_polygon(0).unwrap()) - 100.0).abs() < 1e-9);
+    assert!(vc.cell_polygon(1).is_none());
+
+    // Circumcenter on box corner + chord clipping
+    let d_corner = Delaunay::from_points(&[(2.0, 2.0), (2.0, -2.0), (-2.0, 2.0)]);
+    let v_corner = d_corner.voronoi([0.0, 0.0, 10.0, 10.0]);
+    let p_corner = v_corner.cell_polygon(0).expect("corner cell");
+    assert!((poly_area(&p_corner) - 100.0).abs() < 1e-6);
+
+    let d_chord = Delaunay::from_points(&[
+        (5.0, 5.0),
+        (25.0, 5.0),
+        (-15.0, 5.0),
+        (5.0, 25.0),
+        (5.0, -15.0),
+    ]);
+    let v_chord = d_chord.voronoi([0.0, 0.0, 10.0, 10.0]);
+    let p_chord = v_chord.cell_polygon(0).expect("chord cell");
+    assert!((poly_area(&p_chord) - 100.0).abs() < 1e-6);
+}

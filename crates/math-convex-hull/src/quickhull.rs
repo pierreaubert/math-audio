@@ -706,42 +706,29 @@ fn refine_visible_and_build_cone_faces(
         scratch.new_faces.clear();
         for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
             let Some((adj_fi, opposite_v)) = adj_faces[h_idx] else {
-                // Should never happen on a closed manifold; fail safely.
                 return false;
             };
-            // Coplanar or positive-side adjacent face must be merged into visible set.
-            if hull_faces[adj_fi].signed_distance(&point) >= 0.0 {
+            let valid_cone = (hull_faces[adj_fi].signed_distance(&point) < 0.0)
+                .then(|| HullFace::new(e.v0, e.v1, point_idx, vertices, relative_eps))
+                .flatten()
+                .filter(|cone| {
+                    let to_interior = simplex_centroid.sub(&vertices[e.v0]);
+                    cone.normal.dot(&to_interior) < 0.0
+                        && cone.signed_distance(&vertices[opposite_v]) <= relative_eps
+                });
+            if let Some(cone) = valid_cone {
+                scratch.new_faces.push(cone);
+            } else {
                 to_absorb.push(adj_fi);
-                continue;
             }
-            let Some(cone) = HullFace::new(e.v0, e.v1, point_idx, vertices, relative_eps) else {
-                to_absorb.push(adj_fi);
-                continue;
-            };
-            let to_interior = simplex_centroid.sub(&vertices[e.v0]);
-            if cone.normal.dot(&to_interior) >= 0.0 {
-                to_absorb.push(adj_fi);
-                continue;
-            }
-            // Concave ridge: adjacent kept face's third vertex lies outside cone plane.
-            if cone.signed_distance(&vertices[opposite_v]) > relative_eps {
-                to_absorb.push(adj_fi);
-                continue;
-            }
-            scratch.new_faces.push(cone);
         }
 
         if !to_absorb.is_empty() {
-            let mut added = false;
             for &fi in &to_absorb {
                 if !visible_flags[fi] {
                     visible_flags[fi] = true;
                     scratch.visible_face_indices.push(fi);
-                    added = true;
                 }
-            }
-            if !added {
-                return false;
             }
             continue;
         }
@@ -753,100 +740,46 @@ fn refine_visible_and_build_cone_faces(
             out_next.entry(e.v0).or_default().push(h_idx);
         }
 
-        // Resolve any pinch vertex (out-degree > 1) by absorbing the best-aligned adjacent face.
-        if let Some((&pinch_v, _)) = out_next.iter().find(|(_, list)| list.len() > 1) {
-            let mut best_adj: Option<(usize, f64)> = None;
-            for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
-                if (e.v0 == pinch_v || e.v1 == pinch_v)
-                    && let Some((adj_fi, _)) = adj_faces[h_idx]
-                    && !visible_flags[adj_fi]
-                {
-                    let sd = hull_faces[adj_fi].signed_distance(&point);
-                    if best_adj.is_none_or(|(_, best_sd)| sd > best_sd) {
-                        best_adj = Some((adj_fi, sd));
-                    }
+        let pinch_v = out_next
+            .iter()
+            .find(|(_, list)| list.len() > 1)
+            .map(|(&v, _)| v);
+
+        if pinch_v.is_none() {
+            let mut visited = 0usize;
+            let start_v = scratch.horizon_edges[0].v0;
+            let mut cur_v = start_v;
+            while let Some(next_list) = out_next.get(&cur_v) {
+                cur_v = scratch.horizon_edges[next_list[0]].v1;
+                visited += 1;
+                if cur_v == start_v || visited > scratch.horizon_edges.len() {
+                    break;
                 }
             }
-            if let Some((adj_fi, _)) = best_adj {
-                visible_flags[adj_fi] = true;
-                scratch.visible_face_indices.push(adj_fi);
-                continue;
+            if visited == scratch.horizon_edges.len() && cur_v == start_v {
+                return true;
             }
+        }
+
+        // Horizon is pinched or has multiple loops: absorb the adjacent face most aligned
+        // with `point` (restricted to edges touching `pinch_v` when pinched) to heal it.
+        let best_adj = scratch
+            .horizon_edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| pinch_v.is_none_or(|pv| e.v0 == pv || e.v1 == pv))
+            .filter_map(|(h_idx, _)| adj_faces[h_idx].map(|(fi, _)| fi))
+            .filter(|&fi| !visible_flags[fi])
+            .max_by(|&a, &b| {
+                hull_faces[a]
+                    .signed_distance(&point)
+                    .total_cmp(&hull_faces[b].signed_distance(&point))
+            });
+        let Some(adj_fi) = best_adj else {
             return false;
-        }
-
-        // Walk the cycle from horizon_edges[0]; if it visits all edges, we have a single loop.
-        let mut visited = 0usize;
-        let mut cur_v = scratch.horizon_edges[0].v0;
-        let start_v = cur_v;
-        while let Some(next_list) = out_next.get(&cur_v) {
-            let h_idx = next_list[0];
-            cur_v = scratch.horizon_edges[h_idx].v1;
-            visited += 1;
-            if cur_v == start_v || visited > scratch.horizon_edges.len() {
-                break;
-            }
-        }
-        if visited == scratch.horizon_edges.len() && cur_v == start_v {
-            debug_assert_eq!(scratch.new_faces.len(), scratch.horizon_edges.len());
-            return true;
-        }
-
-        // Multiple disjoint horizon loops (disconnected visible patch or interior island):
-        // first restrict `visible` to the connected component containing `seed_face_idx`.
-        let mut visible_edge_faces: HashMap<Edge, Vec<usize>> = HashMap::new();
-        for &fi in &scratch.visible_face_indices {
-            let [a, b, c] = hull_faces[fi].vertices;
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                visible_edge_faces
-                    .entry(Edge::new(u, v))
-                    .or_default()
-                    .push(fi);
-            }
-        }
-        let mut comp_flags = vec![false; hull_faces.len()];
-        let mut stack = vec![seed_face_idx];
-        comp_flags[seed_face_idx] = true;
-        let mut comp_list = Vec::new();
-        while let Some(fi) = stack.pop() {
-            comp_list.push(fi);
-            let [a, b, c] = hull_faces[fi].vertices;
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                if let Some(nbs) = visible_edge_faces.get(&Edge::new(u, v)) {
-                    for &nb in nbs {
-                        if !comp_flags[nb] {
-                            comp_flags[nb] = true;
-                            stack.push(nb);
-                        }
-                    }
-                }
-            }
-        }
-        if comp_list.len() < scratch.visible_face_indices.len() {
-            visible_flags = comp_flags;
-            scratch.visible_face_indices = comp_list;
-            continue;
-        }
-
-        // Connected visible set with an interior non-visible island: absorb the highest-sd
-        // non-visible face bordering the horizon to merge the island.
-        let mut best_adj: Option<(usize, f64)> = None;
-        for adj in &adj_faces {
-            if let Some((adj_fi, _)) = *adj
-                && !visible_flags[adj_fi]
-            {
-                let sd = hull_faces[adj_fi].signed_distance(&point);
-                if best_adj.is_none_or(|(_, best_sd)| sd > best_sd) {
-                    best_adj = Some((adj_fi, sd));
-                }
-            }
-        }
-        if let Some((adj_fi, _)) = best_adj {
-            visible_flags[adj_fi] = true;
-            scratch.visible_face_indices.push(adj_fi);
-            continue;
-        }
-        return false;
+        };
+        visible_flags[adj_fi] = true;
+        scratch.visible_face_indices.push(adj_fi);
     }
 
     false
@@ -957,5 +890,115 @@ mod tests {
 
         let result = quickhull_3d(&vertices);
         assert!(matches!(result, Err(ConvexHullError::InsufficientVertices)));
+    }
+
+    #[test]
+    fn test_degenerate_configurations_rejected() {
+        // Identical vertices
+        let identical = vec![Vertex::new(1.0, 2.0, 3.0); 5];
+        assert!(matches!(
+            quickhull_3d(&identical),
+            Err(ConvexHullError::DegenerateConfiguration)
+        ));
+
+        // Collinear vertices
+        let collinear = vec![
+            Vertex::new(0.0, 0.0, 0.0),
+            Vertex::new(1.0, 0.0, 0.0),
+            Vertex::new(2.0, 0.0, 0.0),
+            Vertex::new(3.0, 0.0, 0.0),
+        ];
+        assert!(matches!(
+            quickhull_3d(&collinear),
+            Err(ConvexHullError::DegenerateConfiguration)
+        ));
+
+        // Coplanar vertices
+        let coplanar = vec![
+            Vertex::new(0.0, 0.0, 0.0),
+            Vertex::new(1.0, 0.0, 0.0),
+            Vertex::new(0.0, 1.0, 0.0),
+            Vertex::new(1.0, 1.0, 0.0),
+            Vertex::new(0.5, 0.5, 0.0),
+        ];
+        assert!(matches!(
+            quickhull_3d(&coplanar),
+            Err(ConvexHullError::DegenerateConfiguration)
+        ));
+    }
+
+    #[test]
+    fn test_near_coplanar_pinched_and_sliver_hulls_are_watertight_convex() {
+        let cases = [
+            vec![
+                Vertex::new(0.0, 0.0, 0.0),
+                Vertex::new(1.0, 0.0, 0.0),
+                Vertex::new(0.0, 1.0, 0.0),
+                Vertex::new(0.0, 0.0, 1.0),
+                Vertex::new(1.0, 1.0, 0.0),
+                Vertex::new(1.0, 1.0 - 1e-6, 1e-6),
+                Vertex::new(0.0, 1.0, 1e-4),
+            ],
+            vec![
+                Vertex::new(0.5000000346435421, 0.4999999798805345, 1.0000000372991371),
+                Vertex::new(
+                    1.0000000000038902,
+                    1.4541849592414877e-11,
+                    -3.5556792197503253e-12,
+                ),
+                Vertex::new(
+                    0.9999999999963842,
+                    -1.6291578320706982e-10,
+                    0.49999999984623944,
+                ),
+                Vertex::new(0.9999999999146242, 7.569819468726226e-11, 0.999999999921249),
+                Vertex::new(0.9999999997693069, 0.4999999996526921, 0.9999999995717366),
+                Vertex::new(0.9999999998060689, 0.9999999998463268, 0.4999999998447154),
+                Vertex::new(0.9999999994161892, 1.0000000005399663, 0.9999999990187822),
+            ],
+            vec![
+                Vertex::new(
+                    1.9636621916544405e-11,
+                    -3.350846299562477e-12,
+                    -1.3490262574196635e-11,
+                ),
+                Vertex::new(
+                    -2.109670017749408e-08,
+                    1.000000041978833,
+                    -2.5042577125119557e-08,
+                ),
+                Vertex::new(
+                    0.4999999999773456,
+                    1.4479501905193872e-12,
+                    1.4794470428359733e-11,
+                ),
+                Vertex::new(
+                    1.000000000217926,
+                    -1.6985601059488708e-10,
+                    -2.854410805445258e-11,
+                ),
+                Vertex::new(
+                    0.9999999975521467,
+                    -8.125360786000927e-09,
+                    0.4999999902935301,
+                ),
+                Vertex::new(1.0000000000705351, 0.9999999999234774, 0.4999999998950077),
+                Vertex::new(0.9999999997467672, 1.000000000301663, 0.9999999997023032),
+            ],
+        ];
+
+        for pts in &cases {
+            let hull = quickhull_3d(pts).expect("watertight hull");
+            let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
+            for f in hull.faces() {
+                for (a, b) in [(f.v0, f.v1), (f.v1, f.v2), (f.v2, f.v0)] {
+                    *edges
+                        .entry(if a < b { (a, b) } else { (b, a) })
+                        .or_insert(0) += 1;
+                }
+            }
+            assert!(edges.values().all(|&c| c == 2), "non-manifold edge count");
+            assert!(hull.volume() > 0.0);
+        }
     }
 }
