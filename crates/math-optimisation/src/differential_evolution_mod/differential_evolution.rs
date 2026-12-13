@@ -110,6 +110,7 @@ where
     ///
     /// Returns `DEError::BoundsMismatch` if `lower` and `upper` have different lengths.
     /// Returns `DEError::InvalidBounds` if any lower bound exceeds its corresponding upper bound.
+    /// Returns `DEError::InvalidConfig` if any bound is non-finite.
     pub fn new(func: &'a F, lower: Array1<f64>, upper: Array1<f64>) -> Result<Self> {
         if lower.len() != upper.len() {
             return Err(DEError::BoundsMismatch {
@@ -118,8 +119,16 @@ where
             });
         }
 
-        // Validate that lower <= upper for all dimensions
+        // Validate that bounds are finite and lower <= upper for all dimensions
         for i in 0..lower.len() {
+            if !lower[i].is_finite() || !upper[i].is_finite() {
+                return Err(DEError::InvalidConfig {
+                    message: format!(
+                        "bounds at index {i} must be finite, got [{}, {}]",
+                        lower[i], upper[i]
+                    ),
+                });
+            }
             if lower[i] > upper[i] {
                 return Err(DEError::InvalidBounds {
                     index: i,
@@ -199,6 +208,19 @@ where
         }
 
         let n = self.lower.len();
+        if let Some(x0) = &self.config.x0 {
+            if x0.len() != n {
+                return Err(DEError::X0DimensionMismatch {
+                    expected: n,
+                    got: x0.len(),
+                });
+            }
+            if x0.iter().any(|value| !value.is_finite()) {
+                return Err(DEError::InvalidConfig {
+                    message: "initial guess x0 must contain only finite values".into(),
+                });
+            }
+        }
         let exact_mode = resume.is_some() || checkpoint_callback.is_some();
         if exact_mode {
             if self.config.seed.is_none() {
@@ -253,13 +275,21 @@ where
                     message: "fixed bounds require at least one objective evaluation".into(),
                 });
             }
-            // All fixed; just evaluate x = lower
+            // All fixed; evaluate x = lower including any penalties and sanitize non-finite results
             let x_fixed = self.lower.clone();
             let mut x_eval = x_fixed.clone();
             if let Some(mask) = &self.config.integrality {
                 apply_integrality(&mut x_eval, mask, &self.lower, &self.upper);
             }
-            let f = (self.func)(&x_eval);
+            let f = eval_penalized_energy(
+                self.func,
+                &x_eval,
+                &self.config.penalty_ineq,
+                &self.config.penalty_eq,
+                self.config.linear_penalty.as_ref(),
+            );
+            let mut population = Array2::zeros((1, n));
+            population.row_mut(0).assign(&x_eval.view());
             return Ok(DEReport {
                 x: x_eval,
                 fun: f,
@@ -267,7 +297,7 @@ where
                 message: "All variables fixed by bounds".into(),
                 nit: 0,
                 nfev: 1,
-                population: Array2::zeros((1, n)),
+                population,
                 population_energies: Array1::from(vec![f]),
                 termination: DETermination::AllFixed,
                 initial_seed_count: 0,
@@ -288,6 +318,11 @@ where
                 pop_size: initial_npop,
             });
         }
+        if is_lshade && self.config.lshade.np_final < self.config.strategy.min_population() {
+            return Err(DEError::PopulationTooSmall {
+                pop_size: self.config.lshade.np_final,
+            });
+        }
         let mut npop = initial_npop;
         if resume.is_none() {
             let minimum_evaluations = initial_npop
@@ -304,7 +339,7 @@ where
             }
         }
         let max_nfev = if is_lshade {
-            self.config.maxiter * npop
+            self.config.maxiter.saturating_mul(npop)
         } else {
             0
         };
@@ -377,6 +412,9 @@ where
                 for i in 0..candidate.len().min(self.lower.len()) {
                     candidate[i] = candidate[i].clamp(self.lower[i], self.upper[i]);
                 }
+                if let Some(mask) = &self.config.integrality {
+                    apply_integrality(&mut candidate, mask, &self.lower, &self.upper);
+                }
                 candidate
             });
             for seed in &self.config.seed_candidates {
@@ -441,7 +479,7 @@ where
             // Copy the slice into a reusable per-thread Array1 so the public
             // objective function signature (&Array1<f64>) is preserved without
             // a per-evaluation heap allocation.
-            let energy = X_SCRATCH.with(|xs| {
+            X_SCRATCH.with(|xs| {
                 let mut scratch = xs.borrow_mut();
                 if scratch.len() != x.len() {
                     *scratch = Array1::zeros(x.len());
@@ -456,42 +494,22 @@ where
                     // Fast path: most DE benchmarks/use cases have no penalties,
                     // so avoid constructing empty iterators and the linear-penalty
                     // branch inside every evaluation.
-                    (func_ref)(x_arr)
+                    let energy = (func_ref)(x_arr);
+                    if energy.is_finite() {
+                        energy
+                    } else {
+                        f64::INFINITY
+                    }
                 } else {
-                    let base = (func_ref)(x_arr);
-                    let mut p = 0.0;
-                    for (f, w) in &penalty_ineq_vec {
-                        let v = f(x_arr);
-                        let viol = v.max(0.0);
-                        p += w * viol * viol;
-                    }
-                    for (h, w) in &penalty_eq_vec {
-                        let v = h(x_arr);
-                        p += w * v * v;
-                    }
-                    if let Some(ref lp) = linear_penalty {
-                        let ax = matvec(&lp.a, x_arr);
-                        Zip::from(&ax)
-                            .and(&lp.lb)
-                            .and(&lp.ub)
-                            .for_each(|&v, &lo, &hi| {
-                                if v < lo {
-                                    let d = lo - v;
-                                    p += lp.weight * d * d;
-                                } else if v > hi {
-                                    let d = v - hi;
-                                    p += lp.weight * d * d;
-                                }
-                            });
-                    }
-                    base + p
+                    eval_penalized_energy(
+                        func_ref,
+                        x_arr,
+                        &penalty_ineq_vec,
+                        &penalty_eq_vec,
+                        linear_penalty.as_ref(),
+                    )
                 }
-            });
-            if energy.is_finite() {
-                energy
-            } else {
-                f64::INFINITY
-            }
+            })
         });
 
         let (mut energies, mut nfev, t_integrality, t_eval_init) = if let Some(state) = resume {
@@ -508,27 +526,19 @@ where
                 std::time::Duration::ZERO,
             )
         } else {
-            // Prepare population for evaluation (apply integrality constraints).
-            // Borrow the population directly when no integrality is required.
+            // Prepare population for evaluation (apply integrality constraints in-place
+            // so initial best_x, population, and energies remain mutually consistent).
             let t_integrality0 = Instant::now();
-            let eval_pop = if let Some(mask) = &self.config.integrality {
-                let mut ep = pop.clone();
+            if let Some(mask) = &self.config.integrality {
                 for i in 0..npop {
-                    let mut row = ep.row_mut(i);
+                    let mut row = pop.row_mut(i);
                     apply_integrality(&mut row, mask, &self.lower, &self.upper);
                 }
-                std::borrow::Cow::Owned(ep)
-            } else {
-                std::borrow::Cow::Borrowed(&pop)
-            };
+            }
             let t_integrality = t_integrality0.elapsed();
             let t_eval0 = Instant::now();
-            let energies = evaluate_population_parallel_slice(
-                eval_pop.as_ref(),
-                energy_fn.clone(),
-                &self.config.parallel,
-            );
-            drop(eval_pop); // release the borrow of `pop` before the mutable main loop
+            let energies =
+                evaluate_population_parallel_slice(&pop, energy_fn.clone(), &self.config.parallel);
             (energies, npop, t_integrality, t_eval0.elapsed())
         };
         if timing_enabled {
@@ -558,7 +568,7 @@ where
             if let Some(mask) = &self.config.integrality {
                 apply_integrality(&mut x0c, mask, &self.lower, &self.upper);
             }
-            let f0 = self.energy(&x0c);
+            let f0 = energy_fn(x0c.as_slice().expect("contiguous"));
             nfev += 1;
             // Overwrite the worst initial member rather than discarding the best sample.
             let worst_idx = energies
@@ -885,14 +895,12 @@ where
                     // Strategy/crossover type is constant for the whole iteration; resolve
                     // it once instead of inside every parallel task.
                     let crossover_type = self.config.strategy.crossover();
-                    trials_flat
-                        .par_chunks_mut(n)
-                        .zip(trial_f.par_iter_mut())
-                        .zip(trial_cr.par_iter_mut())
-                        .zip(trial_energies.par_iter_mut())
-                        .enumerate()
-                        .with_min_len(16)
-                        .for_each(|(i, (((trial_slice, f_out), cr_out), energy_out))| {
+                    let process_trial =
+                        |i: usize,
+                         trial_slice: &mut [f64],
+                         f_out: &mut f64,
+                         cr_out: &mut f64,
+                         energy_out: &mut f64| {
                             // Create a fast, deterministic per-individual RNG from a composite
                             // seed. SmallRng seeds much cheaper than StdRng while preserving
                             // reproducibility for a fixed configuration/seed.
@@ -1053,11 +1061,11 @@ where
                             if self.config.adaptive.wls_enabled
                                 && local_rng.random::<f64>() < self.config.adaptive.wls_prob
                             {
-                                let mut trial_view = ndarray::ArrayViewMut1::from_shape(
-                                    (n,),
-                                    &mut *trial_slice,
-                                )
-                                .expect("par_chunks_mut yielded exactly n elements per trial row");
+                                let mut trial_view =
+                                    ndarray::ArrayViewMut1::from_shape((n,), &mut *trial_slice)
+                                        .expect(
+                                            "chunks_mut yielded exactly n elements per trial row",
+                                        );
                                 apply_wls_in_place(
                                     &mut trial_view,
                                     &self.lower,
@@ -1069,11 +1077,11 @@ where
 
                             // Apply integrality if provided
                             if let Some(mask) = &self.config.integrality {
-                                let mut trial_view = ndarray::ArrayViewMut1::from_shape(
-                                    (n,),
-                                    &mut *trial_slice,
-                                )
-                                .expect("par_chunks_mut yielded exactly n elements per trial row");
+                                let mut trial_view =
+                                    ndarray::ArrayViewMut1::from_shape((n,), &mut *trial_slice)
+                                        .expect(
+                                            "chunks_mut yielded exactly n elements per trial row",
+                                        );
                                 apply_integrality(&mut trial_view, mask, &self.lower, &self.upper);
                             }
 
@@ -1082,7 +1090,29 @@ where
                             *f_out = f;
                             *cr_out = cr;
                             *energy_out = energy;
-                        });
+                        };
+                    if self.config.parallel.enabled {
+                        trials_flat
+                            .par_chunks_mut(n)
+                            .zip(trial_f.par_iter_mut())
+                            .zip(trial_cr.par_iter_mut())
+                            .zip(trial_energies.par_iter_mut())
+                            .enumerate()
+                            .with_min_len(16)
+                            .for_each(|(i, (((trial_slice, f_out), cr_out), energy_out))| {
+                                process_trial(i, trial_slice, f_out, cr_out, energy_out);
+                            });
+                    } else {
+                        trials_flat
+                            .chunks_mut(n)
+                            .zip(trial_f.iter_mut())
+                            .zip(trial_cr.iter_mut())
+                            .zip(trial_energies.iter_mut())
+                            .enumerate()
+                            .for_each(|(i, (((trial_slice, f_out), cr_out), energy_out))| {
+                                process_trial(i, trial_slice, f_out, cr_out, energy_out);
+                            });
+                    }
                 }
 
                 let t_build = t_build0.elapsed();
@@ -1149,12 +1179,11 @@ where
                         trial_f = vec![0.0; npop];
                         trial_cr = vec![0.0; npop];
                         trial_energies = vec![0.0; npop];
-
-                        if let Some(ref archive) = external_archive
-                            && let Ok(mut arch) = archive.write()
-                        {
-                            arch.resize(self.config.lshade.current_archive_size(current_npop));
-                        }
+                    }
+                    if let Some(ref archive) = external_archive
+                        && let Ok(mut arch) = archive.write()
+                    {
+                        arch.resize(self.config.lshade.current_archive_size(npop));
                     }
                 }
 
@@ -1246,7 +1275,9 @@ where
                 if !callback_stopped && iter >= self.config.min_convergence_iter && plateau_met {
                     success = true;
                     termination = match plateau_window {
-                        Some(window_generations) => DETermination::Plateau { window_generations },
+                        Some(window_generations) => DETermination::Plateau {
+                            window_generations: window_generations.max(1),
+                        },
                         None => DETermination::Converged,
                     };
                     message = format!(
@@ -1378,12 +1409,20 @@ where
                 terminal.polish_evaluations,
             )
         } else {
-            let remaining_evaluations = self
+            let has_integer_vars = self
                 .config
-                .maxeval
-                .map_or(usize::MAX, |limit| limit.saturating_sub(nfev));
-            let (final_x, final_f, polish_nfev) =
-                self.polish(&best_x, best_f, remaining_evaluations);
+                .integrality
+                .as_ref()
+                .is_some_and(|mask| mask.iter().take(n).any(|&is_int| is_int));
+            let (final_x, final_f, polish_nfev) = if has_integer_vars {
+                (best_x.clone(), best_f, 0)
+            } else {
+                let remaining_evaluations = self
+                    .config
+                    .maxeval
+                    .map_or(usize::MAX, |limit| limit.saturating_sub(nfev));
+                self.polish(&best_x, best_f, remaining_evaluations)
+            };
             terminal_state = Some(DETerminalCheckpoint {
                 termination,
                 success,
@@ -1614,11 +1653,12 @@ where
         for _ in 0..checkpoint.generation {
             expected_evaluations = expected_evaluations.saturating_add(expected_population);
             if is_lshade {
-                expected_population = self.config.lshade.current_population_size(
-                    free_dimensions,
-                    expected_evaluations,
-                    max_evaluations,
-                );
+                expected_population =
+                    expected_population.min(self.config.lshade.current_population_size(
+                        free_dimensions,
+                        expected_evaluations,
+                        max_evaluations,
+                    ));
             }
         }
         if checkpoint.evaluations != expected_evaluations {
@@ -1873,5 +1913,64 @@ where
             fingerprint.push_str(";linear=none");
         }
         fingerprint
+    }
+}
+
+fn eval_penalized_energy<F>(
+    func: &F,
+    x: &Array1<f64>,
+    penalty_ineq: &[PenaltyTuple],
+    penalty_eq: &[PenaltyTuple],
+    linear_penalty: Option<&crate::types::LinearPenalty>,
+) -> f64
+where
+    F: Fn(&Array1<f64>) -> f64 + Sync,
+{
+    let base = func(x);
+    if !base.is_finite() {
+        return f64::INFINITY;
+    }
+    let mut p = 0.0;
+    for (f, w) in penalty_ineq {
+        let v = f(x);
+        if v.is_nan() {
+            return f64::INFINITY;
+        }
+        let viol = v.max(0.0);
+        p += w * viol * viol;
+    }
+    for (h, w) in penalty_eq {
+        let v = h(x);
+        if v.is_nan() {
+            return f64::INFINITY;
+        }
+        p += w * v * v;
+    }
+    if let Some(lp) = linear_penalty {
+        let ax = matvec(&lp.a, x);
+        let mut invalid_linear = false;
+        Zip::from(&ax)
+            .and(&lp.lb)
+            .and(&lp.ub)
+            .for_each(|&v, &lo, &hi| {
+                if v.is_nan() || lo.is_nan() || hi.is_nan() {
+                    invalid_linear = true;
+                } else if v < lo {
+                    let d = lo - v;
+                    p += lp.weight * d * d;
+                } else if v > hi {
+                    let d = v - hi;
+                    p += lp.weight * d * d;
+                }
+            });
+        if invalid_linear {
+            return f64::INFINITY;
+        }
+    }
+    let total = base + p;
+    if total.is_finite() {
+        total
+    } else {
+        f64::INFINITY
     }
 }

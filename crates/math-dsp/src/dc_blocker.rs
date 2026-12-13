@@ -43,7 +43,11 @@ impl DcBlocker {
     }
 
     fn calculate_coeff(cutoff_hz: f32, sample_rate: f64) -> f32 {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        if !sample_rate.is_finite()
+            || sample_rate <= 0.0
+            || !cutoff_hz.is_finite()
+            || cutoff_hz <= 0.0
+        {
             return 0.99999; // Maximum R = lowest cutoff, safe default
         }
         // R = 1 - 2*pi*fc/fs
@@ -57,12 +61,21 @@ impl DcBlocker {
     /// y[n] = x[n] - x[n-1] + R * y[n-1]
     #[inline]
     pub fn process_sample(&mut self, sample: f32, channel: usize) -> f32 {
+        if !sample.is_finite() {
+            return 0.0;
+        }
         let x_prev = self.x_prev[channel];
         let y_prev = self.y_prev[channel];
         let output = sample - x_prev + self.coeff * y_prev;
-        self.x_prev[channel] = sample;
-        self.y_prev[channel] = output;
-        output
+        if output.is_finite() {
+            self.x_prev[channel] = sample;
+            self.y_prev[channel] = output;
+            output
+        } else {
+            self.x_prev[channel] = 0.0;
+            self.y_prev[channel] = 0.0;
+            0.0
+        }
     }
 
     /// Process a block of interleaved audio in-place.

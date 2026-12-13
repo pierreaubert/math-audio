@@ -103,17 +103,36 @@ pub(super) fn chebyshev_2_ad2(x: f64) -> f64 {
 
 #[inline]
 pub(super) fn chebyshev_3_ad2(x: f64) -> f64 {
-    tanh_ad2(x) - 2.0 * (x - x.tanh())
+    if x.abs() < 1e-2 {
+        let x2 = x * x;
+        x * x2 * (-0.5 + x2 * (0.25 - x2 * (11.0 / 105.0 - x2 * (65.0 / 1512.0))))
+    } else {
+        tanh_ad2(x) - 2.0 * (x - x.tanh())
+    }
 }
 
 #[inline]
 pub(super) fn chebyshev_4_ad2(x: f64) -> f64 {
-    let z = x.tanh();
-    0.5 * x * x - (8.0 / 3.0) * (log_cosh(x) + 0.5 * (1.0 - z * z) - 0.5)
+    if x.abs() < 1e-2 {
+        let x2 = x * x;
+        x2 * (0.5
+            - x2 * (2.0 / 3.0 - x2 * (4.0 / 9.0 - x2 * (11.0 / 45.0 - x2 * (352.0 / 2835.0)))))
+    } else {
+        let z = x.tanh();
+        0.5 * x * x - (8.0 / 3.0) * (log_cosh(x) - 0.5 * z * z)
+    }
 }
 
 #[inline]
 pub(super) fn chebyshev_5_ad2(x: f64) -> f64 {
-    let z = x.tanh();
-    tanh_ad2(x) - 2.0 * x + 2.0 * z + (4.0 / 3.0) * z.powi(3)
+    if x.abs() < 1e-2 {
+        let x2 = x * x;
+        x * x2
+            * (5.0 / 6.0
+                - x2 * (13.0 / 12.0
+                    - x2 * (55.0 / 63.0 - x2 * (2621.0 / 4536.0 - x2 * (2147.0 / 6237.0)))))
+    } else {
+        let z = x.tanh();
+        tanh_ad2(x) - 2.0 * x + 2.0 * z + (4.0 / 3.0) * z.powi(3)
+    }
 }

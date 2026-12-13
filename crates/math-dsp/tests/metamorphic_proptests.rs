@@ -76,7 +76,8 @@ proptest! {
     }
 
     /// ROUNDTRIP + MONOTONICITY: `bark_to_hz(hz_to_bark(f)) == f` and
-    /// `iso226_spl_for_phon` strictly increases with phon.
+    /// `iso226_spl_for_phon` is constant (`T_f`) for `phon <= 2.4` (where
+    /// `loudness_excess` floors at `0.0`) and strictly increases above `2.4`.
     #[test]
     fn psychoacoustics_roundtrip_and_monotonicity(
         freq in 0.0_f64..20_000.0_f64,
@@ -91,7 +92,15 @@ proptest! {
         );
         let s1 = iso226_spl_for_phon(iso_freq, p1);
         let s2 = iso226_spl_for_phon(iso_freq, p1 + dp);
-        prop_assert!(s1.is_finite() && s2.is_finite() && s2 > s1, "ISO 226 not monotone at {iso_freq} Hz: {s1} -> {s2}");
+        prop_assert!(
+            s1.is_finite() && s2.is_finite(),
+            "ISO 226 non-finite at {iso_freq} Hz: {s1} -> {s2}"
+        );
+        if p1 + dp > 2.4 {
+            prop_assert!(s2 > s1, "ISO 226 not strictly increasing at {iso_freq} Hz ({p1} -> {}): {s1} -> {s2}", p1 + dp);
+        } else {
+            prop_assert!((s2 - s1).abs() < 1e-12, "ISO 226 not flat below threshold at {iso_freq} Hz ({p1} -> {}): {s1} -> {s2}", p1 + dp);
+        }
     }
 
     /// SYMMETRY & BOUNDS: `apply_tukey_window` is symmetric, bounded in `[0, 1]`,

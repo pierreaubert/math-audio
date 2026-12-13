@@ -7,11 +7,14 @@ use ndarray::Array1;
 pub(super) fn best_indices(archive: &[ArchiveEntry]) -> (Option<usize>, usize) {
     let mut feasible: Option<usize> = None;
     let mut least_violating = 0usize;
+    let mut best_viol = archive[0].max_violation();
     for (i, entry) in archive.iter().enumerate() {
-        if entry.max_violation() < archive[least_violating].max_violation() {
+        let v = entry.max_violation();
+        if v < best_viol || (v == best_viol && entry.fun < archive[least_violating].fun) {
             least_violating = i;
+            best_viol = v;
         }
-        if entry.max_violation() <= 0.0 {
+        if v <= 0.0 {
             let better = feasible.is_none_or(|b| entry.fun < archive[b].fun);
             if better {
                 feasible = Some(i);

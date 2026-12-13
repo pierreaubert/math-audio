@@ -94,7 +94,8 @@ impl SchurCohnBiquad {
 /// Construct the orthogonal Householder reflection matrix
 /// `H(v) = I - 2 * v v^T / ||v||^2` as a flat row-major `n x n` vector.
 ///
-/// If `||v||^2 < 1e-24`, returns the identity matrix.
+/// If `||v|| <= 1e-12` (equivalently `||v||^2 <= 1e-24`) or `v` is non-finite,
+/// returns the identity matrix.
 #[must_use]
 pub fn householder_matrix<T: Scalar>(v: &[T]) -> Vec<T> {
     let n = v.len();
@@ -102,17 +103,34 @@ pub fn householder_matrix<T: Scalar>(v: &[T]) -> Vec<T> {
     for i in 0..n {
         h[i * n + i] = T::one();
     }
-    let mut norm2 = T::zero();
+    let mut max_abs = T::zero();
     for &vi in v {
-        norm2 += vi * vi;
+        let a = vi.abs();
+        if !a.is_finite() {
+            return h;
+        }
+        if a > max_abs {
+            max_abs = a;
+        }
     }
-    if norm2 <= fconst::<T>(1e-24) {
+    if max_abs == T::zero() {
         return h;
     }
-    let scale = fconst::<T>(2.0) / norm2;
+    // Scale by max_abs so ||u||^2 in [1, n] never overflows or underflows.
+    let mut u = Vec::with_capacity(n);
+    let mut norm2_u = T::zero();
+    for &vi in v {
+        let ui = vi / max_abs;
+        norm2_u += ui * ui;
+        u.push(ui);
+    }
+    if max_abs * norm2_u.sqrt() <= fconst::<T>(1e-12) {
+        return h;
+    }
+    let scale = fconst::<T>(2.0) / norm2_u;
     for i in 0..n {
         for j in 0..n {
-            h[i * n + j] -= scale * v[i] * v[j];
+            h[i * n + j] -= scale * u[i] * u[j];
         }
     }
     h
@@ -132,35 +150,52 @@ pub fn householder_matrix_vjp<T: Scalar>(v: &[T], grad_h: &[T]) -> Vec<T> {
         n * n,
         "householder_matrix_vjp: grad_h length mismatch"
     );
-    let mut norm2 = T::zero();
+    let mut max_abs = T::zero();
     for &vi in v {
-        norm2 += vi * vi;
+        let a = vi.abs();
+        if !a.is_finite() {
+            return vec![T::zero(); n];
+        }
+        if a > max_abs {
+            max_abs = a;
+        }
     }
-    if norm2 <= fconst::<T>(1e-24) {
+    if max_abs == T::zero() {
         return vec![T::zero(); n];
     }
 
-    // d/dv_k (-2 v_i v_j / ||v||^2) contracted with grad_h[i, j]:
-    // = -(2 / ||v||^2) * sum_j (grad_h[k, j] + grad_h[j, k]) v_j
-    //   + (4 / ||v||^4) * (v^T grad_h v) * v_k
-    let mut quad = T::zero();
-    let mut sym_mv = vec![T::zero(); n];
+    let mut u = Vec::with_capacity(n);
+    let mut norm2_u = T::zero();
+    for &vi in v {
+        let ui = vi / max_abs;
+        norm2_u += ui * ui;
+        u.push(ui);
+    }
+    if max_abs * norm2_u.sqrt() <= fconst::<T>(1e-12) {
+        return vec![T::zero(); n];
+    }
+
+    // d/du_k (-2 u_i u_j / ||u||^2) contracted with grad_h[i, j], then divided by max_abs:
+    // = (-(2 / ||u||^2) * sum_j (grad_h[k, j] + grad_h[j, k]) u_j
+    //   + (4 / ||u||^4) * (u^T grad_h u) * u_k) / max_abs
+    let mut quad_u = T::zero();
+    let mut sym_mu = vec![T::zero(); n];
     for i in 0..n {
         let mut row_dot = T::zero();
         for j in 0..n {
             let g_ij = grad_h[i * n + j];
             let g_ji = grad_h[j * n + i];
-            row_dot += g_ij * v[j];
-            sym_mv[i] += (g_ij + g_ji) * v[j];
+            row_dot += g_ij * u[j];
+            sym_mu[i] += (g_ij + g_ji) * u[j];
         }
-        quad += v[i] * row_dot;
+        quad_u += u[i] * row_dot;
     }
 
-    let c1 = fconst::<T>(2.0) / norm2;
-    let c2 = fconst::<T>(4.0) * quad / (norm2 * norm2);
+    let c1 = fconst::<T>(2.0) / norm2_u;
+    let c2 = fconst::<T>(4.0) * quad_u / (norm2_u * norm2_u);
     let mut grad_v = vec![T::zero(); n];
     for k in 0..n {
-        grad_v[k] = -c1 * sym_mv[k] + c2 * v[k];
+        grad_v[k] = (-c1 * sym_mu[k] + c2 * u[k]) / max_abs;
     }
     grad_v
 }

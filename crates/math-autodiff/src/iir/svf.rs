@@ -29,7 +29,7 @@ use crate::dual::Dual;
 use crate::error::AutodiffError;
 use crate::iir::response::BasisCache;
 use crate::iir::sos_filter::SosFilter;
-use crate::module::{DiffModule, Scalar, fconst, validate_spectral_gradient_shape};
+use crate::module::{DiffModule, Scalar, fconst, to_f64, validate_spectral_gradient_shape};
 use crate::tensor::DiffTensor;
 
 /// SVF filter type.
@@ -79,20 +79,27 @@ impl<T: Scalar> SvfCoeffs<T> {
     }
 }
 
-/// Compute normalized biquad coefficients `(b, a)` in forward-mode dual
-/// arithmetic so a single evaluation produces both the exact SVF transfer
-/// coefficients and their analytical partial derivatives w.r.t. `(fc, R, gain_db)`.
+/// Compute normalized biquad coefficients `(b, a)` in `f64` forward-mode
+/// dual arithmetic so a single evaluation produces both the exact SVF transfer
+/// coefficients and their analytical partial derivatives w.r.t. `(fc, R, gain_db)`
+/// without `f32` cancellation in `1 + k*g + g^2` or `-2 + 2*g^2`.
 fn svf_coefficients_dual<T: Scalar, const P: usize>(
-    fc: Dual<T, P>,
-    R: Dual<T, P>,
-    gain_db: Dual<T, P>,
+    fc: Dual<f64, P>,
+    R: Dual<f64, P>,
+    gain_db: Dual<f64, P>,
     fs: T,
     filter_type: SvfType,
-) -> ([Dual<T, P>; 3], [Dual<T, P>; 3]) {
-    let fc = fc.clamp(T::one(), fs * fconst::<T>(0.499));
-    let k = R.max_const(fconst::<T>(1e-6));
-    let g = fc.scale(fconst::<T>(PI) / fs).tan();
-    let a = Dual::exp_base(fconst::<T>(10.0), gain_db.scale(fconst::<T>(1.0 / 40.0)));
+) -> ([Dual<f64, P>; 3], [Dual<f64, P>; 3]) {
+    let fs_f = to_f64(fs);
+    let eps_sqrt = to_f64(T::epsilon()).sqrt();
+    let fc_min = 1.0_f64.max(fs_f * 0.5 * eps_sqrt * 3.0);
+    let fc_max = fs_f * 0.499;
+    let k_min = 1e-6_f64.max(eps_sqrt);
+
+    let fc = fc.clamp(fc_min, fc_max);
+    let k = R.max_const(k_min);
+    let g = fc.scale(PI / fs_f).tan();
+    let a = Dual::exp_base(10.0, gain_db.scale(1.0 / 40.0));
 
     let one = Dual::one();
     let zero = Dual::zero();
@@ -108,7 +115,7 @@ fn svf_coefficients_dual<T: Scalar, const P: usize>(
     let a1_un = neg_two + g2 * two;
     let a2_un = one - k * g + g2;
 
-    let (b_un, denom_un): ([Dual<T, P>; 3], [Dual<T, P>; 3]) = match filter_type {
+    let (b_un, denom_un): ([Dual<f64, P>; 3], [Dual<f64, P>; 3]) = match filter_type {
         SvfType::Lowpass => (lp, [a0, a1_un, a2_un]),
         SvfType::Highpass => (hp, [a0, a1_un, a2_un]),
         SvfType::Bandpass => (bp, [a0, a1_un, a2_un]),
@@ -182,7 +189,7 @@ fn svf_coefficients_dual<T: Scalar, const P: usize>(
     )
 }
 
-/// Primal-only SVF coefficients (zero-tangent `Dual<T, 0>` specialization).
+/// Primal-only SVF coefficients (zero-tangent `Dual<f64, 0>` specialization).
 fn svf_coefficients<T: Scalar>(
     fc: T,
     R: T,
@@ -191,15 +198,19 @@ fn svf_coefficients<T: Scalar>(
     filter_type: SvfType,
 ) -> ([T; 3], [T; 3]) {
     let (b_d, a_d) = svf_coefficients_dual::<T, 0>(
-        Dual::constant(fc),
-        Dual::constant(R),
-        Dual::constant(gain_db),
+        Dual::constant(to_f64(fc)),
+        Dual::constant(to_f64(R)),
+        Dual::constant(to_f64(gain_db)),
         fs,
         filter_type,
     );
     (
-        [b_d[0].val, b_d[1].val, b_d[2].val],
-        [a_d[0].val, a_d[1].val, a_d[2].val],
+        [
+            fconst::<T>(b_d[0].val),
+            fconst::<T>(b_d[1].val),
+            fconst::<T>(b_d[2].val),
+        ],
+        [T::one(), fconst::<T>(a_d[1].val), fconst::<T>(a_d[2].val)],
     )
 }
 
@@ -214,12 +225,12 @@ fn svf_coefficients_with_gradients<T: Scalar>(
 ) -> SvfCoeffs<T> {
     let n_params = filter_type.n_params();
     let (b_d, a_d) = svf_coefficients_dual::<T, 3>(
-        Dual::variable(fc, 0),
-        Dual::variable(R, 1),
+        Dual::variable(to_f64(fc), 0),
+        Dual::variable(to_f64(R), 1),
         if n_params >= 3 {
-            Dual::variable(gain_db, 2)
+            Dual::variable(to_f64(gain_db), 2)
         } else {
-            Dual::constant(gain_db)
+            Dual::constant(to_f64(gain_db))
         },
         fs,
         filter_type,
@@ -227,11 +238,11 @@ fn svf_coefficients_with_gradients<T: Scalar>(
 
     let mut coeffs = SvfCoeffs::<T>::zeros();
     for tap in 0..3 {
-        coeffs.b[tap] = b_d[tap].val;
-        coeffs.a[tap] = a_d[tap].val;
+        coeffs.b[tap] = fconst::<T>(b_d[tap].val);
+        coeffs.a[tap] = fconst::<T>(a_d[tap].val);
         for p in 0..n_params {
-            coeffs.db_dparam[tap][p] = b_d[tap].eps[p];
-            coeffs.da_dparam[tap][p] = a_d[tap].eps[p];
+            coeffs.db_dparam[tap][p] = fconst::<T>(b_d[tap].eps[p]);
+            coeffs.da_dparam[tap][p] = fconst::<T>(a_d[tap].eps[p]);
         }
     }
     coeffs
@@ -323,6 +334,41 @@ impl<T: BasisCache> SvFilter<T> {
         self.nfft / 2 + 1
     }
 
+    fn validate_state(&self, context: &str) -> Result<(), AutodiffError> {
+        if self.nfft == 0 || self.n_out == 0 || self.n_in == 0 {
+            return Err(AutodiffError::Message(format!(
+                "{context}: nfft, n_out, and n_in must be greater than 0"
+            )));
+        }
+        if self.fs <= T::zero() || !self.fs.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: fs must be finite and greater than 0, got {}",
+                self.fs
+            )));
+        }
+        if !self.alias_decay_db.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: alias_decay_db must be finite, got {}",
+                self.alias_decay_db
+            )));
+        }
+        let n_params = self.filter_type.n_params();
+        if self.param.shape() != [1, n_params, self.n_out, self.n_in] {
+            return Err(AutodiffError::Message(format!(
+                "{context}: expected param shape [1, {n_params}, {}, {}], got {:?}",
+                self.n_out,
+                self.n_in,
+                self.param.shape()
+            )));
+        }
+        if !self.param.iter().all(|v| v.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "{context}: param must contain only finite values"
+            )));
+        }
+        Ok(())
+    }
+
     /// Return the normalized biquad coefficients `(b, a)` for the first
     /// input/output channel pair.
     ///
@@ -388,6 +434,7 @@ impl<T: BasisCache> SvFilter<T> {
 
 impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("SvFilter::forward")?;
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
             return Err(AutodiffError::Message(format!(
@@ -450,6 +497,7 @@ impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("SvFilter::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
         let output_shape = output.data.shape();

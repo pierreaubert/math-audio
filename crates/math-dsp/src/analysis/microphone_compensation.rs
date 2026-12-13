@@ -78,18 +78,21 @@ impl MicrophoneCompensation {
         {
             return signal.to_vec();
         }
-        let duration = signal.len() as f32 / sample_rate as f32;
+        let duration = signal.len() as f64 / f64::from(sample_rate);
+        let log_ratio = (f64::from(end_freq) / f64::from(start_freq)).ln();
+        let f0 = f64::from(start_freq);
+        let n_samples = signal.len() as f64;
         let mut compensated = Vec::with_capacity(signal.len());
 
         // Debug: print some sample points
         let debug_points = [0, signal.len() / 4, signal.len() / 2, 3 * signal.len() / 4];
 
         for (i, &sample) in signal.iter().enumerate() {
-            let t = i as f32 / sample_rate as f32;
+            let t = i as f64 / f64::from(sample_rate);
 
             // Compute instantaneous frequency for log sweep
             // f(t) = f0 * exp(t * ln(f1/f0) / T)
-            let freq = start_freq * ((t * (end_freq / start_freq).ln()) / duration).exp();
+            let freq = (f0 * ((i as f64 / n_samples) * log_ratio).exp()) as f32;
 
             // Get compensation at this frequency (in dB)
             let comp_db = self.interpolate_at(freq);
@@ -164,14 +167,18 @@ impl MicrophoneCompensation {
             }
 
             // For CSV files, skip header line
-            if !is_txt_file && line.starts_with("frequency") {
+            if !is_txt_file && line.to_ascii_lowercase().starts_with("frequency") {
                 continue;
             }
 
             // For TXT files, skip lines that don't start with a number
             if is_txt_file {
                 let first_char = line.chars().next().unwrap_or(' ');
-                if !first_char.is_ascii_digit() && first_char != '-' && first_char != '+' {
+                if !first_char.is_ascii_digit()
+                    && first_char != '-'
+                    && first_char != '+'
+                    && first_char != '.'
+                {
                     log::info!(
                         "[MicrophoneCompensation] Skipping non-numeric line {}: '{}'",
                         line_num + 1,
@@ -284,7 +291,11 @@ impl MicrophoneCompensation {
     /// band edges (e.g. 19.95–20 kHz on UMIK files) do not exhibit vertical
     /// cliffs to 0 dB.
     pub fn interpolate_at(&self, freq: f32) -> f32 {
-        if self.frequencies.is_empty() || !freq.is_finite() || freq <= 0.0 {
+        if self.frequencies.is_empty()
+            || self.frequencies.len() != self.spl_db.len()
+            || !freq.is_finite()
+            || freq <= 0.0
+        {
             return 0.0;
         }
         if freq <= self.frequencies[0] {
@@ -311,13 +322,13 @@ impl MicrophoneCompensation {
         // Calibration curves are sampled on a logarithmic frequency axis in
         // most microphone data sheets. Interpolate in log(Hz), while keeping
         // the correction itself in dB.
-        let f0 = self.frequencies[idx - 1];
-        let f1 = self.frequencies[idx];
-        let s0 = self.spl_db[idx - 1];
-        let s1 = self.spl_db[idx];
+        let f0 = f64::from(self.frequencies[idx - 1]);
+        let f1 = f64::from(self.frequencies[idx]);
+        let s0 = f64::from(self.spl_db[idx - 1]);
+        let s1 = f64::from(self.spl_db[idx]);
 
-        let t = (freq.ln() - f0.ln()) / (f1.ln() - f0.ln());
-        s0 + t * (s1 - s0)
+        let t = (f64::from(freq) / f0).ln() / (f1 / f0).ln();
+        (s0 + t * (s1 - s0)) as f32
     }
 
     /// Apply microphone correction to a measured frequency response.
@@ -344,6 +355,13 @@ impl MicrophoneCompensation {
                 spl_db.len()
             ));
         }
+        if freqs
+            .iter()
+            .zip(spl_db)
+            .any(|(&freq, &level)| !freq.is_finite() || freq <= 0.0 || !level.is_finite())
+        {
+            return Err("apply_to_response: frequencies and levels must be finite".to_string());
+        }
         if self.frequencies.is_empty() {
             return Ok(spl_db.to_vec());
         }
@@ -353,9 +371,6 @@ impl MicrophoneCompensation {
             .iter()
             .zip(spl_db)
             .map(|(&freq, &level)| {
-                if !freq.is_finite() || freq <= 0.0 || !level.is_finite() {
-                    return Err("apply_to_response: frequencies and levels must be finite".to_string());
-                }
                 let compensation = if (first..=last).contains(&freq) {
                     self.interpolate_at(freq)
                 } else {

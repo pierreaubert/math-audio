@@ -11,7 +11,7 @@ use super::types::IntermodulationComponent;
 use super::types::SpectralConvention;
 use super::types::TransientReport;
 use super::types::WindowKind;
-use super::window_kind::coherent_gain;
+use super::window_kind::effective_coherent_gain;
 use super::window_kind::fft_amplitudes;
 use math_audio_dsp::ebur128::{EbuR128, Mode};
 
@@ -109,6 +109,10 @@ pub fn measure_two_tone_imd_windowed(
     }
 
     let record_length = samples.len();
+    let sample_rate_f64 = f64::from(sample_rate);
+    let nyquist_hz_f64 = f64::from(nyquist_hz);
+    let tone_a_f64 = f64::from(tone_a_hz);
+    let tone_b_f64 = f64::from(tone_b_hz);
     let convention = SpectralConvention {
         sample_rate,
         record_length,
@@ -116,14 +120,14 @@ pub fn measure_two_tone_imd_windowed(
         one_sided: true,
         fft_normalization: FftNormalization::OneSidedAmplitude,
         window,
-        coherent_gain: coherent_gain(window),
+        coherent_gain: effective_coherent_gain(window, record_length),
     };
     let nyquist_bin = record_length / 2;
     let amplitudes = fft_amplitudes(samples, window);
     let tone_a_bin =
-        (((tone_a_hz / sample_rate) * record_length as f32).round() as usize).min(nyquist_bin);
+        (((tone_a_f64 / sample_rate_f64) * record_length as f64).round() as usize).min(nyquist_bin);
     let tone_b_bin =
-        (((tone_b_hz / sample_rate) * record_length as f32).round() as usize).min(nyquist_bin);
+        (((tone_b_f64 / sample_rate_f64) * record_length as f64).round() as usize).min(nyquist_bin);
     let tone_a_amplitude = amplitudes[tone_a_bin];
     let tone_b_amplitude = amplitudes[tone_b_bin];
     let mut components = Vec::with_capacity(max_order * max_order);
@@ -137,13 +141,14 @@ pub fn measure_two_tone_imd_windowed(
             {
                 continue;
             }
-            let frequency_hz =
-                (coefficient_a as f32 * tone_a_hz + coefficient_b as f32 * tone_b_hz).abs();
-            if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
+            let frequency_hz_f64 = (f64::from(coefficient_a) * tone_a_f64
+                + f64::from(coefficient_b) * tone_b_f64)
+                .abs();
+            if !frequency_hz_f64.is_finite() || frequency_hz_f64 <= 0.0 {
                 continue;
             }
-            let folded_frequency_hz = fold_frequency(frequency_hz, sample_rate);
-            let bin = (((folded_frequency_hz / sample_rate) * record_length as f32).round()
+            let folded_frequency_hz_f64 = fold_frequency(frequency_hz_f64, sample_rate_f64);
+            let bin = (((folded_frequency_hz_f64 / sample_rate_f64) * record_length as f64).round()
                 as usize)
                 .min(nyquist_bin);
             let amplitude = amplitudes[bin];
@@ -156,12 +161,12 @@ pub fn measure_two_tone_imd_windowed(
                 coefficient_a,
                 coefficient_b,
                 order,
-                frequency_hz,
-                folded_frequency_hz,
+                frequency_hz: frequency_hz_f64 as f32,
+                folded_frequency_hz: folded_frequency_hz_f64 as f32,
                 bin,
                 amplitude,
                 level_db,
-                aliases: frequency_hz >= nyquist_hz,
+                aliases: frequency_hz_f64 >= nyquist_hz_f64,
             });
         }
     }
@@ -274,6 +279,9 @@ pub fn measure_harmonics_windowed(
     }
 
     let record_length = samples.len();
+    let sample_rate_f64 = f64::from(sample_rate);
+    let fundamental_f64 = f64::from(fundamental_hz);
+    let nyquist_hz_f64 = f64::from(nyquist_hz);
     let convention = SpectralConvention {
         sample_rate,
         record_length,
@@ -281,7 +289,7 @@ pub fn measure_harmonics_windowed(
         one_sided: true,
         fft_normalization: FftNormalization::OneSidedAmplitude,
         window,
-        coherent_gain: coherent_gain(window),
+        coherent_gain: effective_coherent_gain(window, record_length),
     };
     let amplitudes = fft_amplitudes(samples, window);
     let dc_amplitude = amplitudes[0];
@@ -294,9 +302,10 @@ pub fn measure_harmonics_windowed(
 
     let mut components = Vec::with_capacity(max_order);
     for order in 1..=max_order {
-        let frequency_hz = fundamental_hz * order as f32;
-        let folded_frequency_hz = fold_frequency(frequency_hz, sample_rate);
-        let bin = ((folded_frequency_hz / sample_rate) * record_length as f32).round() as usize;
+        let frequency_hz_f64 = fundamental_f64 * order as f64;
+        let folded_frequency_hz_f64 = fold_frequency(frequency_hz_f64, sample_rate_f64);
+        let bin =
+            ((folded_frequency_hz_f64 / sample_rate_f64) * record_length as f64).round() as usize;
         let bin = bin.min(nyquist_bin);
         let amplitude = amplitudes[bin];
         let level_db = if amplitude > 0.0 {
@@ -306,12 +315,12 @@ pub fn measure_harmonics_windowed(
         };
         components.push(HarmonicComponent {
             order,
-            frequency_hz,
-            folded_frequency_hz,
+            frequency_hz: frequency_hz_f64 as f32,
+            folded_frequency_hz: folded_frequency_hz_f64 as f32,
             bin,
             amplitude,
             level_db,
-            aliases: frequency_hz >= nyquist_hz,
+            aliases: frequency_hz_f64 >= nyquist_hz_f64,
         });
     }
 

@@ -96,7 +96,13 @@ impl BandpassWorkspace {
         order: usize,
     ) -> &[f32] {
         // Invalid configuration: return the input unchanged.
-        if rir.is_empty() || sample_rate <= 0.0 || order == 0 {
+        if rir.is_empty()
+            || !sample_rate.is_finite()
+            || sample_rate <= 0.0
+            || !fc.is_finite()
+            || fc <= 0.0
+            || order == 0
+        {
             self.output.clear();
             self.output.extend_from_slice(rir);
             return &self.output[..rir.len()];

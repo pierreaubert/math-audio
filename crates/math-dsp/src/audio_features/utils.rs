@@ -74,29 +74,52 @@ pub fn number_crossings(input: &[f32]) -> u32 {
     crossings
 }
 
-/// Reflect-pad an array (mirror boundary conditions).
+/// Reflect-pad an array (mirror boundary conditions without repeating edge elements).
+///
+/// Matches NumPy `np.pad(array, pad, mode='reflect')`, including when `pad >= array.len()`,
+/// `array.len() == 1`, or `array.is_empty()`.
 pub fn reflect_pad(array: &[f32], pad: usize) -> Vec<f32> {
-    let prefix = array[1..=pad].iter().rev().copied().collect::<Vec<f32>>();
-    let suffix = array[(array.len() - 2) - pad + 1..array.len() - 1]
-        .iter()
-        .rev()
-        .copied()
-        .collect::<Vec<f32>>();
-    let mut output = Vec::with_capacity(prefix.len() + array.len() + suffix.len());
-    output.extend(prefix);
-    output.extend(array);
-    output.extend(suffix);
+    let len = array.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    if len == 1 {
+        return vec![array[0]; 1 + 2 * pad];
+    }
+
+    #[inline]
+    fn reflect_index(d: usize, len: usize) -> usize {
+        let period = 2 * (len - 1);
+        let m = d % period;
+        if m >= len { period - m } else { m }
+    }
+
+    let mut output = Vec::with_capacity(len + 2 * pad);
+    for d in (1..=pad).rev() {
+        output.push(array[reflect_index(d, len)]);
+    }
+    output.extend_from_slice(array);
+    for d in 1..=pad {
+        output.push(array[len - 1 - reflect_index(d, len)]);
+    }
     output
 }
 
 /// Short-time Fourier transform with Hann window.
 pub fn stft(signal: &[f32], window_length: usize, hop_length: usize) -> Array2<f64> {
-    let n_frames = (signal.len() as f32 / hop_length as f32).ceil() as usize;
+    assert!(
+        window_length > 0 && hop_length > 0,
+        "window_length and hop_length must be positive"
+    );
+    let n_frames = signal.len().div_ceil(hop_length);
     let n_bins = window_length / 2 + 1;
     // Build directly in (n_bins, n_frames) standard layout so downstream
     // consumers (e.g. the chroma matmul fast path) get a contiguous array
     // instead of a permuted-axes view.
     let mut stft = Array2::zeros((n_bins, n_frames));
+    if signal.is_empty() {
+        return stft;
+    }
     let signal = reflect_pad(signal, window_length / 2);
 
     // Periodic Hann window
@@ -119,7 +142,7 @@ pub fn stft(signal: &[f32], window_length: usize, hop_length: usize) -> Array2<f
         }
         fft.process(&mut fft_input);
         for (i, &x) in fft_input[..n_bins].iter().enumerate() {
-            stft_col[i] = (x.re * x.re + x.im * x.im).sqrt() as f64;
+            stft_col[i] = f64::from(x.re).hypot(f64::from(x.im));
         }
     }
     stft
@@ -131,7 +154,11 @@ pub fn hz_to_octs_inplace(
     tuning: f64,
     bins_per_octave: u32,
 ) -> &mut Array1<f64> {
-    let a440 = 440.0 * 2_f64.powf(tuning / f64::from(bins_per_octave));
+    let a440 = if tuning == 0.0 || bins_per_octave == 0 {
+        440.0
+    } else {
+        440.0 * 2_f64.powf(tuning / f64::from(bins_per_octave))
+    };
     *frequencies /= a440 / 16.;
     frequencies.mapv_inplace(f64::log2);
     frequencies
@@ -139,6 +166,9 @@ pub fn hz_to_octs_inplace(
 
 /// FFT-based convolution (same-size output).
 pub fn convolve(input: &Array1<f64>, kernel: &Array1<f64>) -> Result<Array1<f64>, String> {
+    if input.is_empty() || kernel.is_empty() {
+        return Err("convolve requires non-empty input and kernel".to_string());
+    }
     let mut common_length = input.len() + kernel.len();
     if !common_length.is_multiple_of(2) {
         common_length -= 1;
@@ -288,9 +318,14 @@ fn test_reflect_pad_small() {
 }
 
 #[test]
-#[should_panic]
-fn test_reflect_pad_too_large_panics() {
-    reflect_pad(&[0.0, 1.0], 2);
+fn test_reflect_pad_pad_ge_len_and_small() {
+    assert_eq!(
+        reflect_pad(&[0.0, 1.0], 2),
+        vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+    );
+    assert_eq!(reflect_pad(&[42.0], 2), vec![42.0; 5]);
+    assert!(reflect_pad(&[], 2).is_empty());
+    assert_eq!(reflect_pad(&[1.0, 2.0, 3.0], 0), vec![1.0, 2.0, 3.0]);
 }
 
 #[test]

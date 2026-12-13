@@ -15,7 +15,7 @@ pub use super::types::SsirResult;
 ///
 /// Returns an [`SsirResult`] with the detected segments and mixing time.
 pub fn analyze_rir(rir: &[f32], config: &SsirConfig) -> SsirResult {
-    if rir.is_empty() {
+    if rir.is_empty() || !config.sample_rate.is_finite() || config.sample_rate <= 0.0 {
         return SsirResult {
             segments: Vec::new(),
             mixing_time_samples: 0,
@@ -77,7 +77,11 @@ pub fn analyze_rir(rir: &[f32], config: &SsirConfig) -> SsirResult {
 ///
 /// Falls back to mono analysis if fewer than 4 channels are provided.
 pub fn analyze_srir(channels: &[&[f32]], config: &SsirConfig) -> SsirResult {
-    if channels.is_empty() || channels[0].is_empty() {
+    if channels.is_empty()
+        || channels[0].is_empty()
+        || !config.sample_rate.is_finite()
+        || config.sample_rate <= 0.0
+    {
         return SsirResult {
             segments: Vec::new(),
             mixing_time_samples: 0,

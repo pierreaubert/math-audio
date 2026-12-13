@@ -28,7 +28,7 @@ pub(super) fn reference_fir(oversample_factor: usize) -> Vec<f64> {
 }
 
 #[inline]
-pub(super) fn fold_frequency(frequency_hz: f32, sample_rate: f32) -> f32 {
+pub(super) fn fold_frequency(frequency_hz: f64, sample_rate: f64) -> f64 {
     let wrapped = frequency_hz.rem_euclid(sample_rate);
     if wrapped <= sample_rate * 0.5 {
         wrapped

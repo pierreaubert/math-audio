@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.opt-cobra-bounds-scale.v1","case1_fun":0.1260250000000000,"case1_x":[1.000000000000000,2.700000000000000],"case2_fun":0,"case2_x":[3.000000000000000e-9,700000.0000000000],"overflow_half":1.00000000000000e308,"span_overflows":true}

@@ -7,13 +7,24 @@ pub(super) const CONTROL_SMOOTHING_MS: f32 = 10.0;
 #[inline]
 pub(super) fn log_cosh(x: f64) -> f64 {
     let magnitude = x.abs();
-    magnitude + (-2.0 * magnitude).exp().ln_1p() - std::f64::consts::LN_2
+    if magnitude < 1e-2 {
+        let x2 = x * x;
+        x2 * (0.5 - x2 * (1.0 / 12.0 - x2 * (1.0 / 45.0 - x2 * (17.0 / 2520.0))))
+    } else {
+        magnitude + (-2.0 * magnitude).exp().ln_1p() - std::f64::consts::LN_2
+    }
 }
 
 #[inline]
 pub(super) fn tanh_ad2(x: f64) -> f64 {
-    let sign = x.signum();
     let magnitude = x.abs();
+    if magnitude < 1e-2 {
+        let x2 = x * x;
+        return x
+            * x2
+            * (1.0 / 6.0 - x2 * (1.0 / 60.0 - x2 * (1.0 / 315.0 - x2 * (17.0 / 22_680.0))));
+    }
+    let sign = x.signum();
     sign * (f64::midpoint(magnitude * magnitude, dilog_neg((-2.0 * magnitude).exp()))
         - std::f64::consts::LN_2 * magnitude
         + std::f64::consts::PI * std::f64::consts::PI / 24.0)

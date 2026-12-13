@@ -12,6 +12,23 @@ pub(super) fn coherent_gain(window: WindowKind) -> f32 {
     }
 }
 
+pub(super) fn effective_coherent_gain_f64(window: WindowKind, length: usize) -> f64 {
+    if matches!(window, WindowKind::Rectangular) || length <= 1 {
+        return 1.0;
+    }
+    if length <= 4 {
+        let sum: f64 = (0..length)
+            .map(|index| f64::from(window_value(window, index, length)))
+            .sum();
+        return sum / length as f64;
+    }
+    f64::from(coherent_gain(window))
+}
+
+pub(super) fn effective_coherent_gain(window: WindowKind, length: usize) -> f32 {
+    effective_coherent_gain_f64(window, length) as f32
+}
+
 #[inline]
 pub(super) fn window_value(window: WindowKind, index: usize, length: usize) -> f32 {
     if matches!(window, WindowKind::Rectangular) || length <= 1 {
@@ -44,7 +61,7 @@ pub(super) fn fft_amplitudes(samples: &[f32], window: WindowKind) -> Vec<f32> {
         .collect::<Vec<_>>();
     let fft = math_audio_dsp::analysis::plan_fft_forward(length);
     fft.process(&mut spectrum);
-    let gain = coherent_gain(window) * length as f32;
+    let gain = effective_coherent_gain_f64(window, length) * length as f64;
     spectrum[..=length / 2]
         .iter()
         .enumerate()
@@ -54,7 +71,7 @@ pub(super) fn fft_amplitudes(samples: &[f32], window: WindowKind) -> Vec<f32> {
             } else {
                 2.0
             };
-            one_sided * value.norm() / gain
+            (one_sided * f64::from(value.norm()) / gain) as f32
         })
         .collect()
 }

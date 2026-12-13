@@ -9,12 +9,14 @@ use crate::capture_tdoa::estimate_chirp_tdoa;
 use rustfft::num_complex::Complex;
 
 pub(super) fn active_signal_span(signal: &[f32]) -> Option<(usize, usize)> {
+    if signal.iter().any(|sample| !sample.is_finite()) {
+        return None;
+    }
     let peak = signal
         .iter()
-        .filter(|sample| sample.is_finite())
         .map(|sample| sample.abs())
         .fold(0.0_f32, f32::max);
-    if peak <= f32::EPSILON {
+    if peak <= 0.0 {
         return None;
     }
     let threshold = peak * 1e-6;
@@ -43,6 +45,11 @@ pub fn extract_log_sweep_harmonic_impulse_responses(
 ) -> Result<Vec<Vec<f32>>, String> {
     if impulse.is_empty() {
         return Err("harmonic extraction: impulse response is empty".to_string());
+    }
+    if impulse.iter().any(|sample| !sample.is_finite()) {
+        return Err(
+            "harmonic extraction: impulse response must contain only finite samples".to_string(),
+        );
     }
     if !sample_rate.is_finite() || sample_rate <= 0.0 {
         return Err(
@@ -139,14 +146,20 @@ pub fn compute_h1_transfer_response(
     }
     let mut result = vec![Complex::new(0.0_f32, 0.0_f32); bins];
     for bin in 0..bins {
-        let mut numerator = Complex::new(0.0_f32, 0.0_f32);
-        let mut denominator = 0.0_f32;
+        let mut numerator = num_complex::Complex64::new(0.0, 0.0);
+        let mut denominator = 0.0_f64;
         for (input, output) in input_spectra.iter().zip(output_spectra) {
-            numerator += output[bin] * input[bin].conj();
-            denominator += input[bin].norm_sqr();
+            let x = num_complex::Complex64::new(f64::from(input[bin].re), f64::from(input[bin].im));
+            let y =
+                num_complex::Complex64::new(f64::from(output[bin].re), f64::from(output[bin].im));
+            numerator += y * x.conj();
+            denominator += x.norm_sqr();
         }
-        if denominator > f32::EPSILON {
-            result[bin] = numerator / denominator;
+        if denominator > 0.0 {
+            let ratio = numerator / denominator;
+            if ratio.re.is_finite() && ratio.im.is_finite() {
+                result[bin] = Complex::new(ratio.re as f32, ratio.im as f32);
+            }
         }
     }
     Ok(result)
@@ -224,22 +237,20 @@ pub fn fit_linear_phase_delay_seconds(
         prev_wrapped = radians;
     }
     let count = frequencies_hz.len() as f64;
-    let sum_x: f64 = frequencies_hz.iter().map(|value| f64::from(*value)).sum();
-    let sum_y: f64 = unwrapped.iter().copied().sum();
-    let sum_xx: f64 = frequencies_hz
-        .iter()
-        .map(|value| f64::from(*value) * f64::from(*value))
-        .sum();
-    let sum_xy: f64 = frequencies_hz
-        .iter()
-        .zip(&unwrapped)
-        .map(|(frequency, phase)| f64::from(*frequency) * *phase)
-        .sum();
-    let denominator = count * sum_xx - sum_x * sum_x;
-    if denominator.abs() <= f64::EPSILON {
+    let mean_x = frequencies_hz.iter().map(|&v| f64::from(v)).sum::<f64>() / count;
+    let mean_y = unwrapped.iter().copied().sum::<f64>() / count;
+    let mut var_x = 0.0_f64;
+    let mut cov_xy = 0.0_f64;
+    for (&frequency, &phase) in frequencies_hz.iter().zip(&unwrapped) {
+        let dx = f64::from(frequency) - mean_x;
+        let dy = phase - mean_y;
+        var_x += dx * dx;
+        cov_xy += dx * dy;
+    }
+    if var_x <= f64::EPSILON {
         return Err("fit_linear_phase_delay_seconds: frequency grid has no span".to_string());
     }
-    let slope = (count * sum_xy - sum_x * sum_y) / denominator;
+    let slope = cov_xy / var_x;
     Ok(-slope / (2.0 * std::f64::consts::PI))
 }
 
@@ -314,7 +325,10 @@ pub fn estimate_clock_drift(
     };
     let locate = |expected: usize, label: &str| -> Result<(f64, f64), String> {
         let start = expected.saturating_sub(radius);
-        let stop = (expected + radius + chirp.len()).min(recording.len());
+        let stop = expected
+            .saturating_add(radius)
+            .saturating_add(chirp.len())
+            .min(recording.len());
         if stop.saturating_sub(start) < chirp.len() + 1 {
             return Err(format!(
                 "estimate_clock_drift: {label} chirp window is too small for the template"

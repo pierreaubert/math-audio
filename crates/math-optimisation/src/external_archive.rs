@@ -20,7 +20,7 @@ impl ExternalArchive {
     /// Create a new empty archive
     pub fn new(max_size: usize) -> Self {
         Self {
-            solutions: Vec::with_capacity(max_size),
+            solutions: Vec::with_capacity(max_size.min(4096)),
             max_size,
         }
     }
@@ -41,6 +41,7 @@ impl ExternalArchive {
             solutions: checkpoint
                 .solutions
                 .iter()
+                .take(checkpoint.capacity)
                 .cloned()
                 .map(Array1::from_vec)
                 .collect(),
@@ -50,8 +51,11 @@ impl ExternalArchive {
 
     /// Create archive with size proportional to population
     pub fn with_population_size(np: usize, arc_rate: f64) -> Self {
+        if np == 0 || arc_rate.is_nan() || arc_rate <= 0.0 {
+            return Self::new(0);
+        }
         let max_size = (arc_rate * np as f64).ceil() as usize;
-        Self::new(max_size.max(1))
+        Self::new(max_size)
     }
 
     /// Add a solution to the archive

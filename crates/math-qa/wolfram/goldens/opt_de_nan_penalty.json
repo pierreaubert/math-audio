@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.opt-de-nan-penalty.v1","nan_domain_min_f":4.000000000000000,"nan_domain_min_x":[0,0],"linear_box_min_f":2.000000000000000,"linear_box_min_x":[-1.000000000000000,2.000000000000000],"requires_finite_inputs":true}

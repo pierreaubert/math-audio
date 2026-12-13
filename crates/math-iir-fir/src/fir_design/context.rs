@@ -228,6 +228,10 @@ impl FirDesignContext {
         config: &FirDesignConfig,
         projection: Option<&mut MagnitudeProjection<'_, E>>,
     ) -> Result<Vec<f64>, E> {
+        assert!(
+            !meas_freqs.is_empty(),
+            "meas_freqs and target_magnitude_db must not be empty"
+        );
         assert_eq!(
             meas_freqs.len(),
             meas_magnitude_db.len(),
@@ -318,13 +322,15 @@ impl FirDesignContext {
         let max_boost_linear = 10.0_f64.powf(max_boost_db / 20.0);
         let max_cut_linear = 10.0_f64.powf(max_cut_db / 20.0);
         let beta = 1.0 / (2.0 * max_boost_linear);
+        let width = kirkeby_transition_width(sample_rate, fft_len, min_freq, max_freq);
 
         for i in 0..num_bins {
             let f = linear_freqs[i];
             let rel_mag = 10.0_f64.powf((meas_spl_interp[i] - target_spl_interp[i]) / 20.0);
 
-            let width = kirkeby_transition_width(sample_rate, fft_len, min_freq, max_freq);
-            let transition = if f < min_freq {
+            let transition = if width <= 0.0 || min_freq > max_freq {
+                0.0
+            } else if f < min_freq {
                 ((f - (min_freq - width)) / width).clamp(0.0, 1.0)
             } else if f > max_freq {
                 1.0 - ((f - max_freq) / width).clamp(0.0, 1.0)
@@ -332,7 +338,16 @@ impl FirDesignContext {
                 1.0
             };
 
-            let regularized_mag = rel_mag / (rel_mag * rel_mag + beta * beta);
+            let regularized_mag = if !rel_mag.is_finite() {
+                0.0
+            } else {
+                let denom = rel_mag * rel_mag + beta * beta;
+                if denom.is_finite() {
+                    rel_mag / denom
+                } else {
+                    0.0
+                }
+            };
             let limited_mag = regularized_mag.clamp(1.0 / max_cut_linear, max_boost_linear);
             let c_mag = 1.0 + transition * (limited_mag - 1.0);
             let c_phase = excess_phase_correction

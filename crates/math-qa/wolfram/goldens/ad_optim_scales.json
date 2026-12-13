@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.ad-optim-scales.v1","adamw_clipped":{"p1":1.898000001000000},"lbfgs_small_scale":{"params":[3.000000000000000,-2.000000000000000],"loss":0},"gn_small_scale":{"params":[2.000000000000000,1.000000000000000]}}

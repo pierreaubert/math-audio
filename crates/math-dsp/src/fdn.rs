@@ -70,7 +70,10 @@ impl Fdn {
     /// `num_lines` must be a power of 2 (for Hadamard matrix). Typical: 8 or 16.
     pub fn new<S: Into<f64>>(num_lines: usize, sample_rate: S) -> Self {
         let sample_rate = sample_rate.into();
-        let num_lines = num_lines.next_power_of_two().max(2);
+        let num_lines = num_lines
+            .checked_next_power_of_two()
+            .unwrap_or(1 << 16)
+            .max(2);
 
         // Mutually-prime delay lengths based on room size ~medium room
         let base_delays = prime_delays(num_lines, sample_rate);
@@ -136,35 +139,49 @@ impl Fdn {
         sample_rate: S,
     ) {
         let sample_rate = sample_rate.into();
-        // Scale delay lengths by room size
-        let base_delays = prime_delays(self.num_lines, sample_rate);
-        for (i, &base) in base_delays.iter().enumerate() {
-            let new_len = ((base as f32 * size) as usize).max(1);
-            if new_len != self.delay_lengths[i] {
-                self.delay_lengths[i] = new_len;
-                self.delay_lines[i].resize(new_len, 0.0);
-                self.write_positions[i] %= new_len;
+        let safe_size = if size.is_nan() {
+            1.0
+        } else {
+            size.clamp(0.0, 100.0)
+        };
+
+        if sample_rate.is_finite() && sample_rate > 0.0 {
+            // Scale delay lengths by room size
+            let base_delays = prime_delays(self.num_lines, sample_rate);
+            for (i, &base) in base_delays.iter().enumerate() {
+                let new_len = ((base as f64 * f64::from(safe_size)) as usize).max(1);
+                if new_len != self.delay_lengths[i] {
+                    self.delay_lengths[i] = new_len;
+                    self.delay_lines[i].resize(new_len, 0.0);
+                    self.write_positions[i] %= new_len;
+                }
             }
+
+            // Per-line feedback gain from RT60 (Jot & Chaigne): each line must
+            // decay by 60 dB over `rt60` seconds, and line `i` applies its gain
+            // once per `m_i` samples, so g_i = 10^(-3 * m_i / (RT60 * SR)).
+            // A single global gain derived from the average delay would make
+            // short lines decay too fast and long lines too slowly.
+            let rt60_samples = f64::from(rt60) * sample_rate;
+            for (i, &len) in self.delay_lengths.iter().enumerate() {
+                self.feedback_gains[i] = if rt60_samples > 0.0 {
+                    10.0_f64
+                        .powf(-3.0 * len as f64 / rt60_samples)
+                        .clamp(0.0, 0.999) as f32
+                } else {
+                    0.0
+                };
+            }
+        } else {
+            self.feedback_gains.fill(0.0);
         }
 
-        // Per-line feedback gain from RT60 (Jot & Chaigne): each line must
-        // decay by 60 dB over `rt60` seconds, and line `i` applies its gain
-        // once per `m_i` samples, so g_i = 10^(-3 * m_i / (RT60 * SR)).
-        // A single global gain derived from the average delay would make
-        // short lines decay too fast and long lines too slowly.
-        let rt60_samples = f64::from(rt60) * sample_rate;
-        for (i, &len) in self.delay_lengths.iter().enumerate() {
-            self.feedback_gains[i] = if rt60_samples > 0.0 {
-                10.0_f64
-                    .powf(-3.0 * len as f64 / rt60_samples)
-                    .clamp(0.0, 0.999) as f32
-            } else {
-                0.0
-            };
-        }
-
-        // Absorption from damping
-        let damp = damping.clamp(0.0, 1.0);
+        // Absorption from damping (guard NaN so absorption_coeff cannot be poisoned)
+        let damp = if damping.is_nan() {
+            0.0
+        } else {
+            damping.clamp(0.0, 1.0)
+        };
         self.absorption_coeff.fill(damp * 0.6 + 0.1); // 0.1 (bright) to 0.7 (dark)
     }
 
@@ -180,9 +197,9 @@ impl Fdn {
         let n = self.num_lines;
         let left = if left.is_finite() { left } else { 0.0 };
         let right = if right.is_finite() { right } else { 0.0 };
-        // Sanitized channels can still overflow `left + right` to infinity
-        // (two huge finite samples of the same sign); treat that as 0.0 too.
-        let mono_in = sanitize_mono((left + right) * 0.5);
+        // Halve before summing so two finite `f32::MAX` channels do not
+        // overflow `left + right` to infinity and collapse to 0.0.
+        let mono_in = sanitize_mono(left * 0.5 + right * 0.5);
 
         // Read current outputs from all delay lines
         for i in 0..n {
@@ -206,13 +223,24 @@ impl Fdn {
             let input = mono_in * self.input_gains[i];
             let fb = self.mixed[i] * self.feedback_gains[i];
 
-            // 1-pole absorption: lowpass the feedback
+            // 1-pole absorption: lowpass the feedback, keeping internal state
+            // bounded below f32 overflow so FWHT/Householder sums stay finite.
             let alpha = self.absorption_coeff[i];
-            self.absorption_state[i] = alpha * self.absorption_state[i] + (1.0 - alpha) * fb;
+            let next_abs = alpha * self.absorption_state[i] + (1.0 - alpha) * fb;
+            self.absorption_state[i] = if next_abs.is_finite() {
+                next_abs.clamp(-1.0e30, 1.0e30)
+            } else {
+                0.0
+            };
 
             // Write to delay line (branchless wrap avoids integer division)
             let pos = self.write_positions[i];
-            self.delay_lines[i][pos] = input + self.absorption_state[i];
+            let next_dl = input + self.absorption_state[i];
+            self.delay_lines[i][pos] = if next_dl.is_finite() {
+                next_dl.clamp(-1.0e30, 1.0e30)
+            } else {
+                0.0
+            };
             let next = pos + 1;
             self.write_positions[i] = if next == self.delay_lengths[i] {
                 0
@@ -234,11 +262,19 @@ impl Fdn {
         // producing non-finite output if the FDN matrix becomes unstable.
         // Latch the saturation flag (and count) when the clamp engages so
         // callers can detect instability instead of it being masked silently.
-        let clamped_l = out_l.clamp(-4.0, 4.0);
-        let clamped_r = out_r.clamp(-4.0, 4.0);
+        let clamped_l = if out_l.is_nan() {
+            0.0
+        } else {
+            out_l.clamp(-4.0, 4.0)
+        };
+        let clamped_r = if out_r.is_nan() {
+            0.0
+        } else {
+            out_r.clamp(-4.0, 4.0)
+        };
         if clamped_l != out_l || clamped_r != out_r {
             self.saturated = true;
-            self.saturated_count += 1;
+            self.saturated_count = self.saturated_count.saturating_add(1);
         }
         (clamped_l, clamped_r)
     }
@@ -267,6 +303,9 @@ impl Fdn {
     /// and can drive the network unstable; use this after any external matrix
     /// edit to validate before processing.
     pub fn is_feedback_matrix_unitary(&self, tol: f32) -> bool {
+        if !tol.is_finite() || tol < 0.0 {
+            return false;
+        }
         let n = self.num_lines;
         for i in 0..n {
             for j in 0..n {
@@ -275,7 +314,8 @@ impl Fdn {
                     dot += self.feedback_matrix[i * n + k] * self.feedback_matrix[j * n + k];
                 }
                 let expected = if i == j { 1.0 } else { 0.0 };
-                if (dot - expected).abs() > tol {
+                let diff = (dot - expected).abs();
+                if diff.is_nan() || diff > tol {
                     return false;
                 }
             }
@@ -372,9 +412,15 @@ fn hadamard_flat(n: usize) -> Vec<f32> {
 /// Generate mutually-prime delay lengths for N delay lines.
 /// Uses small primes scaled to produce delays in the 20-80ms range.
 fn prime_delays(n: usize, sample_rate: f64) -> Vec<usize> {
+    let safe_sr = if sample_rate.is_finite() && sample_rate > 0.0 {
+        sample_rate.min(2_000_000.0)
+    } else {
+        48_000.0
+    };
+
     // Target delay range: 20-80ms
-    let min_samples = (0.020 * sample_rate) as usize;
-    let max_samples = (0.080 * sample_rate) as usize;
+    let min_samples = (0.020 * safe_sr) as usize;
+    let max_samples = (0.080 * safe_sr) as usize;
 
     // Primes in [min_samples, max_samples]
     let primes: Vec<usize> = (min_samples..=max_samples)
@@ -383,14 +429,16 @@ fn prime_delays(n: usize, sample_rate: f64) -> Vec<usize> {
 
     // Pick N evenly-spaced primes
     if primes.len() >= n {
-        let step = primes.len() / n;
-        (0..n)
-            .map(|i| primes[(i * step).min(primes.len() - 1)])
-            .collect()
+        (0..n).map(|i| primes[(i * primes.len()) / n]).collect()
     } else {
-        // Fallback: use primes near target delays
-        let base = (min_samples + max_samples) / 2;
-        (0..n).map(|i| next_prime(base + i * 7)).collect()
+        // Fallback: generate N strictly increasing primes starting near min_samples
+        let mut delays = Vec::with_capacity(n);
+        let mut cur = next_prime(min_samples.max(2));
+        for _ in 0..n {
+            delays.push(cur);
+            cur = next_prime(cur.saturating_add(1));
+        }
+        delays
     }
 }
 
@@ -628,6 +676,17 @@ mod tests {
         // All should be in 20-80ms range
         for &d in &delays {
             assert!((960..=3840).contains(&d), "Delay {d} out of range");
+        }
+    }
+
+    #[test]
+    fn test_prime_delays_fallback_distinct_primes() {
+        let delays = prime_delays(128, 8000.0);
+        assert_eq!(delays.len(), 128);
+        let uniq: std::collections::HashSet<usize> = delays.iter().copied().collect();
+        assert_eq!(uniq.len(), 128, "fallback prime delays must be distinct");
+        for &d in &delays {
+            assert!(is_prime(d), "{d} is not prime");
         }
     }
 

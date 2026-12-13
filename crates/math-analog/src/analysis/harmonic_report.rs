@@ -35,38 +35,66 @@ impl HarmonicReport {
         if let Some(index) = samples.iter().position(|sample| !sample.is_finite()) {
             return Err(SpectralError::NonFiniteSample(index));
         }
-        let fundamental_amplitude = self
-            .component(1)
-            .map_or(0.0, |component| component.amplitude);
-        let harmonic_rms = self
-            .components
-            .iter()
-            .filter(|component| component.order >= 2 && !component.aliases)
-            .map(|component| component.amplitude * component.amplitude)
-            .sum::<f32>()
-            .sqrt()
-            / std::f32::consts::SQRT_2;
-        let alias_power = self
-            .components
-            .iter()
-            .filter(|component| component.aliases)
-            .map(|component| component.amplitude * component.amplitude)
-            .sum::<f32>();
+        let record_length = self.convention.record_length;
+        let is_real_bin =
+            |bin: usize| bin == 0 || (record_length.is_multiple_of(2) && bin == record_length / 2);
+        let component_power = |bin: usize, amplitude: f32| -> f64 {
+            let amp = f64::from(amplitude);
+            if is_real_bin(bin) {
+                amp * amp
+            } else {
+                0.5 * amp * amp
+            }
+        };
+
+        let fundamental = self.component(1);
+        let fundamental_amplitude = fundamental.map_or(0.0, |component| component.amplitude);
+        let fundamental_power = fundamental.map_or(0.0_f64, |component| {
+            component_power(component.bin, component.amplitude)
+        });
+        let fundamental_rms = fundamental_power.sqrt();
+
+        let mut counted_bins = Vec::with_capacity(self.components.len() + 1);
+        if let Some(h1) = fundamental {
+            counted_bins.push(h1.bin);
+        }
+
+        let mut harmonic_power = 0.0_f64;
+        for component in &self.components {
+            if component.order >= 2 && !component.aliases && !counted_bins.contains(&component.bin)
+            {
+                counted_bins.push(component.bin);
+                harmonic_power += component_power(component.bin, component.amplitude);
+            }
+        }
+        let harmonic_rms = harmonic_power.sqrt() as f32;
+
+        let mut alias_power = 0.0_f64;
+        for component in &self.components {
+            if component.aliases && !counted_bins.contains(&component.bin) {
+                counted_bins.push(component.bin);
+                alias_power += component_power(component.bin, component.amplitude);
+            }
+        }
         let alias_rms = if alias_power > 0.0 {
-            alias_power.sqrt() / std::f32::consts::SQRT_2
+            alias_power.sqrt() as f32
         } else {
             0.0
         };
-        let total_rms = (samples.iter().map(|sample| sample * sample).sum::<f32>()
-            / samples.len() as f32)
-            .sqrt();
-        let fundamental_rms = fundamental_amplitude / std::f32::consts::SQRT_2;
-        let residual_rms = (total_rms * total_rms - fundamental_rms * fundamental_rms)
-            .max(0.0)
-            .sqrt();
-        let ratio = |numerator: f32| {
-            if fundamental_amplitude > 0.0 {
-                numerator / fundamental_amplitude
+
+        let total_power = samples
+            .iter()
+            .map(|&sample| {
+                let s = f64::from(sample);
+                s * s
+            })
+            .sum::<f64>()
+            / samples.len() as f64;
+        let residual_rms = (total_power - fundamental_power).max(0.0).sqrt();
+
+        let ratio = |numerator: f64| -> f32 {
+            if fundamental_rms > 0.0 {
+                (numerator / fundamental_rms) as f32
             } else {
                 f32::INFINITY
             }
@@ -79,9 +107,9 @@ impl HarmonicReport {
         Ok(DistortionReport {
             fundamental_amplitude,
             harmonic_rms,
-            residual_rms,
-            thd: ratio(harmonic_rms * std::f32::consts::SQRT_2),
-            thd_plus_n: ratio(residual_rms * std::f32::consts::SQRT_2),
+            residual_rms: residual_rms as f32,
+            thd: ratio(harmonic_power.sqrt()),
+            thd_plus_n: ratio(residual_rms),
             alias_rms,
             alias_level_db,
         })

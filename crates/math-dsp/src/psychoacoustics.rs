@@ -272,24 +272,50 @@ fn calibration_offset_db(freqs: &[f64], spl_db: &[f64], listening_level_phon: f6
     }
     let level_1k = spl_db[best_idx];
 
-    let mut sum_p = 0.0_f64;
-    let mut count = 0usize;
+    // Shift by max finite SPL in [500, 2000] Hz before summing 10^(s/10) so
+    // extreme negative inputs (e.g. -4000 dB) do not underflow to 0.0.
+    let mut max_band = f64::NEG_INFINITY;
     for i in 0..n {
         let f = freqs[i];
         let s = spl_db[i];
-        if (500.0..=2_000.0).contains(&f) && s.is_finite() && (level_1k - s) <= 25.0 {
-            sum_p += 10.0_f64.powf(s / 10.0);
-            count += 1;
+        if (500.0..=2_000.0).contains(&f)
+            && s.is_finite()
+            && (!level_1k.is_finite() || (level_1k - s) <= 25.0)
+        {
+            max_band = max_band.max(s);
         }
     }
-    let reference = if count >= 3 {
-        10.0 * (sum_p / count as f64).log10()
+
+    let mut sum_p = 0.0_f64;
+    let mut count = 0usize;
+    if max_band.is_finite() {
+        for i in 0..n {
+            let f = freqs[i];
+            let s = spl_db[i];
+            if (500.0..=2_000.0).contains(&f)
+                && s.is_finite()
+                && (!level_1k.is_finite() || (level_1k - s) <= 25.0)
+            {
+                sum_p += 10.0_f64.powf((s - max_band) / 10.0);
+                count += 1;
+            }
+        }
+    }
+    let reference = if count >= 3 && sum_p > 0.0 {
+        max_band + 10.0 * (sum_p / count as f64).log10()
     } else if level_1k.is_finite() {
         level_1k
+    } else if count > 0 && sum_p > 0.0 {
+        max_band + 10.0 * (sum_p / count as f64).log10()
     } else {
         0.0
     };
-    listening_level_phon.clamp(-20.0, 140.0) - reference
+    let target_phon = if listening_level_phon.is_finite() {
+        listening_level_phon.clamp(-20.0, 140.0)
+    } else {
+        0.0
+    };
+    target_phon - reference
 }
 
 /// Compute quadrature-weighted average power in each of the 24 Bark bands (dB SPL),
@@ -353,6 +379,9 @@ pub fn bark_spectrum(freqs: &[f64], spl_db: &[f64]) -> [f64; 24] {
     let mut energy_sum = [0.0_f64; 24];
     let mut count = [0u32; 24];
     for (&f, &level) in freqs.iter().zip(spl_db.iter()) {
+        if !f.is_finite() || !level.is_finite() {
+            continue;
+        }
         // BARK_BAND_EDGES is ascending, so each frequency belongs to exactly
         // one band; locate it with a binary search instead of scanning all
         // 24 bands. Frequencies outside [0, 15500) fall in no band.
@@ -365,7 +394,7 @@ pub fn bark_spectrum(freqs: &[f64], spl_db: &[f64]) -> [f64; 24] {
     }
     let mut result = [-100.0_f64; 24];
     for band in 0..24 {
-        if count[band] > 0 {
+        if count[band] > 0 && energy_sum[band] > 0.0 {
             result[band] = 10.0 * (energy_sum[band] / count[band] as f64).log10();
         }
     }
@@ -379,7 +408,7 @@ pub fn excitation_pattern(bark_levels: &[f64; 24]) -> [f64; 24] {
         let mut total_power = 0.0_f64;
         for source in 0..24 {
             let level = bark_levels[source];
-            if level <= -90.0 {
+            if !level.is_finite() || level <= -90.0 {
                 continue;
             }
             let distance = (target as f64) - (source as f64);

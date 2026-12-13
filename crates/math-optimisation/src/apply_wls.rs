@@ -29,9 +29,12 @@ pub(crate) fn apply_wls_in_place<R, S>(
     S: DataMut<Elem = f64>,
 {
     let n_dims = x.len();
+    if n_dims == 0 {
+        return;
+    }
 
     // Generate random wrapper mask - selects which dimensions to perturb
-    let n_selected = rng.random_range(1..=n_dims.max(1));
+    let n_selected = rng.random_range(1..=n_dims);
     let mut dimensions: Vec<usize> = (0..n_dims).collect();
     use rand::seq::SliceRandom;
     dimensions.shuffle(rng);
@@ -85,5 +88,25 @@ mod tests {
         let y = apply_wls(&x, &lower, &upper, 0.0, &mut rng);
 
         assert_eq!(y, x);
+    }
+
+    #[test]
+    fn wls_handles_zero_dim_single_dim_and_zero_width_bounds() {
+        let mut rng = StdRng::seed_from_u64(31);
+        let mut empty = Array1::zeros(0);
+        apply_wls_in_place(
+            &mut empty,
+            &Array1::zeros(0),
+            &Array1::zeros(0),
+            1.0,
+            &mut rng,
+        );
+        assert_eq!(empty.len(), 0);
+
+        let mut fixed = Array1::from(vec![2.5]);
+        let lo = Array1::from(vec![2.5]);
+        let hi = Array1::from(vec![2.5]);
+        apply_wls_in_place(&mut fixed, &lo, &hi, 5.0, &mut rng);
+        assert_eq!(fixed[0], 2.5);
     }
 }

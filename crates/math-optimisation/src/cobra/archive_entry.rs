@@ -66,11 +66,16 @@ where
         });
     }
     for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(DEError::InvalidBounds {
                 index: i,
                 lower: *lo,
                 upper: *hi,
+            });
+        }
+        if !(hi - lo).is_finite() {
+            return Err(DEError::InvalidConfig {
+                message: format!("bound span at index {i} overflows finite f64"),
             });
         }
     }
@@ -80,6 +85,26 @@ where
         });
     }
 
+    let free_dims: Vec<usize> = config
+        .bounds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (lo, hi))| if hi > lo { Some(i) } else { None })
+        .collect();
+    if free_dims.is_empty() {
+        let x_only = Array1::from_vec(config.bounds.iter().map(|(lo, _)| *lo).collect());
+        let archive = vec![evaluate_point(f, constraints, &x_only, &config.bounds)];
+        let best = best_indices(&archive);
+        let (_, bfun, _, feasible) = best_point(&archive, best);
+        let (success, message) = if feasible && bfun <= config.target_f {
+            (true, format!("target_f reached: {bfun:.6e}"))
+        } else {
+            (false, String::from("all bounds have zero width"))
+        };
+        return Ok(finish_report(&archive, best, success, message, 1, 0));
+    }
+
+    let n_free = free_dims.len();
     let mut rng = match config.seed {
         Some(s) => StdRng::seed_from_u64(s),
         None => StdRng::from_rng(&mut rand::rng()),
@@ -93,8 +118,9 @@ where
         400
     } else {
         config.max_train
-    };
-    let default_init = 3 * n + 1;
+    }
+    .max(n_free + 1);
+    let default_init = 3 * n_free + 1;
     let n_init = if config.initial_samples == 0 {
         default_init
     } else {
@@ -116,15 +142,17 @@ where
 
     // Degenerate budgets cannot fit the linear-tail surrogates; return the
     // best design point honestly.
-    if n_init < n + 1 {
-        return Ok(finish_report(
-            &archive,
-            best,
-            false,
-            String::from("budget too small for surrogates; returning best initial point"),
-            nfev,
-            0,
-        ));
+    if n_init < n_free + 1 {
+        let (_, bfun, _, feasible) = best_point(&archive, best);
+        let (success, message) = if feasible && bfun <= config.target_f {
+            (true, format!("target_f reached: {bfun:.6e}"))
+        } else {
+            (
+                false,
+                String::from("budget too small for surrogates; returning best initial point"),
+            )
+        };
+        return Ok(finish_report(&archive, best, success, message, nfev, 0));
     }
 
     // Evaluations reserved for the final polish (plus one for the final
@@ -137,8 +165,12 @@ where
     };
 
     let mut nit = 0usize;
-    let mut success = false;
-    let mut message = String::from("evaluation budget reached");
+    let (_, init_fun, _, init_feasible) = best_point(&archive, best);
+    let (mut success, mut message) = if init_feasible && init_fun <= config.target_f {
+        (true, format!("target_f reached: {init_fun:.6e}"))
+    } else {
+        (false, String::from("evaluation budget reached"))
+    };
     // Cached kernel families (objective first, then constraints); refreshed
     // by `fit_auto` every `reselect_every` fits.
     let mut kinds: Vec<RbfKind> = Vec::new();
@@ -148,7 +180,7 @@ where
     let mut kick_count = 0usize;
     let mut last_merit = merit_of(&archive, best);
 
-    while nfev + reserve < config.maxeval {
+    while !success && nfev + reserve < config.maxeval {
         nit += 1;
         // Probe instead of trusting the models when stalled, or on the
         // scheduled exploration cadence: stall kicks alternate global
@@ -232,24 +264,37 @@ where
         let remaining = config.maxeval - nfev;
         let (bx, _, _, _) = best_point(&archive, best);
         if reserve > 0 && remaining >= 2 {
-            let min_width = config
-                .bounds
+            let free_bounds: Vec<(f64, f64)> =
+                free_dims.iter().map(|&d| config.bounds[d]).collect();
+            let rho_per_dim: Vec<f64> = free_bounds
                 .iter()
-                .map(|(lo, hi)| hi - lo)
-                .fold(f64::INFINITY, f64::min);
+                .map(|(lo, hi)| (0.1 * (hi - lo)).max(1e-15))
+                .collect();
+            let x0_free = project_free(bx, &free_dims);
+            let f_free = |xf: &Array1<f64>| f(&lift_free_point(xf, &free_dims, &config.bounds));
             let model_cons: Vec<CobylaConstraint> = constraints
                 .iter()
-                .map(|c| CobylaConstraint { fun: c.fun.clone() })
+                .map(|c| {
+                    let fun = c.fun.clone();
+                    let dims = free_dims.clone();
+                    let bnds = config.bounds.clone();
+                    CobylaConstraint {
+                        fun: Arc::new(move |xf: &Array1<f64>| {
+                            fun(&lift_free_point(xf, &dims, &bnds))
+                        }),
+                    }
+                })
                 .collect();
             let cfg = CobylaConfig {
-                x0: bx.clone(),
-                bounds: config.bounds.clone(),
-                rho_begin: CobylaRhoBegin::All(0.1 * min_width),
+                x0: x0_free,
+                bounds: free_bounds,
+                rho_begin: CobylaRhoBegin::PerDim(rho_per_dim),
                 maxeval: remaining - 1,
                 ..Default::default()
             };
-            if let Ok(report) = cobyla(f, &model_cons, cfg) {
-                archive.push(evaluate_point(f, constraints, &report.x, &config.bounds));
+            if let Ok(report) = cobyla(&f_free, &model_cons, cfg) {
+                let full_x = lift_free_point(&report.x, &free_dims, &config.bounds);
+                archive.push(evaluate_point(f, constraints, &full_x, &config.bounds));
             } else {
                 let x = random_point(&config.bounds, &mut rng);
                 archive.push(evaluate_point(f, constraints, &x, &config.bounds));
@@ -413,6 +458,38 @@ fn sanitize_constraint_targets(ys: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+fn project_free(x: &Array1<f64>, free_dims: &[usize]) -> Array1<f64> {
+    Array1::from_iter(free_dims.iter().map(|&d| x[d]))
+}
+
+fn lift_free_point(
+    x_free: &Array1<f64>,
+    free_dims: &[usize],
+    bounds: &[(f64, f64)],
+) -> Array1<f64> {
+    let mut full = Array1::from_iter(bounds.iter().map(|(lo, _)| *lo));
+    for (&d, &v) in free_dims.iter().zip(x_free.iter()) {
+        full[d] = v;
+    }
+    full
+}
+
+fn fit_surrogate_with_fallback(
+    xs: &[Array1<f64>],
+    ys: &[f64],
+    reselect: bool,
+    cached_kind: Option<RbfKind>,
+) -> Result<RbfSurrogate> {
+    if reselect || cached_kind.is_none() {
+        match RbfSurrogate::fit_auto(xs, ys) {
+            Ok(model) => return Ok(model),
+            Err(_) => return RbfSurrogate::fit(xs, ys, RbfKind::Cubic),
+        }
+    }
+    let kind = cached_kind.expect("checked Some");
+    RbfSurrogate::fit(xs, ys, kind).or_else(|_| RbfSurrogate::fit(xs, ys, RbfKind::Cubic))
+}
+
 /// Fit (or refit) all surrogates on normalised coordinates and
 /// log-transformed outputs.
 pub(super) fn fit_models(
@@ -422,35 +499,70 @@ pub(super) fn fit_models(
     reselect: bool,
     kinds: &mut Vec<RbfKind>,
 ) -> Result<FittedModels> {
-    let idx = select_training_indices(archive, max_train);
-    let train_norm: Vec<Array1<f64>> = idx
+    let free_dims: Vec<usize> = bounds
         .iter()
-        .map(|&i| normalize_point(&archive[i].x, bounds))
+        .enumerate()
+        .filter_map(|(i, (lo, hi))| if hi > lo { Some(i) } else { None })
         .collect();
+    if free_dims.is_empty() {
+        return Err(DEError::InvalidConfig {
+            message: "COBRA bounds have no free dimensions".to_string(),
+        });
+    }
+    let idx = select_training_indices(archive, max_train);
+    let mut dedup_idx: Vec<usize> = Vec::with_capacity(idx.len());
+    let mut train_free: Vec<Array1<f64>> = Vec::with_capacity(idx.len());
+    for i in idx {
+        let xf = project_free(&normalize_point(&archive[i].x, bounds), &free_dims);
+        let distinct = train_free.iter().all(|prev| {
+            prev.iter()
+                .zip(xf.iter())
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                > 1e-24
+        });
+        if distinct {
+            dedup_idx.push(i);
+            train_free.push(xf);
+        }
+    }
+    if dedup_idx.len() < free_dims.len() + 1 {
+        return Err(DEError::InvalidConfig {
+            message: "COBRA archive has too few distinct points for RBF surrogates".to_string(),
+        });
+    }
+
     let n_models = archive[0].cons.len() + 1;
-    let raw_obj: Vec<f64> = idx.iter().map(|&i| archive[i].fun).collect();
+    let raw_obj: Vec<f64> = dedup_idx.iter().map(|&i| archive[i].fun).collect();
     let obj_ys = maybe_plog(&sanitize_objective_targets(&raw_obj)?);
     let con_ys: Vec<Vec<f64>> = (0..archive[0].cons.len())
         .map(|c| {
-            let raw: Vec<f64> = idx.iter().map(|&i| archive[i].cons[c]).collect();
+            let raw: Vec<f64> = dedup_idx.iter().map(|&i| archive[i].cons[c]).collect();
             maybe_plog(&sanitize_constraint_targets(&raw))
         })
         .collect();
-    if reselect || kinds.len() != n_models {
-        kinds.clear();
-        kinds.push(RbfSurrogate::fit_auto(&train_norm, &obj_ys)?.kind());
-        for ys in &con_ys {
-            kinds.push(RbfSurrogate::fit_auto(&train_norm, ys)?.kind());
-        }
-    }
-    let objective = RbfSurrogate::fit(&train_norm, &obj_ys, kinds[0])?;
+
+    let need_reselect = reselect || kinds.len() != n_models;
+    let objective =
+        fit_surrogate_with_fallback(&train_free, &obj_ys, need_reselect, kinds.first().copied())?;
+    let mut new_kinds = Vec::with_capacity(n_models);
+    new_kinds.push(objective.kind());
     let mut constraints = Vec::with_capacity(con_ys.len());
-    for (ys, &kind) in con_ys.iter().zip(kinds.iter().skip(1)) {
-        constraints.push(RbfSurrogate::fit(&train_norm, ys, kind)?);
+    for (c_idx, ys) in con_ys.iter().enumerate() {
+        let model = fit_surrogate_with_fallback(
+            &train_free,
+            ys,
+            need_reselect,
+            kinds.get(c_idx + 1).copied(),
+        )?;
+        new_kinds.push(model.kind());
+        constraints.push(model);
     }
+    *kinds = new_kinds;
     Ok(FittedModels {
         objective,
         constraints,
+        free_dims,
     })
 }
 
@@ -500,9 +612,13 @@ pub(super) fn search_infill(
 ) -> Option<Array1<f64>> {
     let feasible_known = archive.iter().any(|e| e.max_violation() <= 0.0);
     let bounds = &config.bounds;
-    let predict_obj = |x: &Array1<f64>| models.objective.predict(&normalize_point(x, bounds));
+    let free_dims = &models.free_dims;
+    let predict_obj = |x: &Array1<f64>| {
+        let xn = project_free(&normalize_point(x, bounds), free_dims);
+        models.objective.predict(&xn)
+    };
     let predict_viol = |x: &Array1<f64>| {
-        let xn = normalize_point(x, bounds);
+        let xn = project_free(&normalize_point(x, bounds), free_dims);
         let mut worst = 0.0f64;
         for m in &models.constraints {
             worst = worst.max(m.predict(&xn));
@@ -512,7 +628,7 @@ pub(super) fn search_infill(
 
     if !feasible_known && !models.constraints.is_empty() {
         // Phase I: best predicted violation over a random pool.
-        let pool = (1024 * bounds.len()).clamp(2048, 8192);
+        let pool = (1024 * free_dims.len()).clamp(2048, 8192);
         let mut candidates: Vec<(Array1<f64>, f64, f64)> = Vec::with_capacity(pool);
         for _ in 0..pool {
             let x = random_point(bounds, rng);
@@ -526,23 +642,31 @@ pub(super) fn search_infill(
         // model-optima are the primary infill source; a random pool only
         // serves as fallback when every endpoint clusters near evaluated
         // points (a large pool ranked ahead would chase model artifacts).
-        let inner_budget = (100 * bounds.len()).max(50);
-        let min_width = bounds
+        let free_bounds: Vec<(f64, f64)> = free_dims.iter().map(|&d| bounds[d]).collect();
+        let inner_budget = (100 * free_dims.len()).max(50);
+        let rho_per_dim: Vec<f64> = free_bounds
             .iter()
-            .map(|(lo, hi)| hi - lo)
-            .fold(f64::INFINITY, f64::min);
-        let delta = drc_delta(nit, bounds.len());
-        let archive_xn: Arc<Vec<Array1<f64>>> =
-            Arc::new(archive.iter().map(|e| e.xn.clone()).collect());
+            .map(|(lo, hi)| (0.25 * (hi - lo)).max(1e-15))
+            .collect();
+        let delta = drc_delta(nit, free_dims.len());
+        let archive_xn: Arc<Vec<Array1<f64>>> = Arc::new(
+            archive
+                .iter()
+                .map(|e| project_free(&e.xn, free_dims))
+                .collect(),
+        );
         let mut model_cons: Vec<CobylaConstraint> = models
             .constraints
             .iter()
             .map(|m| {
                 let model = m.clone();
                 let owned_bounds = bounds.clone();
+                let owned_dims = free_dims.clone();
                 CobylaConstraint {
-                    fun: Arc::new(move |x: &Array1<f64>| {
-                        model.predict(&normalize_point(x, &owned_bounds))
+                    fun: Arc::new(move |xf: &Array1<f64>| {
+                        let full = lift_free_point(xf, &owned_dims, &owned_bounds);
+                        let xn = project_free(&normalize_point(&full, &owned_bounds), &owned_dims);
+                        model.predict(&xn)
                     }),
                 }
             })
@@ -553,9 +677,11 @@ pub(super) fn search_infill(
         {
             let drc_archive = Arc::clone(&archive_xn);
             let drc_bounds = bounds.clone();
+            let drc_dims = free_dims.clone();
             model_cons.push(CobylaConstraint {
-                fun: Arc::new(move |x: &Array1<f64>| {
-                    let xn = normalize_point(x, &drc_bounds);
+                fun: Arc::new(move |xf: &Array1<f64>| {
+                    let full = lift_free_point(xf, &drc_dims, &drc_bounds);
+                    let xn = project_free(&normalize_point(&full, &drc_bounds), &drc_dims);
                     let min_dist_sq = drc_archive
                         .iter()
                         .map(|a| {
@@ -572,15 +698,18 @@ pub(super) fn search_infill(
         let mut endpoints: Vec<(Array1<f64>, f64, f64)> = Vec::new();
         for _ in 0..n_starts.max(1) {
             let x0 = random_point(bounds, rng);
+            let x0_free = project_free(&x0, free_dims);
             let cfg = CobylaConfig {
-                x0,
-                bounds: bounds.clone(),
-                rho_begin: CobylaRhoBegin::All(0.25 * min_width),
+                x0: x0_free,
+                bounds: free_bounds.clone(),
+                rho_begin: CobylaRhoBegin::PerDim(rho_per_dim.clone()),
                 maxeval: inner_budget,
                 ..Default::default()
             };
-            if let Ok(report) = cobyla(&predict_obj, &model_cons, cfg) {
-                let x = report.x;
+            let predict_obj_free =
+                |xf: &Array1<f64>| predict_obj(&lift_free_point(xf, free_dims, bounds));
+            if let Ok(report) = cobyla(&predict_obj_free, &model_cons, cfg) {
+                let x = lift_free_point(&report.x, free_dims, bounds);
                 endpoints.push((x.clone(), predict_obj(&x), predict_viol(&x)));
             }
         }
@@ -596,7 +725,7 @@ pub(super) fn search_infill(
         }
         // Stalled with every endpoint clustering: fall back to a random
         // pool for exploration.
-        let pool = (512 * bounds.len()).clamp(1024, 4096);
+        let pool = (512 * free_dims.len()).clamp(1024, 4096);
         let mut candidates: Vec<(Array1<f64>, f64, f64)> = Vec::with_capacity(pool);
         for _ in 0..pool {
             let x = random_point(bounds, rng);
@@ -623,4 +752,42 @@ pub(super) fn min_archive_distance(
                 .sqrt()
         })
         .fold(f64::INFINITY, f64::min)
+}
+
+#[cfg(test)]
+mod edge_unit_tests {
+    use super::*;
+
+    #[test]
+    fn fit_models_deduplicates_points_and_projects_fixed_dims() {
+        // 3D bounds where dim 0 is fixed (lo == hi), leaving 2 free dims.
+        // Duplicate points in archive must not trigger singular holdout CV in fit_auto.
+        let bounds = vec![(1.0, 1.0), (-5.0, 5.0), (-5.0, 5.0)];
+        let pts = [
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0), // exact duplicate
+            (1.0, 2.0, 1.0),
+            (1.0, -2.0, 3.0),
+            (1.0, 1.0, -3.0),
+            (1.0, 1.0, -3.0), // exact duplicate
+        ];
+        let archive: Vec<ArchiveEntry> = pts
+            .iter()
+            .map(|&(x0, x1, x2)| {
+                let x = Array1::from(vec![x0, x1, x2]);
+                let xn = normalize_point(&x, &bounds);
+                ArchiveEntry {
+                    x,
+                    xn,
+                    fun: x1 * x1 + x2 * x2,
+                    cons: vec![x1 - 1.0],
+                }
+            })
+            .collect();
+        let mut kinds = Vec::new();
+        let models = fit_models(&archive, &bounds, 100, true, &mut kinds)
+            .expect("fit_models should deduplicate and project fixed dims");
+        assert_eq!(models.free_dims, vec![1, 2]);
+        assert_eq!(models.objective.n_centers(), 4);
+    }
 }

@@ -26,9 +26,11 @@ impl NonlinearConstraintHelper {
         for i in 0..m {
             let l = lb[i];
             let u = ub[i];
-            let tol = 1e-12 * (l.abs() + u.abs()).max(1.0);
-            // An absent bound must not turn an infinite tolerance into equality.
-            if l.is_finite() && u.is_finite() && (u - l).abs() <= tol {
+            let half_sum = 0.5 * l.abs() + 0.5 * u.abs();
+            let tol = 2e-12 * half_sum.max(0.5);
+            let diff = (u - l).abs();
+            // An absent or extreme-span bound must not overflow tolerance/diff into equality.
+            if l.is_finite() && u.is_finite() && diff.is_finite() && diff <= tol {
                 let fi = f.clone();
                 cfg.penalty_eq.push((
                     Arc::new(move |x: &Array1<f64>| {
@@ -132,5 +134,24 @@ mod tests {
                 .sum();
             assert_eq!(total, if value == 2.0 { 0.0 } else { 7.0 });
         }
+    }
+
+    #[test]
+    fn extreme_finite_interval_does_not_overflow_into_equality() {
+        let huge = 9e307_f64;
+        let config = penalties(-huge, huge);
+        assert!(config.penalty_eq.is_empty());
+        assert_eq!(config.penalty_ineq.len(), 2);
+        let zero = Array1::from_vec(vec![0.0]);
+        let total: f64 = config
+            .penalty_ineq
+            .iter()
+            .map(|(residual, weight)| weight * residual(&zero).max(0.0).powi(2))
+            .sum();
+        assert_eq!(total, 0.0);
+
+        let eq_huge = penalties(huge, huge);
+        assert_eq!(eq_huge.penalty_eq.len(), 1);
+        assert!(eq_huge.penalty_ineq.is_empty());
     }
 }

@@ -13,6 +13,9 @@ use rayon::prelude::*;
 ///
 /// Returns mixing time in samples, or a fallback default if estimation fails.
 pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return 0;
+    }
     if rir.is_empty() {
         return default_mixing_time_samples(sample_rate);
     }
@@ -23,20 +26,29 @@ pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
         return default_mixing_time_samples(sample_rate);
     }
 
-    // Maximum search range: 100ms (well beyond typical mixing times of 30-50ms)
-    let max_search = (0.100 * sample_rate).round() as usize;
-    let search_end = max_search.min(rir.len());
+    // Find earliest global peak so direct sound can be located even with >100 ms pre-delay
+    let mut direct_peak = 0usize;
+    let mut peak_abs = 0.0_f64;
+    for (i, &s) in rir.iter().enumerate() {
+        if !s.is_finite() {
+            continue;
+        }
+        let a = (s as f64).abs();
+        if a > peak_abs {
+            peak_abs = a;
+            direct_peak = i;
+        }
+    }
+    if peak_abs == 0.0 {
+        return default_mixing_time_samples(sample_rate);
+    }
 
-    // Find direct sound peak to start after it
-    let direct_peak = rir[..search_end.min(rir.len())]
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+    // Maximum search range: 100ms after direct sound
+    let max_search = (0.100 * sample_rate).round() as usize;
+    let search_end = direct_peak.saturating_add(max_search).min(rir.len());
 
     // Start analysis a few ms after direct sound
-    let analysis_start = direct_peak + (0.003 * sample_rate).round() as usize;
+    let analysis_start = direct_peak.saturating_add((0.003 * sample_rate).round() as usize);
     if analysis_start + window_samples >= search_end {
         return default_mixing_time_samples(sample_rate);
     }
@@ -47,6 +59,7 @@ pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
     const GAUSSIAN_TAIL_PROB: f64 = 0.317_310_507_862_914_15;
     let hop = window_samples / 2;
     let density_threshold = 0.85; // Normalized echo density transition threshold
+    let rms_floor = peak_abs * 1e-12;
 
     let positions: Vec<usize> = std::iter::successors(Some(analysis_start), |pos| {
         let next = pos.saturating_add(hop);
@@ -65,7 +78,7 @@ pub(crate) fn estimate_mixing_time(rir: &[f32], sample_rate: f64) -> usize {
                 (sum_sq / window_samples as f64).sqrt()
             };
 
-            if rms < 1e-12 {
+            if !rms.is_finite() || rms < rms_floor {
                 return false;
             }
 
@@ -225,5 +238,36 @@ mod tests {
         assert_eq!(default_mixing_time_samples(48000.0), 1824); // 0.038 * 48000 = 1824
         assert_eq!(default_mixing_time_samples(44100.0), 1676); // 0.038 * 44100 = 1675.8 ≈ 1676
         assert_eq!(default_mixing_time_samples(96000.0), 3648);
+    }
+
+    #[test]
+    fn test_estimate_mixing_time_scale_invariance_predelay_and_invalid_rate() {
+        assert_eq!(estimate_mixing_time(&[1.0; 100], 0.0), 0);
+        assert_eq!(estimate_mixing_time(&[1.0; 100], -48000.0), 0);
+        assert_eq!(estimate_mixing_time(&[1.0; 100], f64::NAN), 0);
+
+        // Pre-delayed RIR (> 100ms silence before direct sound at 150ms)
+        let sr = 48000.0;
+        let predelay = (0.150 * sr) as usize;
+        let len = (0.350 * sr) as usize;
+        let mut rir = vec![0.0f32; len];
+        rir[predelay] = 1.0;
+        let tail_start = predelay + (0.025 * sr) as usize;
+        let mut amp = 0.1f32;
+        let mut rng: u32 = 98765;
+        for sample in rir.iter_mut().skip(tail_start) {
+            rng = rng.wrapping_mul(1103515245).wrapping_add(12345);
+            let noise = ((rng >> 16) as f32 / 32768.0) - 1.0;
+            *sample = noise * amp;
+            amp *= 0.9997;
+        }
+        let mt = estimate_mixing_time(&rir, sr);
+        assert!(mt > predelay && mt < tail_start + 1000, "predelay mt={mt}");
+
+        // Scale invariance at 1e-15 and 1e6
+        let tiny: Vec<f32> = rir.iter().map(|&x| x * 1e-15).collect();
+        let huge: Vec<f32> = rir.iter().map(|&x| x * 1e6).collect();
+        assert_eq!(estimate_mixing_time(&tiny, sr), mt);
+        assert_eq!(estimate_mixing_time(&huge, sr), mt);
     }
 }

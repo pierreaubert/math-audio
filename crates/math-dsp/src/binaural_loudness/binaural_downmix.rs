@@ -26,6 +26,12 @@ impl BinauralDownmix {
         if coeffs.is_empty() {
             return Err("binaural downmix matrix must have at least one channel".into());
         }
+        if coeffs
+            .iter()
+            .any(|r| !r[0].is_finite() || !r[1].is_finite())
+        {
+            return Err("binaural downmix matrix coefficients must be finite".into());
+        }
         Ok(Self { coeffs })
     }
 

@@ -235,47 +235,10 @@ fn validate_config(
     objectives: usize,
     identity: &str,
 ) -> Result<usize, NsgaCheckpointError> {
-    super::nsga_config::validate_config(config).map_err(|e| error(e.to_string()))?;
     if identity.trim().is_empty() || objectives == 0 {
         return Err(error("run identity and objective count must be nonempty"));
     }
-    if config
-        .bounds
-        .iter()
-        .any(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || !(hi - lo).is_finite())
-        || config
-            .x0
-            .as_ref()
-            .is_some_and(|x| x.iter().any(|v| !v.is_finite()))
-        || !config.crossover_prob.is_finite()
-        || !(0.0..=1.0).contains(&config.crossover_prob)
-        || config
-            .mutation_prob
-            .is_some_and(|p| !p.is_finite() || !(0.0..=1.0).contains(&p))
-        || !config.eta_c.is_finite()
-        || !config.eta_m.is_finite()
-    {
-        return Err(error(
-            "NSGA checkpoint run requires finite bounds and valid probabilities",
-        ));
-    }
-    let population = if config.population_size == 0 {
-        config
-            .bounds
-            .len()
-            .checked_mul(10)
-            .ok_or_else(|| error("population size overflow"))?
-            .max(40)
-    } else {
-        config.population_size
-    }
-    .max(4);
-    if config.maxeval < population {
-        return Err(error(
-            "evaluation budget cannot initialize the full NSGA population",
-        ));
-    }
-    Ok(population)
+    super::nsga_config::effective_population_size(config).map_err(|e| error(e.to_string()))
 }
 
 fn config_identity(config: &NsgaConfig) -> Vec<u64> {

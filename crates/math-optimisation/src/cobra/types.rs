@@ -38,4 +38,5 @@ pub type CobraCallback = Box<dyn FnMut(&CobraIntermediate) -> CallbackAction + S
 pub(super) struct FittedModels {
     pub(super) objective: RbfSurrogate,
     pub(super) constraints: Vec<RbfSurrogate>,
+    pub(super) free_dims: Vec<usize>,
 }

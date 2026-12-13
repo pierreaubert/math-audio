@@ -43,6 +43,7 @@ pub fn analyze_ess_recording_with_lag(
     if !lag.confidence.is_finite()
         || !lag.normalized_peak.is_finite()
         || lag.peak_to_sidelobe_db.is_nan()
+        || lag.peak_to_sidelobe_db == f32::NEG_INFINITY
     {
         return Err("analyze_ess_recording: invalid lag diagnostics".into());
     }

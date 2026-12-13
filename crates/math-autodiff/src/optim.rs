@@ -33,6 +33,12 @@ impl<T: Scalar> Sgd<T> {
         params: &mut [&mut ArrayD<T>],
         grads: &[&ArrayD<T>],
     ) -> Result<(), AutodiffError> {
+        if !self.lr.is_finite() || self.lr < T::zero() {
+            return Err(AutodiffError::Message(format!(
+                "SGD: learning rate must be finite and non-negative, got {}",
+                self.lr
+            )));
+        }
         validate_param_grad_shapes("SGD", params, grads)?;
         for (p, g) in params.iter_mut().zip(grads) {
             ndarray::Zip::from(&mut **p)
@@ -103,16 +109,60 @@ impl<T: Scalar> AdamW<T> {
         self.v.clear();
     }
 
+    fn validate_hyperparams(&self) -> Result<(), AutodiffError> {
+        if !self.lr.is_finite() || self.lr < T::zero() {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: lr must be finite and non-negative, got {}",
+                self.lr
+            )));
+        }
+        if !self.beta1.is_finite() || self.beta1 < T::zero() || self.beta1 > T::one() {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: beta1 must be finite and in [0, 1], got {}",
+                self.beta1
+            )));
+        }
+        if !self.beta2.is_finite() || self.beta2 < T::zero() || self.beta2 > T::one() {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: beta2 must be finite and in [0, 1], got {}",
+                self.beta2
+            )));
+        }
+        if !self.eps.is_finite() || self.eps < T::zero() {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: eps must be finite and non-negative, got {}",
+                self.eps
+            )));
+        }
+        if !self.weight_decay.is_finite() || self.weight_decay < T::zero() {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: weight_decay must be finite and non-negative, got {}",
+                self.weight_decay
+            )));
+        }
+        if let Some(max_norm) = self.max_grad_norm
+            && (!max_norm.is_finite() || max_norm < T::zero())
+        {
+            return Err(AutodiffError::Message(format!(
+                "AdamW: max_grad_norm must be finite and non-negative, got {max_norm}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Apply one `AdamW` update step.
     ///
     /// # Errors
     ///
-    /// Returns an error if parameter and gradient counts or shapes differ.
+    /// Returns an error if parameter and gradient counts or shapes differ, or
+    /// if any hyperparameter is invalid (`NaN`/infinite, negative `lr`/`eps`/
+    /// `weight_decay`/`max_grad_norm`, or `beta1`/`beta2` outside `[0, 1]`).
     pub fn step(
         &mut self,
         params: &mut [&mut ArrayD<T>],
         grads: &[&ArrayD<T>],
     ) -> Result<(), AutodiffError> {
+        self.validate_hyperparams()?;
         validate_param_grad_shapes("AdamW", params, grads)?;
 
         if self.m.len() != params.len()
@@ -127,15 +177,26 @@ impl<T: Scalar> AdamW<T> {
         }
 
         let grad_scale = if let Some(max_norm) = self.max_grad_norm {
-            let mut norm_sq = T::zero();
-            for g in grads {
-                for &val in *g {
-                    norm_sq += val * val;
+            let clamped_max = max_norm.max(T::zero());
+            let max_abs = grads
+                .iter()
+                .flat_map(|g| g.iter())
+                .map(|&v| v.abs())
+                .fold(T::zero(), T::max);
+            if max_abs > T::zero() {
+                let mut scaled_sq = T::zero();
+                for g in grads {
+                    for &val in *g {
+                        let s = val / max_abs;
+                        scaled_sq += s * s;
+                    }
                 }
-            }
-            let norm = norm_sq.sqrt();
-            if norm > max_norm && norm > T::zero() {
-                max_norm / norm
+                let sqrt_scaled = scaled_sq.sqrt();
+                if max_abs > clamped_max || max_abs * sqrt_scaled > clamped_max {
+                    (clamped_max / max_abs) / sqrt_scaled
+                } else {
+                    T::one()
+                }
             } else {
                 T::one()
             }
@@ -164,9 +225,23 @@ impl<T: Scalar> AdamW<T> {
                     let g_val = grad_raw * grad_scale;
                     *m_val = self.beta1 * *m_val + one_minus_b1 * g_val;
                     *v_val = self.beta2 * *v_val + one_minus_b2 * g_val * g_val;
-                    let m_hat = *m_val / bias_corr1;
-                    let v_hat = *v_val / bias_corr2;
-                    *param = *param * decay_factor - self.lr * m_hat / (v_hat.sqrt() + self.eps);
+                    let m_hat = if bias_corr1 > T::zero() {
+                        *m_val / bias_corr1
+                    } else {
+                        *m_val
+                    };
+                    let v_hat = if bias_corr2 > T::zero() {
+                        *v_val / bias_corr2
+                    } else {
+                        *v_val
+                    };
+                    let denom = v_hat.sqrt() + self.eps;
+                    let step_dir = if denom > T::zero() {
+                        m_hat / denom
+                    } else {
+                        T::zero()
+                    };
+                    *param = *param * decay_factor - self.lr * step_dir;
                 });
         }
         Ok(())
@@ -233,8 +308,10 @@ impl Lbfgs {
         }
         let gamma = if let (Some(s_last), Some(y_last)) = (s_hist.back(), y_hist.back()) {
             let yy = dot(y_last, y_last);
-            if yy > 1e-24 {
-                dot(s_last, y_last) / yy
+            let sy = dot(s_last, y_last);
+            if yy > 0.0 && sy > 0.0 {
+                let g = sy / yy;
+                if g.is_finite() && g > 0.0 { g } else { 1.0 }
             } else {
                 1.0
             }
@@ -255,6 +332,43 @@ impl Lbfgs {
         dir
     }
 
+    fn push_curvature_pair(
+        history_size: usize,
+        s_hist: &mut VecDeque<Vec<f64>>,
+        y_hist: &mut VecDeque<Vec<f64>>,
+        rho_hist: &mut VecDeque<f64>,
+        delta_x: Vec<f64>,
+        delta_g: Vec<f64>,
+    ) {
+        if history_size == 0 {
+            return;
+        }
+        let curvature = dot(&delta_x, &delta_g);
+        let step_norm = l2_norm(&delta_x);
+        let grad_diff_norm = l2_norm(&delta_g);
+        if curvature > 1e-12 * step_norm * grad_diff_norm {
+            let rho = 1.0 / curvature;
+            if rho.is_finite() {
+                if s_hist.len() == history_size {
+                    s_hist.pop_front();
+                    y_hist.pop_front();
+                    rho_hist.pop_front();
+                }
+                s_hist.push_back(delta_x);
+                y_hist.push_back(delta_g);
+                rho_hist.push_back(rho);
+            }
+        }
+    }
+
+    fn valid_hyperparams(&self) -> bool {
+        self.grad_tol.is_finite()
+            && self.grad_tol >= 0.0
+            && self.armijo_c1.is_finite()
+            && self.armijo_c1 >= 0.0
+            && self.armijo_c1 < 1.0
+    }
+
     /// Minimize a differentiable scalar objective `eval(x) -> (loss, grad)`
     /// starting from `x0`.
     pub fn minimize<F>(&self, x0: &[f64], mut eval: F) -> LbfgsResult
@@ -270,6 +384,15 @@ impl Lbfgs {
 
         let mut iter = 0;
         let mut grad_norm = l2_norm(&grad);
+        if !self.valid_hyperparams() || !loss.is_finite() || !grad_norm.is_finite() {
+            return LbfgsResult {
+                params,
+                loss,
+                grad_norm,
+                iterations: 0,
+                converged: false,
+            };
+        }
         if grad_norm <= self.grad_tol {
             return LbfgsResult {
                 params,
@@ -305,7 +428,7 @@ impl Lbfgs {
             let mut next_loss = loss;
             let mut next_grad = grad.clone();
             let mut accepted = false;
-            for _ in 0..30 {
+            for _ in 0..50 {
                 for j in 0..dim {
                     trial_params[j] = params[j] + step * dir[j];
                 }
@@ -324,17 +447,14 @@ impl Lbfgs {
 
             let delta_x: Vec<f64> = (0..dim).map(|j| trial_params[j] - params[j]).collect();
             let delta_g: Vec<f64> = (0..dim).map(|j| next_grad[j] - grad[j]).collect();
-            let curvature = dot(&delta_x, &delta_g);
-            if curvature > 1e-18 {
-                if s_hist.len() == self.history_size {
-                    s_hist.pop_front();
-                    y_hist.pop_front();
-                    rho_hist.pop_front();
-                }
-                s_hist.push_back(delta_x);
-                y_hist.push_back(delta_g);
-                rho_hist.push_back(1.0 / curvature);
-            }
+            Self::push_curvature_pair(
+                self.history_size,
+                &mut s_hist,
+                &mut y_hist,
+                &mut rho_hist,
+                delta_x,
+                delta_g,
+            );
 
             params = trial_params;
             loss = next_loss;
@@ -457,6 +577,44 @@ impl Default for GaussNewtonLm {
 }
 
 impl GaussNewtonLm {
+    fn assemble_normal_equations(res: &[f64], jac: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+        let m = res.len();
+        assert_eq!(jac.len(), m * n, "GaussNewtonLm: jacobian size mismatch");
+        let mut jtj = vec![0.0_f64; n * n];
+        let mut grad = vec![0.0_f64; n];
+        for row in 0..m {
+            let r_i = res[row];
+            let j_row = &jac[row * n..(row + 1) * n];
+            for c1 in 0..n {
+                let j1 = j_row[c1];
+                grad[c1] += j1 * r_i;
+                for c2 in c1..n {
+                    jtj[c1 * n + c2] += j1 * j_row[c2];
+                }
+            }
+        }
+        for c1 in 0..n {
+            for c2 in (c1 + 1)..n {
+                jtj[c2 * n + c1] = jtj[c1 * n + c2];
+            }
+        }
+        (jtj, grad)
+    }
+
+    fn compute_jt_r(res: &[f64], jac: &[f64], n: usize) -> Vec<f64> {
+        let m = res.len();
+        assert_eq!(jac.len(), m * n, "GaussNewtonLm: jacobian size mismatch");
+        let mut grad = vec![0.0_f64; n];
+        for row in 0..m {
+            let r_i = res[row];
+            let j_row = &jac[row * n..(row + 1) * n];
+            for c in 0..n {
+                grad[c] += j_row[c] * r_i;
+            }
+        }
+        grad
+    }
+
     /// Minimize `0.5 * ||r(x)||_2^2` given `eval(x) -> (r, jac)` where `r` has
     /// length `m` and `jac` is row-major `m * n` (`jac[i * n + j] = dr_i / dx_j`).
     ///
@@ -471,34 +629,36 @@ impl GaussNewtonLm {
         let mut params = x0.to_vec();
         let (mut res, mut jac) = eval(&params);
         let mut loss = 0.5 * dot(&res, &res);
+        if !self.grad_tol.is_finite()
+            || self.grad_tol < 0.0
+            || !self.init_lambda.is_finite()
+            || self.init_lambda < 0.0
+        {
+            let grad = Self::compute_jt_r(&res, &jac, n);
+            return LbfgsResult {
+                params,
+                loss,
+                grad_norm: l2_norm(&grad),
+                iterations: 0,
+                converged: false,
+            };
+        }
         let mut lambda = self.init_lambda.max(1e-12);
         let mut iter = 0;
 
         while iter < self.max_iters {
-            let m = res.len();
-            assert_eq!(jac.len(), m * n, "GaussNewtonLm: jacobian size mismatch");
-
-            // Normal equations: jtj = J^T J (n x n), g = J^T r (n).
-            let mut jtj = vec![0.0_f64; n * n];
-            let mut grad = vec![0.0_f64; n];
-            for row in 0..m {
-                let r_i = res[row];
-                let j_row = &jac[row * n..(row + 1) * n];
-                for c1 in 0..n {
-                    let j1 = j_row[c1];
-                    grad[c1] += j1 * r_i;
-                    for c2 in c1..n {
-                        jtj[c1 * n + c2] += j1 * j_row[c2];
-                    }
-                }
-            }
-            for c1 in 0..n {
-                for c2 in (c1 + 1)..n {
-                    jtj[c2 * n + c1] = jtj[c1 * n + c2];
-                }
-            }
+            let (jtj, grad) = Self::assemble_normal_equations(&res, &jac, n);
 
             let grad_norm = l2_norm(&grad);
+            if !loss.is_finite() || !grad_norm.is_finite() {
+                return LbfgsResult {
+                    params,
+                    loss,
+                    grad_norm,
+                    iterations: iter,
+                    converged: false,
+                };
+            }
             if grad_norm <= self.grad_tol {
                 return LbfgsResult {
                     params,
@@ -509,13 +669,16 @@ impl GaussNewtonLm {
                 };
             }
 
+            let max_diag = (0..n).map(|i| jtj[i * n + i]).fold(0.0_f64, f64::max);
+            let zero_diag_fallback = (max_diag * 1e-6).max(1e-30);
             iter += 1;
             let mut accepted = false;
             for _ in 0..16 {
                 let mut mat = jtj.clone();
                 let mut rhs: Vec<f64> = grad.iter().map(|&g| -g).collect();
                 for i in 0..n {
-                    let diag = jtj[i * n + i].max(1e-6);
+                    let d = jtj[i * n + i];
+                    let diag = if d > 0.0 { d } else { zero_diag_fallback };
                     mat[i * n + i] += lambda * diag;
                 }
                 if let Some(delta) = solve_linear_dense(&mut mat, &mut rhs, n) {
@@ -549,15 +712,7 @@ impl GaussNewtonLm {
             }
         }
 
-        let m = res.len();
-        let mut grad = vec![0.0_f64; n];
-        for row in 0..m {
-            let r_i = res[row];
-            let j_row = &jac[row * n..(row + 1) * n];
-            for c in 0..n {
-                grad[c] += j_row[c] * r_i;
-            }
-        }
+        let grad = Self::compute_jt_r(&res, &jac, n);
         let grad_norm = l2_norm(&grad);
         LbfgsResult {
             params,
@@ -580,7 +735,7 @@ fn solve_linear_dense(mat: &mut [f64], rhs: &mut [f64], n: usize) -> Option<Vec<
                 pivot_row = row;
             }
         }
-        if max_abs <= 1e-18 {
+        if !max_abs.is_finite() || max_abs <= 1e-300 {
             return None;
         }
         if pivot_row != col {
@@ -616,7 +771,21 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 #[inline]
 fn l2_norm(v: &[f64]) -> f64 {
-    dot(v, v).sqrt()
+    let max_abs = v.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    if !max_abs.is_finite() {
+        return max_abs;
+    }
+    let scaled_sq: f64 = v
+        .iter()
+        .map(|&x| {
+            let s = x / max_abs;
+            s * s
+        })
+        .sum();
+    max_abs * scaled_sq.sqrt()
 }
 
 #[cfg(test)]

@@ -115,3 +115,104 @@ impl LeastSquaresOperator for StackedPolynomialOperator {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn stacked_operator_satisfies_exact_adjoint_identity(
+            record_count in 1usize..=4,
+            input_len in 8usize..=32,
+            support in 1usize..=6,
+            guard in 1usize..=8,
+            seed in 0u64..10_000,
+        ) {
+            let full_len = input_len + support - 1;
+            let output_samples = full_len + guard;
+            let fft_len = full_len.next_power_of_two();
+            let columns = ORDER_COUNT * support;
+
+            let mut state = seed.wrapping_add(1);
+            let mut next_f64 = || -> f64 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = ((state >> 11) as f64) / ((1u64 << 53) as f64);
+                (u * 2.0 - 1.0) * 0.9
+            };
+
+            let mut operators = Vec::with_capacity(record_count);
+            for _ in 0..record_count {
+                let input: Vec<f64> = (0..input_len).map(|_| next_f64()).collect();
+                operators.push(
+                    PolynomialConvolutionOperator::new(
+                        &input,
+                        ORDER_COUNT,
+                        support,
+                        output_samples,
+                        fft_len,
+                        16 * 1024 * 1024,
+                    )
+                    .unwrap(),
+                );
+            }
+            let order_scales = [1.0 + next_f64().abs(), 0.5 + next_f64().abs(), 2.0, 0.25, 1.5];
+            let workspace_bytes = columns * 2 * std::mem::size_of::<f64>();
+            let mut op = StackedPolynomialOperator::new(
+                operators,
+                output_samples,
+                columns,
+                order_scales,
+                workspace_bytes,
+            )
+            .unwrap();
+
+            let x: Vec<f64> = (0..columns).map(|_| next_f64()).collect();
+            let y: Vec<f64> = (0..op.rows()).map(|_| next_f64()).collect();
+            let mut ax = vec![0.0; op.rows()];
+            let mut aty = vec![0.0; columns];
+            op.apply(&x, &mut ax).unwrap();
+            op.apply_adjoint(&y, &mut aty).unwrap();
+
+            let lhs: f64 = ax.iter().zip(&y).map(|(a, b)| a * b).sum();
+            let rhs: f64 = x.iter().zip(&aty).map(|(a, b)| a * b).sum();
+            let scale = lhs.abs().max(rhs.abs()).max(1.0);
+            prop_assert!((lhs - rhs).abs() <= 1e-11 * scale, "lhs={lhs} rhs={rhs}");
+        }
+    }
+
+    #[test]
+    fn stacked_operator_rejects_mismatched_dimensions_and_nonfinite_inputs() {
+        let input = [0.2, -0.4, 0.1, 0.5];
+        let op = PolynomialConvolutionOperator::new(&input, ORDER_COUNT, 2, 6, 8, 1 << 20).unwrap();
+        let columns = ORDER_COUNT * 2;
+        let mut stacked = StackedPolynomialOperator::new(
+            vec![op],
+            6,
+            columns,
+            [1.0; ORDER_COUNT],
+            columns * 2 * std::mem::size_of::<f64>(),
+        )
+        .unwrap();
+        let mut out = vec![0.0; 6];
+        assert!(stacked.apply(&vec![0.0; columns - 1], &mut out).is_err());
+        assert!(stacked.apply(&vec![0.0; columns], &mut out[..5]).is_err());
+        let mut bad = vec![0.0; columns];
+        bad[0] = f64::NAN;
+        assert!(stacked.apply(&bad, &mut out).is_err());
+
+        let mut adj_out = vec![0.0; columns];
+        assert!(stacked.apply_adjoint(&[0.0; 5], &mut adj_out).is_err());
+        assert!(
+            stacked
+                .apply_adjoint(&[0.0; 6], &mut adj_out[..columns - 1])
+                .is_err()
+        );
+        assert!(
+            stacked
+                .apply_adjoint(&[f64::INFINITY; 6], &mut adj_out)
+                .is_err()
+        );
+    }
+}

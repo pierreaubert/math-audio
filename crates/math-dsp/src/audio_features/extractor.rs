@@ -7,12 +7,12 @@
 
 use super::chroma::ChromaFeatureExtractor;
 use super::loudness;
-use super::utils::{geometric_mean, normalize};
+use super::utils::normalize;
 use super::zcr;
 use super::{AnalysisError, FEATURES_COUNT, MIN_SAMPLES};
 use realfft::RealFftPlanner;
 use rustfft::num_complex::Complex;
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
 pub const DEFAULT_WINDOW_SIZE: usize = 512;
@@ -28,13 +28,13 @@ const MIN_BPM: f32 = 0.0;
 /// to avoid re-creating them on every analysis call.
 pub struct FeatureExtractor {
     window_size: usize,
-    hann_window: Vec<f32>,
-    fft: Arc<dyn realfft::RealToComplex<f32>>,
-    fft_scratch: Vec<Complex<f32>>,
-    time_buf: Vec<f32>,
-    freq_buf: Vec<Complex<f32>>,
-    spectrum_buf: Vec<f32>,
-    prev_spectrum: Vec<f32>,
+    hann_window: Vec<f64>,
+    fft: Arc<dyn realfft::RealToComplex<f64>>,
+    fft_scratch: Vec<Complex<f64>>,
+    time_buf: Vec<f64>,
+    freq_buf: Vec<Complex<f64>>,
+    spectrum_buf: Vec<f64>,
+    prev_spectrum: Vec<f64>,
     onset_buf: Vec<f32>,
     tempo_prior: Vec<f32>,
     tempo_prior_sr: u32,
@@ -71,7 +71,8 @@ impl FeatureExtractor {
 
     /// Create a new extractor with a custom window size.
     pub fn with_window_size(window_size: usize) -> Self {
-        let mut planner = RealFftPlanner::<f32>::new();
+        assert!(window_size > 0, "window_size must be positive");
+        let mut planner = RealFftPlanner::<f64>::new();
         let fft = planner.plan_fft_forward(window_size);
         let fft_scratch = vec![Complex::new(0.0, 0.0); fft.get_scratch_len()];
         let hann_window = build_hann_window(window_size);
@@ -107,7 +108,7 @@ impl FeatureExtractor {
         debug_assert_eq!(samples.len(), self.window_size);
 
         for (i, (&s, &w)) in samples.iter().zip(self.hann_window.iter()).enumerate() {
-            self.time_buf[i] = s * w;
+            self.time_buf[i] = f64::from(s) * w;
         }
 
         self.fft
@@ -119,7 +120,7 @@ impl FeatureExtractor {
             .expect("real FFT forward failed");
 
         for i in 0..self.spectrum_buf.len() {
-            self.spectrum_buf[i] = self.freq_buf[i].norm_sqr().sqrt();
+            self.spectrum_buf[i] = self.freq_buf[i].re.hypot(self.freq_buf[i].im);
         }
     }
 
@@ -139,13 +140,13 @@ impl FeatureExtractor {
             self.compute_magnitude_spectrum(chunk);
 
             // Half-wave rectified spectral difference (spectral flux)
-            let flux: f32 = self.spectrum_buf[..n_bins]
+            let flux: f64 = self.spectrum_buf[..n_bins]
                 .iter()
                 .zip(self.prev_spectrum[..n_bins].iter())
                 .map(|(&curr, &prev)| (curr - prev).max(0.0))
                 .sum();
 
-            self.onset_buf.push(flux);
+            self.onset_buf.push(flux as f32);
             // Reuse buffers: swap instead of copying the current spectrum.
             std::mem::swap(&mut self.spectrum_buf, &mut self.prev_spectrum);
         }
@@ -173,29 +174,32 @@ impl FeatureExtractor {
     /// Returns `[centroid_mean, centroid_std, rolloff_mean, rolloff_std,
     /// flatness_mean, flatness_std]` all normalized to [-1, 1].
     pub fn compute_spectral_features(&mut self, samples: &[f32], sample_rate: u32) -> [f32; 6] {
-        let sr = sample_rate as f32;
+        if sample_rate == 0 {
+            return [-1.0; 6];
+        }
+        let sr = f64::from(sample_rate);
         let half_sr = sr / 2.0;
 
-        // Running mean / variance (Welford) so we do not need to store every
-        // per-frame descriptor in a growable buffer.
-        let mut centroid_mean = 0.0f32;
-        let mut centroid_m2 = 0.0f32;
-        let mut rolloff_mean = 0.0f32;
-        let mut rolloff_m2 = 0.0f32;
-        let mut flatness_mean = 0.0f32;
-        let mut flatness_m2 = 0.0f32;
-        let mut n = 0u32;
+        // Running mean / variance (Welford) in f64 so extreme magnitudes and
+        // long signals avoid f32 precision loss or overflow.
+        let mut centroid_mean = 0.0_f64;
+        let mut centroid_m2 = 0.0_f64;
+        let mut rolloff_mean = 0.0_f64;
+        let mut rolloff_m2 = 0.0_f64;
+        let mut flatness_mean = 0.0_f64;
+        let mut flatness_m2 = 0.0_f64;
+        let mut n = 0u64;
 
         for chunk in samples.windows(self.window_size).step_by(HOP_SIZE_SPECTRAL) {
             self.compute_magnitude_spectrum(chunk);
 
             // --- Centroid (first pass, fused with energy) ---
-            let mut sum_mag = 0.0_f32;
-            let mut weighted_sum = 0.0_f32;
-            let mut energy = 0.0_f32;
+            let mut sum_mag = 0.0_f64;
+            let mut weighted_sum = 0.0_f64;
+            let mut energy = 0.0_f64;
             for (i, &m) in self.spectrum_buf.iter().enumerate() {
                 sum_mag += m;
-                weighted_sum += i as f32 * m;
+                weighted_sum += i as f64 * m;
                 energy += m * m;
             }
             let centroid_bin = if sum_mag > 0.0 {
@@ -203,27 +207,27 @@ impl FeatureExtractor {
             } else {
                 0.0
             };
-            let centroid_freq = centroid_bin * sr / self.window_size as f32;
+            let centroid_freq = centroid_bin * sr / self.window_size as f64;
 
             // --- Rolloff ---
             let threshold = 0.95 * energy;
-            let mut cumulative = 0.0_f32;
-            let mut rolloff_bin = 0.0_f32;
+            let mut cumulative = 0.0_f64;
+            let mut rolloff_bin = 0.0_f64;
             for (i, &m) in self.spectrum_buf.iter().enumerate() {
                 cumulative += m * m;
                 if cumulative >= threshold {
-                    rolloff_bin = i as f32;
+                    rolloff_bin = i as f64;
                     break;
                 }
             }
-            let rolloff_freq = rolloff_bin * sr / self.window_size as f32;
+            let rolloff_freq = rolloff_bin * sr / self.window_size as f64;
 
             // --- Flatness ---
             let flatness = spectral_flatness(&self.spectrum_buf);
 
             // Update online statistics for this frame.
             n += 1;
-            let nf = n as f32;
+            let nf = n as f64;
             let delta_c = centroid_freq - centroid_mean;
             centroid_mean += delta_c / nf;
             let delta2_c = centroid_freq - centroid_mean;
@@ -240,30 +244,31 @@ impl FeatureExtractor {
             flatness_m2 += delta_f * delta2_f;
         }
 
-        let count = n as f32;
+        let count = n as f64;
         let centroid_std = if n > 0 {
-            (centroid_m2 / count).sqrt()
+            (centroid_m2 / count).max(0.0).sqrt()
         } else {
             0.0
         };
         let rolloff_std = if n > 0 {
-            (rolloff_m2 / count).sqrt()
+            (rolloff_m2 / count).max(0.0).sqrt()
         } else {
             0.0
         };
         let flatness_std = if n > 0 {
-            (flatness_m2 / count).sqrt()
+            (flatness_m2 / count).max(0.0).sqrt()
         } else {
             0.0
         };
 
+        let half_sr_f32 = half_sr as f32;
         [
-            normalize(centroid_mean, 0.0, half_sr),
-            normalize(centroid_std, 0.0, half_sr),
-            normalize(rolloff_mean, 0.0, half_sr),
-            normalize(rolloff_std, 0.0, half_sr),
-            normalize(flatness_mean, 0.0, 1.0),
-            normalize(flatness_std, 0.0, 1.0),
+            normalize(centroid_mean as f32, 0.0, half_sr_f32),
+            normalize(centroid_std as f32, 0.0, half_sr_f32),
+            normalize(rolloff_mean as f32, 0.0, half_sr_f32),
+            normalize(rolloff_std as f32, 0.0, half_sr_f32),
+            normalize(flatness_mean as f32, 0.0, 1.0),
+            normalize(flatness_std as f32, 0.0, 1.0),
         ]
     }
 }
@@ -352,38 +357,49 @@ impl Default for AudioFeatureExtractor {
 }
 
 /// Return a cached forward real FFT plan for the default window size.
-fn default_real_fft() -> Arc<dyn realfft::RealToComplex<f32>> {
-    static PLAN: OnceLock<Arc<dyn realfft::RealToComplex<f32>>> = OnceLock::new();
+fn default_real_fft() -> Arc<dyn realfft::RealToComplex<f64>> {
+    static PLAN: OnceLock<Arc<dyn realfft::RealToComplex<f64>>> = OnceLock::new();
     PLAN.get_or_init(|| {
-        let mut planner = RealFftPlanner::<f32>::new();
+        let mut planner = RealFftPlanner::<f64>::new();
         planner.plan_fft_forward(DEFAULT_WINDOW_SIZE)
     })
     .clone()
 }
 
-fn build_hann_window(size: usize) -> Vec<f32> {
+fn build_hann_window(size: usize) -> Vec<f64> {
     (0..size)
-        .map(|n| 0.5 - 0.5 * f32::cos(2.0 * PI * n as f32 / size as f32))
+        .map(|n| 0.5 - 0.5 * f64::cos(2.0 * PI * n as f64 / size as f64))
         .collect()
 }
 
 /// Spectral flatness: geometric mean over arithmetic mean of the magnitude
 /// spectrum. Both means cover the same bins (truncated to a multiple of 8,
-/// which `geometric_mean` requires). Returns 0.0 for degenerate inputs
-/// (fewer than 8 bins or a zero mean).
-fn spectral_flatness(spectrum: &[f32]) -> f32 {
+/// which preserves compatibility with SIMD block truncation). Returns 0.0 for
+/// degenerate inputs (fewer than 8 bins or a zero mean).
+fn spectral_flatness(spectrum: &[f64]) -> f64 {
     let geo_len = (spectrum.len() / 8) * 8;
     if geo_len == 0 {
         return 0.0;
     }
     let bins = &spectrum[..geo_len];
-    let geo = geometric_mean(bins);
-    let mean_mag = bins.iter().sum::<f32>() / geo_len as f32;
-    if geo == 0.0 || mean_mag == 0.0 {
-        0.0
-    } else {
-        geo / mean_mag
+    let max_bin = bins.iter().copied().fold(0.0_f64, f64::max);
+    if max_bin == 0.0 || !max_bin.is_finite() {
+        return 0.0;
     }
+    let mut log_sum = 0.0_f64;
+    let mut arith_sum = 0.0_f64;
+    let inv_max = 1.0 / max_bin;
+    for &b in bins {
+        let scaled = b * inv_max;
+        if scaled <= 0.0 {
+            return 0.0;
+        }
+        log_sum += scaled.ln();
+        arith_sum += scaled;
+    }
+    let geo = (log_sum / geo_len as f64).exp();
+    let mean_mag = arith_sum / geo_len as f64;
+    if mean_mag == 0.0 { 0.0 } else { geo / mean_mag }
 }
 
 impl FeatureExtractor {
@@ -429,16 +445,16 @@ impl FeatureExtractor {
         }
 
         let mut best_lag = min_lag;
-        let mut best_score = f32::NEG_INFINITY;
+        let mut best_score = f64::NEG_INFINITY;
 
         for lag in min_lag..=max_lag {
-            let mut corr = 0.0f32;
+            let mut corr = 0.0_f64;
             for i in 0..n - lag {
-                corr += self.onset_buf[i] * self.onset_buf[i + lag];
+                corr += f64::from(self.onset_buf[i]) * f64::from(self.onset_buf[i + lag]);
             }
-            corr /= (n - lag) as f32;
+            corr /= (n - lag) as f64;
 
-            let score = corr * self.tempo_prior[lag];
+            let score = corr * f64::from(self.tempo_prior[lag]);
 
             if score > best_score {
                 best_score = score;
@@ -453,6 +469,7 @@ impl FeatureExtractor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::PI;
 
     #[test]
     fn test_extractor_reuse_produces_same_results() {
@@ -488,11 +505,11 @@ mod tests {
         // Geometric and arithmetic means must cover the same bins. With the
         // last (257th) bin carrying huge energy, a flatness computed with
         // geo over 256 bins but mean over 257 bins would be skewed.
-        let mut spectrum = vec![1.0f32; 257];
+        let mut spectrum = vec![1.0_f64; 257];
         spectrum[256] = 1e6;
         let geo_len = 256;
-        let expected = geometric_mean(&spectrum[..geo_len])
-            / (spectrum[..geo_len].iter().sum::<f32>() / geo_len as f32);
+        let expected = super::super::utils::geometric_mean(&vec![1.0_f32; geo_len]) as f64
+            / (spectrum[..geo_len].iter().sum::<f64>() / geo_len as f64);
         assert!(
             (spectral_flatness(&spectrum) - expected).abs() < 1e-6,
             "flatness should use the same bin set for geo and arithmetic means"

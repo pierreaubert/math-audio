@@ -231,6 +231,13 @@ impl<T: Scalar> DiffModule<T> for Gain<T> {
         let (n_out, n_in_stored) = (param_shape[0], param_shape[1]);
         let param = view2(&self.param, "Gain")?;
         let mut param_grad = view2_mut(&mut self.param_grad, "Gain")?;
+        if param_grad.dim() != (n_out, n_in_stored) {
+            return Err(AutodiffError::Message(format!(
+                "Gain::backward: parameter gradient shape {:?} does not match parameter shape {:?}",
+                param_grad.dim(),
+                (n_out, n_in_stored)
+            )));
+        }
 
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -355,6 +362,13 @@ impl<T: Scalar> DiffModule<T> for Gain<T> {
         }
         let (n_out, n_in_stored) = (param_shape[0], param_shape[1]);
         let mut param_grad = view2_mut(&mut self.param_grad, "Gain")?;
+        if param_grad.dim() != (n_out, n_in_stored) {
+            return Err(AutodiffError::Message(format!(
+                "Gain::backward_params_only: parameter gradient shape {:?} does not match parameter shape {:?}",
+                param_grad.dim(),
+                (n_out, n_in_stored)
+            )));
+        }
 
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -554,6 +568,13 @@ impl<T: Scalar> DiffModule<T> for ParallelGain<T> {
         let n_channels_stored = param_shape[0];
         let param = view1(&self.param, "ParallelGain")?;
         let mut param_grad = view1_mut(&mut self.param_grad, "ParallelGain")?;
+        if param_grad.len() != n_channels_stored {
+            return Err(AutodiffError::Message(format!(
+                "ParallelGain::backward: parameter gradient length {} does not match parameter length {}",
+                param_grad.len(),
+                n_channels_stored
+            )));
+        }
 
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -721,6 +742,25 @@ impl<T: Scalar> DiffModule<T> for Magnitude {
             return Err(AutodiffError::Message(format!(
                 "Magnitude::backward: input shape {:?} does not match grad_output shape {:?}",
                 input_shape, grad_shape
+            )));
+        }
+        if input_shape.len() < 3 {
+            return Err(AutodiffError::Message(format!(
+                "Magnitude::backward: input must have at least 3 dimensions, got {:?}",
+                input_shape
+            )));
+        }
+        if input_shape[1] != self.n_bins() {
+            return Err(AutodiffError::Message(format!(
+                "Magnitude::backward: expected {} frequency bins, got {}",
+                self.n_bins(),
+                input_shape[1]
+            )));
+        }
+        if input_shape[2] != self.n_channels {
+            return Err(AutodiffError::Message(format!(
+                "Magnitude::backward: expected {} channels, got {}",
+                self.n_channels, input_shape[2]
             )));
         }
 

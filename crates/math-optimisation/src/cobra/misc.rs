@@ -97,7 +97,9 @@ pub(super) fn kick_point(
             .zip(bounds.iter())
             .map(|(&b, &(lo, hi))| {
                 let half = radius * (hi - lo);
-                rng.random_range((b - half).max(lo)..=(b + half).min(hi))
+                let a = (b - half).max(lo);
+                let c = (b + half).min(hi);
+                if a >= c { a } else { rng.random_range(a..=c) }
             })
             .collect(),
     )
@@ -107,7 +109,13 @@ pub(super) fn random_point(bounds: &[(f64, f64)], rng: &mut StdRng) -> Array1<f6
     Array1::from_vec(
         bounds
             .iter()
-            .map(|(lo, hi)| rng.random_range(*lo..=*hi))
+            .map(|&(lo, hi)| {
+                if lo >= hi {
+                    lo
+                } else {
+                    rng.random_range(lo..=hi)
+                }
+            })
             .collect(),
     )
 }

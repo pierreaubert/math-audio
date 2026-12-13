@@ -66,14 +66,14 @@ impl FftScalar for f32 {
     }
 
     fn copy_real_parts(source: &[Complex<Self>], destination: &mut [Self]) {
-        debug_assert_eq!(source.len(), destination.len());
+        assert_eq!(source.len(), destination.len());
         for (output, input) in destination.iter_mut().zip(source) {
             *output = input.re;
         }
     }
 
     fn store_real_as_complex(source: &[Self], destination: &mut [Complex<Self>], scale: Self) {
-        debug_assert_eq!(source.len(), destination.len());
+        assert_eq!(source.len(), destination.len());
         for (output, &input) in destination.iter_mut().zip(source) {
             *output = Complex::new(input * scale, 0.0);
         }
@@ -112,12 +112,12 @@ impl FftScalar for f64 {
     }
 
     fn copy_real_parts(source: &[Complex<Self>], destination: &mut [Self]) {
-        debug_assert_eq!(source.len(), destination.len());
+        assert_eq!(source.len(), destination.len());
 
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         {
-            // SAFETY: both slices have equal length. The kernel processes pairs
-            // within bounds and handles the possible final element scalarly.
+            // SAFETY: both slices have equal length (asserted above). The kernel
+            // processes pairs within bounds and handles the possible final element scalarly.
             unsafe { copy_real_parts_neon(source, destination) };
         }
 
@@ -128,12 +128,12 @@ impl FftScalar for f64 {
     }
 
     fn store_real_as_complex(source: &[Self], destination: &mut [Complex<Self>], scale: Self) {
-        debug_assert_eq!(source.len(), destination.len());
+        assert_eq!(source.len(), destination.len());
 
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         {
-            // SAFETY: both slices have equal length. The kernel processes pairs
-            // within bounds and handles the possible final element scalarly.
+            // SAFETY: both slices have equal length (asserted above). The kernel
+            // processes pairs within bounds and handles the possible final element scalarly.
             unsafe { store_real_as_complex_neon(source, destination, scale) };
         }
 

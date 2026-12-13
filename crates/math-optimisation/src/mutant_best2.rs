@@ -39,3 +39,23 @@ pub(crate) fn mutant_best2_into<R: Rng + ?Sized>(
         out_slice[j] = best[j] + f * (x0[j] + x1[j] - x2[j] - x3[j]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    #[test]
+    fn best2_formula_at_min_np5_and_f_zero() {
+        let pop = array![[1.0], [2.0], [3.0], [4.0], [5.0]];
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut out = Array1::zeros(1);
+        mutant_best2_into(&mut out, 0, &pop, 4, 0.0, &mut rng);
+        assert_eq!(out[0], 5.0);
+
+        mutant_best2_into(&mut out, 2, &pop, 4, 1.0, &mut rng);
+        assert!(out[0].is_finite());
+    }
+}

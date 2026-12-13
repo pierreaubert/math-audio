@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.dsp-dynamics-nan-peak.v1","finite_inputs":[-0.75,-0.25,0.0,0.5,1.25],"expected_off_finite":[-0.75,-0.25,0.0,0.5,1.25],"expected_peak_finite":[0.75,0.25,0.0,0.5,1.25],"expected_sanitized":0.0,"comp_gr_at_silence_db":0.0,"exp_atten_at_silence_db":4.0e1}

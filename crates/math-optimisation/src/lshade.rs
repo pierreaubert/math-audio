@@ -41,28 +41,48 @@ impl Default for LShadeConfig {
 impl LShadeConfig {
     /// Compute initial population size
     pub fn initial_population_size(&self, n_dim: usize) -> usize {
-        (self.np_init * n_dim).max(10)
+        self.np_init.saturating_mul(n_dim).max(10)
     }
 
     /// Compute current population size based on progress
     /// Uses linear reduction formula from L-SHADE paper
     pub fn current_population_size(&self, n_dim: usize, nfev: usize, max_nfev: usize) -> usize {
-        let np_init = self.initial_population_size(n_dim) as f64;
-        let np_final = self.np_final as f64;
+        let np_init_size = self.initial_population_size(n_dim);
+        if self.np_final >= np_init_size {
+            return np_init_size;
+        }
+        if max_nfev == 0 {
+            return if nfev == 0 {
+                np_init_size
+            } else {
+                self.np_final
+            };
+        }
 
-        let progress = (nfev as f64 / max_nfev as f64).min(1.0);
+        let np_init = np_init_size as f64;
+        let np_final = self.np_final as f64;
+        let progress = (nfev as f64 / max_nfev as f64).clamp(0.0, 1.0);
         let np = np_final + (np_init - np_final) * (1.0 - progress);
 
-        (np.round() as usize).max(self.np_final)
+        (np.round() as usize).clamp(self.np_final, np_init_size)
     }
 
     /// Compute current archive size
     pub fn current_archive_size(&self, current_np: usize) -> usize {
+        if current_np == 0 || self.arc_rate.is_nan() || self.arc_rate <= 0.0 {
+            return 0;
+        }
         (self.arc_rate * current_np as f64).ceil() as usize
     }
 
     /// Compute pbest size for current population
     pub fn pbest_size(&self, current_np: usize) -> usize {
+        if current_np == 0 {
+            return 0;
+        }
+        if self.p.is_nan() || self.p <= 0.0 {
+            return 1;
+        }
         ((self.p * current_np as f64).ceil() as usize)
             .max(1)
             .min(current_np)

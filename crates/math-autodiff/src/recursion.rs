@@ -75,18 +75,27 @@ fn invert_complex_matrix<T: Scalar>(
     bin: usize,
 ) -> Result<Array2<Complex<T>>, AutodiffError> {
     let n = mat.nrows();
+    if n == 0 {
+        return Ok(Array2::zeros((0, 0)));
+    }
     // Closed-form fast paths for 1x1 (mono) and 2x2 (stereo) avoid 5 heap
     // allocations per frequency bin.
     if n == 1 {
         let a = Complex::new(to_f64(mat[[0, 0]].re), to_f64(mat[[0, 0]].im));
-        if a.norm_sqr() <= 1e-30 {
+        if !a.re.is_finite() || !a.im.is_finite() || a.norm_sqr() <= 1e-30 {
             return Err(AutodiffError::Message(format!(
                 "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
             )));
         }
         let inv = Complex::new(1.0, 0.0) / a;
+        let inv_t = Complex::new(fconst::<T>(inv.re), fconst::<T>(inv.im));
+        if !inv_t.re.is_finite() || !inv_t.im.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+            )));
+        }
         let mut out = Array2::zeros((1, 1));
-        out[[0, 0]] = Complex::new(fconst::<T>(inv.re), fconst::<T>(inv.im));
+        out[[0, 0]] = inv_t;
         return Ok(out);
     }
     if n == 2 {
@@ -94,8 +103,14 @@ fn invert_complex_matrix<T: Scalar>(
         let m01 = Complex::new(to_f64(mat[[0, 1]].re), to_f64(mat[[0, 1]].im));
         let m10 = Complex::new(to_f64(mat[[1, 0]].re), to_f64(mat[[1, 0]].im));
         let m11 = Complex::new(to_f64(mat[[1, 1]].re), to_f64(mat[[1, 1]].im));
+        let scale_sq = m00.norm_sqr() + m01.norm_sqr() + m10.norm_sqr() + m11.norm_sqr();
         let det = m00 * m11 - m01 * m10;
-        if det.norm_sqr() <= 1e-30 {
+        if !scale_sq.is_finite()
+            || !det.re.is_finite()
+            || !det.im.is_finite()
+            || det.norm_sqr() == 0.0
+            || det.norm() <= 1e-15 * scale_sq
+        {
             return Err(AutodiffError::Message(format!(
                 "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
             )));
@@ -110,6 +125,11 @@ fn invert_complex_matrix<T: Scalar>(
         out[[0, 1]] = Complex::new(fconst::<T>(e01.re), fconst::<T>(e01.im));
         out[[1, 0]] = Complex::new(fconst::<T>(e10.re), fconst::<T>(e10.im));
         out[[1, 1]] = Complex::new(fconst::<T>(e11.re), fconst::<T>(e11.im));
+        if out.iter().any(|c| !c.re.is_finite() || !c.im.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+            )));
+        }
         return Ok(out);
     }
 
@@ -118,6 +138,11 @@ fn invert_complex_matrix<T: Scalar>(
     let mat64 = mat
         .to_owned()
         .mapv(|c| Complex::new(to_f64(c.re), to_f64(c.im)));
+    if mat64.iter().any(|c| !c.re.is_finite() || !c.im.is_finite()) {
+        return Err(AutodiffError::Message(format!(
+            "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+        )));
+    }
     let dm = ndarray2_to_dmatrix(&mat64);
     let inv = dm.try_inverse().ok_or_else(|| {
         AutodiffError::Message(format!(
@@ -125,9 +150,13 @@ fn invert_complex_matrix<T: Scalar>(
         ))
     })?;
     let arr64 = dmatrix_to_ndarray2(&inv);
-    Ok(arr64
-        .to_owned()
-        .mapv(|c| Complex::new(fconst::<T>(c.re), fconst::<T>(c.im))))
+    let out = arr64.mapv(|c| Complex::new(fconst::<T>(c.re), fconst::<T>(c.im)));
+    if out.iter().any(|c| !c.re.is_finite() || !c.im.is_finite()) {
+        return Err(AutodiffError::Message(format!(
+            "Recursion: failed to invert (I - H_fb) at frequency bin {bin}"
+        )));
+    }
+    Ok(out)
 }
 
 /// Compute `out = a @ b` into the pre-allocated `out` buffer.
@@ -713,8 +742,12 @@ impl<T: Scalar> DiffModule<T> for Recursion<T> {
                 }
 
                 // dL/dH_fb[f] = A^H @ dL/dH_closed[f] @ H_ff^H @ A^H
-                matmul_into(&self.a_h_buf, &self.dl_dh_closed_f_buf, &mut self.work_buf);
-                matmul_into(&self.work_buf, &self.h_ff_h_buf, &mut self.work2_buf);
+                //             = dl_dh_ff_bin_buf @ H_ff^H @ A^H
+                matmul_into(
+                    &self.dl_dh_ff_bin_buf,
+                    &self.h_ff_h_buf,
+                    &mut self.work2_buf,
+                );
                 matmul_into(&self.work2_buf, &self.a_h_buf, &mut self.work_buf);
                 for r in 0..n_out {
                     for c in 0..n_out {

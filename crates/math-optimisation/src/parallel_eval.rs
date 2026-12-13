@@ -143,8 +143,14 @@ where
         let mut energies = Array1::zeros(npop);
         for i in 0..npop {
             let row = population.row(i);
-            let individual = row.as_slice().expect("contiguous row");
-            energies[i] = eval_fn(individual);
+            energies[i] = match row.as_slice() {
+                Some(individual) => eval_fn(individual),
+                None => {
+                    let owned = row.to_owned();
+                    let individual = owned.as_slice().expect("owned row is contiguous");
+                    eval_fn(individual)
+                }
+            };
         }
         return energies;
     }
@@ -381,10 +387,36 @@ mod tests {
         assert!(population.as_slice().is_none());
 
         let eval_fn = Arc::new(|x: &[f64]| x.iter().sum());
-        let config = ParallelConfig::default();
-        let got = evaluate_population_parallel_slice(&population, eval_fn, &config);
-        let expected = expected_slice_energies(&population);
-        assert_eq!(got.as_slice(), Some(expected.as_slice()));
+        for enabled in [true, false] {
+            let config = ParallelConfig {
+                enabled,
+                num_threads: None,
+            };
+            let got = evaluate_population_parallel_slice(&population, eval_fn.clone(), &config);
+            let expected = expected_slice_energies(&population);
+            assert_eq!(got.as_slice(), Some(expected.as_slice()));
+        }
+
+        // Also test npop < 4 non-standard layout (triggers sequential slice fallback)
+        let small = population
+            .slice(ndarray::s![0..2, ..])
+            .to_owned()
+            .reversed_axes();
+        let small_f = Array2::from_shape_vec((2, 3).f(), small.iter().copied().collect())
+            .expect("valid shape");
+        assert!(small_f.as_slice().is_none());
+        let got_small = evaluate_population_parallel_slice(
+            &small_f,
+            eval_fn,
+            &ParallelConfig {
+                enabled: true,
+                num_threads: None,
+            },
+        );
+        assert_eq!(
+            got_small.as_slice(),
+            Some(expected_slice_energies(&small_f).as_slice())
+        );
     }
 
     #[test]

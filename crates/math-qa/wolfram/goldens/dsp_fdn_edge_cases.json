@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.dsp-fdn-edge-cases.v1","num_lines":8,"sample_rate_hz":4.8e4,"rt60_s":1.5,"d_sample":967,"jot_gain":0.9113985500674735,"hadamard_unitary_err":0,"householder_unitary_err":0,"absorption_dc_gain":1.0,"absorption_nyq_gain":0.8181818181818181,"clamp_limit":4.0}

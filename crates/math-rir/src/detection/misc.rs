@@ -12,22 +12,27 @@ use crate::config::SsirConfig;
 /// physically correct direct arrival when a stronger reflection occurs inside
 /// the suppression radius.
 pub(crate) fn find_direct_sound_toa(rir: &[f32], _config: &SsirConfig) -> Option<usize> {
-    if rir.is_empty() {
+    if rir.is_empty() || rir.iter().any(|x| !x.is_finite()) {
         return None;
     }
-    if rir.iter().all(|&x| x.abs() < 1e-12) {
+    let peak_abs = rir
+        .iter()
+        .map(|&x| (x as f64).abs())
+        .fold(0.0_f64, f64::max);
+    if peak_abs == 0.0 {
         return None;
     }
     if rir.len() < 3 {
         return earliest_abs_max(rir);
     }
 
-    // Step 1: Compute log magnitude (20 * log10(|x|))
+    // Step 1: Compute normalized log magnitude (20 * log10(|x| / peak_abs))
+    // so detection is invariant to overall signal scaling.
     let log_mag: Vec<f64> = rir
         .iter()
         .map(|&x| {
-            let abs = (x as f64).abs().max(1e-20); // avoid log(0)
-            20.0 * abs.log10()
+            let rel = ((x as f64).abs() / peak_abs).max(1e-20); // avoid log(0)
+            20.0 * rel.log10()
         })
         .collect();
 

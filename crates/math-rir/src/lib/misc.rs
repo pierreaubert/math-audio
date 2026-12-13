@@ -42,8 +42,15 @@ pub(super) fn compute_bformat_doa(
     let nyquist = config.sample_rate / 2.0;
 
     // Band-limit all 4 B-format channels with zero-phase filtering.
-    // Skip filtering if the band covers the full spectrum or the signal is too short.
-    let needs_filtering = low_hz > 0.0 && high_hz < nyquist && len >= 4 && order >= 1;
+    // Skip filtering if the band covers the full spectrum, is inverted/non-finite, or the signal is too short.
+    let needs_filtering = low_hz.is_finite()
+        && high_hz.is_finite()
+        && nyquist.is_finite()
+        && low_hz > 0.0
+        && high_hz < nyquist
+        && low_hz < high_hz
+        && len >= 4
+        && order >= 1;
 
     // Filtered branch owns four f32 vectors; un-filtered branch borrows
     // the input slices and allocates nothing extra.
@@ -108,7 +115,7 @@ pub(super) fn compute_bformat_doa(
             let iz = p * z[i] as f64;
 
             let mag = (ix * ix + iy * iy + iz * iz).sqrt();
-            if mag < 1e-12 {
+            if !mag.is_finite() || mag <= 1e-60 {
                 [0.0f32, 0.0, 0.0]
             } else {
                 // DOA = +I / |I| (source direction in B-format convention).

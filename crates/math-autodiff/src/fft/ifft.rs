@@ -4,6 +4,7 @@ use super::fft_scalar::FftScalar;
 use super::misc::irfft_adjoint_weight;
 use super::misc::is_packed_endpoint;
 use super::misc::output_shape_for;
+use super::misc::project_packed_endpoint_residuals;
 use super::misc::shape_to_batch_time_channels;
 use super::misc::validate_fft_config;
 use crate::error::AutodiffError;
@@ -102,19 +103,7 @@ impl<T: FftScalar> DiffModule<T> for Ifft<T> {
                                 input_vec[bin] = input_3d[[b, bin, c]];
                             }
                         }
-                        // Project sub-1e-12 floating-point trig residuals at DC/Nyquist
-                        // (e.g. from Delay/Biquad) to exact 0.0 so realfft succeeds, while
-                        // still rejecting genuinely non-real packed endpoints.
-                        let eps_im = fconst::<T>(1e-12);
-                        if input_vec[0].im.abs() <= eps_im {
-                            input_vec[0].im = T::zero();
-                        }
-                        if self.nfft.is_multiple_of(2) {
-                            let nyq = self.nfft / 2;
-                            if input_vec[nyq].im.abs() <= eps_im {
-                                input_vec[nyq].im = T::zero();
-                            }
-                        }
+                        project_packed_endpoint_residuals(self.nfft, input_vec);
                         c2r.process_with_scratch(input_vec, time, scratch)?;
                         if channels == 1 {
                             let start = b * self.nfft;

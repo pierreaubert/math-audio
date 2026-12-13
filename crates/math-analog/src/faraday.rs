@@ -50,16 +50,36 @@ impl FaradayCoreModel {
         phi0: f64,
         sample_rate: f64,
     ) -> Self {
-        let fs = sample_rate.max(1.0);
+        let fs = if sample_rate.is_finite() {
+            sample_rate.max(1.0)
+        } else {
+            1.0
+        };
         let dt = 1.0 / fs;
         // Very slow leak (~1 Hz corner) ensures guaranteed exponential DC decay.
         let r_leak = (-2.0 * std::f64::consts::PI * 1.0 * dt).exp();
         Self {
-            r_winding: r_winding.max(1e-3),
-            r_load: r_load.max(1.0),
-            l0: l0.max(1e-4),
-            c_sat: c_sat.max(0.0),
-            phi0: phi0.max(1e-6),
+            r_winding: if r_winding.is_finite() {
+                r_winding.max(1e-3)
+            } else {
+                80.0
+            },
+            r_load: if r_load.is_finite() {
+                r_load.max(1.0)
+            } else {
+                600.0
+            },
+            l0: if l0.is_finite() { l0.max(1e-4) } else { 2.5 },
+            c_sat: if c_sat.is_finite() {
+                c_sat.max(0.0)
+            } else {
+                0.0
+            },
+            phi0: if phi0.is_finite() {
+                phi0.max(1e-6)
+            } else {
+                2.5e-3
+            },
             r_leak,
             half_dt: 0.5 * dt,
             phi: 0.0,
@@ -88,12 +108,17 @@ impl FaradayCoreModel {
 
     #[inline]
     fn magnetizing_current_and_deriv(&self, phi: f64) -> (f64, f64) {
-        let u = (phi / self.phi0).clamp(-15.0, 15.0);
+        let raw_u = phi / self.phi0;
+        let u = raw_u.clamp(-15.0, 15.0);
         let s = u.sinh();
         let c = u.cosh();
         let s2 = s * s;
         let i_m = phi / self.l0 + self.c_sat * phi * s2;
-        let di_dphi = 1.0 / self.l0 + self.c_sat * (s2 + 2.0 * u * s * c);
+        let di_dphi = if raw_u.abs() <= 15.0 {
+            1.0 / self.l0 + self.c_sat * (s2 + 2.0 * u * s * c)
+        } else {
+            1.0 / self.l0 + self.c_sat * s2
+        };
         (i_m, di_dphi)
     }
 
@@ -101,6 +126,7 @@ impl FaradayCoreModel {
     /// the load (`v_core`), normalized by the unloaded resistive divider gain
     /// `R_load / (R_winding + R_load)` so small-signal midband gain is unity.
     pub fn process_sample(&mut self, v_in: f64) -> f64 {
+        let v_in = if v_in.is_finite() { v_in } else { 0.0 };
         // KCL at the core node:
         // (v_in - v_core) / R_w = v_core / R_load + i_m(Phi(v_core))
         // where Phi(v_core) = phi_hist + half_dt * v_core.
@@ -110,27 +136,71 @@ impl FaradayCoreModel {
         let phi_hist = self.r_leak * self.phi + self.half_dt * self.v_core_prev;
         let rhs = g_w * v_in;
 
-        let mut v = self.v_core_prev;
-        for _ in 0..16 {
+        // Since i_m(phi) is strictly passive (phi * i_m(phi) >= 0) and
+        // strictly increasing with phi, the unique KCL root is always
+        // bracketed between v_zero (where phi = 0) and v_lin (where g_lin * v = rhs).
+        let v_zero = -phi_hist / self.half_dt;
+        let v_lin = rhs / g_lin;
+        let mut lo = v_zero.min(v_lin);
+        let mut hi = v_zero.max(v_lin);
+        let mut v = self.v_core_prev.clamp(lo, hi);
+        if lo < hi && (v == lo || v == hi) {
+            v = 0.5 * (lo + hi);
+        }
+
+        let tol = 1e-14 * (1.0 + rhs.abs());
+        let mut best_v = v;
+        let mut best_abs_f = f64::INFINITY;
+        for _ in 0..64 {
             let phi = phi_hist + self.half_dt * v;
             let (i_m, di_dphi) = self.magnetizing_current_and_deriv(phi);
             let f = g_lin * v + i_m - rhs;
-            if f.abs() < 1e-13 {
+            if !f.is_finite() {
+                v = 0.5 * (lo + hi);
+                continue;
+            }
+            let abs_f = f.abs();
+            if abs_f < best_abs_f {
+                best_abs_f = abs_f;
+                best_v = v;
+            }
+            if abs_f <= tol {
+                best_v = v;
                 break;
+            }
+            if f > 0.0 {
+                hi = v;
+            } else {
+                lo = v;
             }
             let df = g_lin + self.half_dt * di_dphi;
-            let step = (f / df).clamp(-2.0, 2.0);
-            v -= step;
-            if step.abs() < 1e-13 {
+            let newton = if df.is_finite() && df > 0.0 {
+                v - f / df
+            } else {
+                0.5 * (lo + hi)
+            };
+            let next = if newton > lo && newton < hi {
+                newton
+            } else {
+                0.5 * (lo + hi)
+            };
+            if (next - v).abs() <= 1e-14 * (1.0 + v.abs()) {
+                let phi_n = phi_hist + self.half_dt * next;
+                let (im_n, _) = self.magnetizing_current_and_deriv(phi_n);
+                let f_n = g_lin * next + im_n - rhs;
+                if f_n.is_finite() && f_n.abs() < best_abs_f {
+                    best_v = next;
+                }
                 break;
             }
+            v = next;
         }
 
-        self.phi = phi_hist + self.half_dt * v;
-        self.v_core_prev = v;
+        self.phi = phi_hist + self.half_dt * best_v;
+        self.v_core_prev = best_v;
 
         // Normalize by small-signal divider ratio so midband gain is unity.
-        v * (self.r_winding + self.r_load) / self.r_load
+        best_v * (self.r_winding + self.r_load) / self.r_load
     }
 }
 

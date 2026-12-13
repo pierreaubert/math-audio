@@ -360,17 +360,32 @@ fn third_harmonic(x: f64) -> f64 {
 }
 
 #[inline]
+fn tanh_ad1_stable(x: f64) -> f64 {
+    let abs_x = x.abs();
+    if abs_x < 1e-2 {
+        let x2 = x * x;
+        x2 * (0.5 - x2 * (1.0 / 12.0 - x2 * (1.0 / 45.0 - x2 * (17.0 / 2520.0))))
+    } else {
+        abs_x + (-2.0 * abs_x).exp().ln_1p() - std::f64::consts::LN_2
+    }
+}
+
+#[inline]
 fn third_harmonic_ad1(x: f64) -> f64 {
     let bounded = x.tanh();
-    let abs_x = x.abs();
-    let tanh_ad1 = abs_x + (-2.0 * abs_x).exp().ln_1p() - std::f64::consts::LN_2;
-    tanh_ad1 - 2.0 * bounded * bounded
+    tanh_ad1_stable(x) - 2.0 * bounded * bounded
 }
 
 #[inline]
 fn tanh_ad2_stable(x: f64) -> f64 {
-    let sign = x.signum();
     let magnitude = x.abs();
+    if magnitude < 1e-2 {
+        let x2 = x * x;
+        return x
+            * x2
+            * (1.0 / 6.0 - x2 * (1.0 / 60.0 - x2 * (1.0 / 315.0 - x2 * (17.0 / 22680.0))));
+    }
+    let sign = x.signum();
     let z = (-2.0 * magnitude).exp();
     sign * (0.5 * (magnitude * magnitude + dilog_neg(z)) - std::f64::consts::LN_2 * magnitude
         + std::f64::consts::PI * std::f64::consts::PI / 24.0)
@@ -407,12 +422,17 @@ fn dilog_neg(z: f64) -> f64 {
 
 #[inline]
 fn second_harmonic_ad2(x: f64) -> f64 {
-    0.5 * x * x - 2.0 * (x.abs() + (-2.0 * x.abs()).exp().ln_1p() - std::f64::consts::LN_2)
+    0.5 * x * x - 2.0 * tanh_ad1_stable(x)
 }
 
 #[inline]
 fn third_harmonic_ad2(x: f64) -> f64 {
-    tanh_ad2_stable(x) - 2.0 * (x - x.tanh())
+    if x.abs() < 1e-2 {
+        let x2 = x * x;
+        x * x2 * (-0.5 + x2 * (0.25 - x2 * (11.0 / 105.0 - x2 * (65.0 / 1512.0))))
+    } else {
+        tanh_ad2_stable(x) - 2.0 * (x - x.tanh())
+    }
 }
 
 #[cfg(test)]
@@ -530,14 +550,23 @@ mod tests {
     #[test]
     fn harmonic_antiderivatives_have_the_expected_derivatives() {
         let step = 1e-6;
-        for x in [-3.0, -0.7, 0.2, 1.1, 4.0] {
+        for x in [-3.0, -0.7, -0.02, -0.005, 0.005, 0.02, 0.2, 1.1, 4.0] {
             let second_derivative =
                 (second_harmonic_ad1(x + step) - second_harmonic_ad1(x - step)) / (2.0 * step);
             let third_derivative =
                 (third_harmonic_ad1(x + step) - third_harmonic_ad1(x - step)) / (2.0 * step);
+            let second_ad2_deriv =
+                (second_harmonic_ad2(x + step) - second_harmonic_ad2(x - step)) / (2.0 * step);
+            let third_ad2_deriv =
+                (third_harmonic_ad2(x + step) - third_harmonic_ad2(x - step)) / (2.0 * step);
             assert!((second_derivative - second_harmonic(x)).abs() < 1e-7);
             assert!((third_derivative - third_harmonic(x)).abs() < 1e-7);
+            assert!((second_ad2_deriv - second_harmonic_ad1(x)).abs() < 1e-7);
+            assert!((third_ad2_deriv - third_harmonic_ad1(x)).abs() < 1e-7);
         }
+        // Small-argument Taylor branch avoids cancellation near x = 0.
+        assert!(third_harmonic_ad2(1e-13).abs() < 1e-35);
+        assert!(tanh_ad2_stable(1e-13).abs() < 1e-35);
     }
 
     #[test]

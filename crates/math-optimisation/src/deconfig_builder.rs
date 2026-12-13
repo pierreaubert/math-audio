@@ -64,12 +64,7 @@ impl DEConfigBuilder {
         self.cfg.min_convergence_iter = v;
         self
     }
-    /// Sets the population size multiplier.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `v < 4` since DE requires at least 4 individuals for
-    /// rand/1 and rand/2 mutation strategies.
+    /// Sets the population size multiplier (validated on [`Self::build`]).
     pub fn popsize(mut self, v: usize) -> Self {
         self.cfg.popsize = v;
         self
@@ -216,11 +211,63 @@ impl DEConfigBuilder {
     ///
     /// # Errors
     ///
-    /// Returns `DEError::PopulationTooSmall` if `popsize < 4`.
+    /// Returns `DEError::PopulationTooSmall` if `popsize < 4`,
+    /// `DEError::InvalidCrossoverRate` if `recombination` is outside `[0, 1]`,
+    /// `DEError::InvalidMutationFactor` if mutation factors are outside `[0, 2]`,
+    /// or `DEError::InvalidConfig` if mutation range, tolerances, or adaptive
+    /// weights are invalid.
     pub fn build(self) -> super::error::Result<DEConfig> {
         if self.cfg.popsize < 4 {
             return Err(DEError::PopulationTooSmall {
                 pop_size: self.cfg.popsize,
+            });
+        }
+        if !self.cfg.recombination.is_finite() || !(0.0..=1.0).contains(&self.cfg.recombination) {
+            return Err(DEError::InvalidCrossoverRate {
+                rate: self.cfg.recombination,
+            });
+        }
+        match self.cfg.mutation {
+            Mutation::Factor(factor) | Mutation::Adaptive { initial_f: factor } => {
+                if !factor.is_finite() || !(0.0..=2.0).contains(&factor) {
+                    return Err(DEError::InvalidMutationFactor { factor });
+                }
+            }
+            Mutation::Range { min, max } => {
+                if !min.is_finite() || !(0.0..=2.0).contains(&min) {
+                    return Err(DEError::InvalidMutationFactor { factor: min });
+                }
+                if !max.is_finite() || !(0.0..=2.0).contains(&max) {
+                    return Err(DEError::InvalidMutationFactor { factor: max });
+                }
+                if min >= max {
+                    return Err(DEError::InvalidConfig {
+                        message: format!(
+                            "invalid mutation range: min ({min}) must be strictly less than max ({max})"
+                        ),
+                    });
+                }
+            }
+        }
+        if !self.cfg.tol.is_finite() || self.cfg.tol < 0.0 {
+            return Err(DEError::InvalidConfig {
+                message: format!("invalid relative tolerance tol={}", self.cfg.tol),
+            });
+        }
+        if !self.cfg.atol.is_finite() || self.cfg.atol < 0.0 {
+            return Err(DEError::InvalidConfig {
+                message: format!("invalid absolute tolerance atol={}", self.cfg.atol),
+            });
+        }
+        if !self.cfg.adaptive.w_max.is_finite()
+            || !self.cfg.adaptive.w_min.is_finite()
+            || self.cfg.adaptive.w_max < self.cfg.adaptive.w_min
+        {
+            return Err(DEError::InvalidConfig {
+                message: format!(
+                    "invalid adaptive weights: w_max ({}) must be >= w_min ({}) and finite",
+                    self.cfg.adaptive.w_max, self.cfg.adaptive.w_min
+                ),
             });
         }
         Ok(self.cfg)

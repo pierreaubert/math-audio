@@ -46,7 +46,11 @@ pub fn analyze_pre_ringing(ir: &[f64], sample_rate: f64) -> PreRingingAnalysis {
     }
 
     let pre_ringing_samples = main_tap_idx.saturating_sub(earliest_significant);
-    let pre_ringing_time_ms = pre_ringing_samples as f64 / sample_rate * 1000.0;
+    let pre_ringing_time_ms = if sample_rate > 0.0 {
+        pre_ringing_samples as f64 / sample_rate * 1000.0
+    } else {
+        0.0
+    };
 
     PreRingingAnalysis {
         main_tap_index: main_tap_idx,

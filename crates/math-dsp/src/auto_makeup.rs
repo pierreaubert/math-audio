@@ -17,17 +17,24 @@ pub struct MeasuredMakeup {
 }
 
 impl MeasuredMakeup {
+    fn calc_coeff(smoothing_ms: f32, sample_rate: f64) -> f32 {
+        if !smoothing_ms.is_finite()
+            || smoothing_ms <= 0.0
+            || !sample_rate.is_finite()
+            || sample_rate <= 0.0
+        {
+            0.0
+        } else {
+            (-1.0 / (f64::from(smoothing_ms) * 0.001 * sample_rate)).exp() as f32
+        }
+    }
+
     /// Create a new measured auto-makeup.
     ///
     /// * `smoothing_ms` — EMA time constant (e.g., 1000ms for slow tracking)
     /// * `sample_rate` — audio sample rate
     pub fn new(smoothing_ms: f32, sample_rate: impl Into<f64>) -> Self {
-        let sample_rate = sample_rate.into();
-        let coeff = if smoothing_ms <= 0.0 {
-            0.0
-        } else {
-            (-1.0 / (f64::from(smoothing_ms) * 0.001 * sample_rate)).exp() as f32
-        };
+        let coeff = Self::calc_coeff(smoothing_ms, sample_rate.into());
         Self {
             avg_gr_db: 0.0,
             coeff,
@@ -39,6 +46,9 @@ impl MeasuredMakeup {
     /// Call this once per sample (or once per frame with the frame's GR).
     #[inline]
     pub fn update(&mut self, gain_reduction_db: f32) {
+        if !gain_reduction_db.is_finite() {
+            return;
+        }
         let gr = gain_reduction_db.max(0.0);
         self.avg_gr_db = gr + self.coeff * (self.avg_gr_db - gr);
     }
@@ -62,12 +72,7 @@ impl MeasuredMakeup {
 
     /// Update smoothing time (e.g., when sample rate changes).
     pub fn set_smoothing(&mut self, smoothing_ms: f32, sample_rate: impl Into<f64>) {
-        let sample_rate = sample_rate.into();
-        self.coeff = if smoothing_ms <= 0.0 {
-            0.0
-        } else {
-            (-1.0 / (f64::from(smoothing_ms) * 0.001 * sample_rate)).exp() as f32
-        };
+        self.coeff = Self::calc_coeff(smoothing_ms, sample_rate.into());
     }
 }
 

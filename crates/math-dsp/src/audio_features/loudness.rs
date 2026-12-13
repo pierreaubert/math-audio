@@ -2,7 +2,7 @@
 //!
 //! Replaces aubio `level_lin` with simple RMS computation.
 
-use super::utils::{mean, normalize, std_deviation};
+use super::utils::normalize;
 
 const WINDOW_SIZE: usize = 1024;
 const MAX_VALUE: f32 = 0.0;
@@ -21,13 +21,30 @@ pub fn compute_loudness(samples: &[f32]) -> Vec<f32> {
 
     for chunk in samples.chunks(WINDOW_SIZE) {
         // aubio level_lin = sqrt(sum(x^2) / n) — this is RMS
-        let sum_sq: f32 = chunk.iter().map(|&x| x * x).sum();
-        let rms = (sum_sq / chunk.len() as f32).sqrt();
+        let sum_sq: f64 = chunk.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+        let rms = (sum_sq / chunk.len() as f64).sqrt();
         rms_values.push(rms);
     }
 
-    let mut mean_value = mean(&rms_values);
-    let mut std_value = std_deviation(&rms_values);
+    let (mut mean_value, mut std_value) = if rms_values.is_empty() {
+        (0.0_f64, 0.0_f64)
+    } else {
+        let m = rms_values.iter().sum::<f64>() / rms_values.len() as f64;
+        let std = if rms_values.len() <= 1 {
+            0.0_f64
+        } else {
+            let var = rms_values
+                .iter()
+                .map(|&x| {
+                    let d = x - m;
+                    d * d
+                })
+                .sum::<f64>()
+                / rms_values.len() as f64;
+            var.sqrt()
+        };
+        (m, std)
+    };
 
     // Clamp to avoid log10(0)
     if mean_value < 1e-9 {
@@ -38,8 +55,8 @@ pub fn compute_loudness(samples: &[f32]) -> Vec<f32> {
     }
 
     vec![
-        normalize(10.0 * mean_value.log10(), MIN_VALUE, MAX_VALUE),
-        normalize(10.0 * std_value.log10(), MIN_VALUE, MAX_VALUE),
+        normalize((10.0 * mean_value.log10()) as f32, MIN_VALUE, MAX_VALUE),
+        normalize((10.0 * std_value.log10()) as f32, MIN_VALUE, MAX_VALUE),
     ]
 }
 

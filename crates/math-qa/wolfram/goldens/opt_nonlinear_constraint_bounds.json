@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.opt-nonlinear-constraint-bounds.v1","huge_interval_at_zero":0,"huge_interval_at_100":0,"huge_equality_at_half":0,"near_equality_at_2":11.00000000000000,"upper_only_at_2":0,"upper_only_at_12":28.00000000000000,"two_sided_at_0":7.000000000000000,"two_sided_at_2":0,"two_sided_at_4":7.000000000000000}

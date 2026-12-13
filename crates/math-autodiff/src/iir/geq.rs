@@ -184,6 +184,40 @@ impl<T: BasisCache> GraphicEq<T> {
         self.nfft / 2 + 1
     }
 
+    fn validate_state(&self, context: &str) -> Result<(), AutodiffError> {
+        if self.nfft == 0 || self.n_bands == 0 || self.n_channels == 0 {
+            return Err(AutodiffError::Message(format!(
+                "{context}: nfft, n_bands, and n_channels must be greater than 0"
+            )));
+        }
+        if self.fs <= T::zero() || !self.fs.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: sample rate must be positive and finite, got {}",
+                self.fs
+            )));
+        }
+        if !self.alias_decay_db.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: alias_decay_db must be finite, got {}",
+                self.alias_decay_db
+            )));
+        }
+        if self.param.shape() != [self.n_bands, self.n_channels] {
+            return Err(AutodiffError::Message(format!(
+                "{context}: expected param shape [{}, {}], got {:?}",
+                self.n_bands,
+                self.n_channels,
+                self.param.shape()
+            )));
+        }
+        if !self.param.iter().all(|v| v.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "{context}: param must contain only finite values"
+            )));
+        }
+        Ok(())
+    }
+
     /// Fill an SOS coefficient tensor for a graphic EQ.
     ///
     /// `param` must have shape `(n_bands, 6, n_channels, n_channels)`.
@@ -261,6 +295,7 @@ impl<T: BasisCache> GraphicEq<T> {
 
 impl<T: BasisCache> DiffModule<T> for GraphicEq<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("GraphicEq::forward")?;
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
             return Err(AutodiffError::Message(format!(
@@ -294,6 +329,7 @@ impl<T: BasisCache> DiffModule<T> for GraphicEq<T> {
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("GraphicEq::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
         let output_shape = output.data.shape();

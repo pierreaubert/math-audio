@@ -3,9 +3,9 @@
 // Rust guideline compliant 2026-02-21
 
 use super::misc::next_power_of_two;
-use super::plan::{plan_fft_forward, plan_fft_inverse};
 use super::types::LagEstimate;
-use rustfft::num_complex::Complex;
+use num_complex::Complex64;
+use rustfft::FftPlanner;
 
 /// Minimum excess-envelope amplitude for an acoustic sweep lock.
 ///
@@ -53,7 +53,8 @@ pub fn estimate_sweep_lag_with_confidence(
         return Err("Sweep lag requires finite samples".into());
     }
     let peak = reference.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
-    if peak == 0.0 || recorded.iter().all(|x| *x == 0.0) {
+    let rec_peak = recorded.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+    if peak == 0.0 || rec_peak == 0.0 {
         return Err("Sweep lag: one signal has no energy".into());
     }
     // Ignore only tiny fade samples when determining complete stimulus coverage.
@@ -70,24 +71,22 @@ pub fn estimate_sweep_lag_with_confidence(
         return Err("Sweep lag: recording is shorter than the active stimulus".into());
     }
     let fft_size = next_power_of_two(reference.len() + recorded.len() - 1);
-    let mut x = vec![Complex::new(0.0_f32, 0.0); fft_size];
-    let mut y = x.clone();
+    let ref_inv = 1.0 / f64::from(peak);
+    let rec_inv = 1.0 / f64::from(rec_peak);
+    let mut x = vec![Complex64::new(0.0, 0.0); fft_size];
+    let mut y = vec![Complex64::new(0.0, 0.0); fft_size];
     for (dst, &src) in x.iter_mut().zip(reference) {
-        dst.re = src;
+        dst.re = f64::from(src) * ref_inv;
     }
     for (dst, &src) in y.iter_mut().zip(recorded) {
-        dst.re = src;
+        dst.re = f64::from(src) * rec_inv;
     }
-    let fft = plan_fft_forward(fft_size);
+    let mut planner = FftPlanner::<f64>::new();
+    let fft = planner.plan_fft_forward(fft_size);
     fft.process(&mut x);
     fft.process(&mut y);
     let bins = fft_size / 2 + 1;
-    let energy = |v: &[Complex<f32>]| {
-        v[1..bins]
-            .iter()
-            .map(|c| f64::from(c.re).powi(2) + f64::from(c.im).powi(2))
-            .sum::<f64>()
-    };
+    let energy = |v: &[Complex64]| v[1..bins].iter().map(Complex64::norm_sqr).sum::<f64>();
     let x_energy = energy(&x);
     let y_energy = energy(&y);
     if x_energy <= 0.0 || y_energy <= 0.0 {
@@ -103,12 +102,8 @@ pub fn estimate_sweep_lag_with_confidence(
         let start = (low / hz_per_bin).ceil() as usize;
         let end = ((high / hz_per_bin).ceil() as usize).min(bins);
         if end > start {
-            let power = |v: &[Complex<f32>]| {
-                v[start..end]
-                    .iter()
-                    .map(|c| f64::from(c.re).powi(2) + f64::from(c.im).powi(2))
-                    .sum::<f64>()
-            };
+            let power =
+                |v: &[Complex64]| v[start..end].iter().map(Complex64::norm_sqr).sum::<f64>();
             let px = power(&x);
             let py = power(&y);
             if px >= x_energy * MIN_REFERENCE_BAND_SHARE && py >= y_energy * MIN_CAPTURE_BAND_SHARE
@@ -130,7 +125,7 @@ pub fn estimate_sweep_lag_with_confidence(
         band.2 = (band.2 / min_weight).min(MAX_WEIGHT_RATIO);
     }
     let mut band_index = 0;
-    let mut cross = vec![Complex::new(0.0_f32, 0.0); fft_size];
+    let mut cross = vec![Complex64::new(0.0, 0.0); fft_size];
     let mut weighted_x_energy = 0.0_f64;
     let mut weighted_y_energy = 0.0_f64;
     let mut spectral_mass = 0.0_f64;
@@ -166,14 +161,12 @@ pub fn estimate_sweep_lag_with_confidence(
         }
         let weight_sq = weight * weight;
         let factor = if bin == fft_size / 2 { 1.0 } else { 2.0 };
-        weighted_x_energy +=
-            factor * weight_sq * (f64::from(x[bin].re).powi(2) + f64::from(x[bin].im).powi(2));
-        weighted_y_energy +=
-            factor * weight_sq * (f64::from(y[bin].re).powi(2) + f64::from(y[bin].im).powi(2));
+        weighted_x_energy += factor * weight_sq * x[bin].norm_sqr();
+        weighted_y_energy += factor * weight_sq * y[bin].norm_sqr();
         // Positive frequencies doubled and negative frequencies zeroed gives
         // the analytic correlation directly, saving a separate Hilbert FFT.
-        cross[bin] = x[bin].conj() * y[bin] * (weight_sq * factor) as f32;
-        let mass = f64::from(cross[bin].norm());
+        cross[bin] = x[bin].conj() * y[bin] * (weight_sq * factor);
+        let mass = cross[bin].norm();
         spectral_mass += mass;
         frequency_sum += mass * hz;
         frequency_square_sum += mass * hz * hz;
@@ -186,7 +179,7 @@ pub fn estimate_sweep_lag_with_confidence(
     {
         return Err("Sweep lag: no finite weighted signal energy".into());
     }
-    plan_fft_inverse(fft_size).process(&mut cross);
+    planner.plan_fft_inverse(fft_size).process(&mut cross);
     let scale = 1.0 / (fft_size as f64 * denominator);
     let score = |lag: isize| {
         let index = if lag < 0 {
@@ -194,7 +187,7 @@ pub fn estimate_sweep_lag_with_confidence(
         } else {
             lag as usize
         };
-        (f64::from(cross[index].norm()) * scale).min(1.0) as f32
+        (cross[index].norm() * scale).min(1.0) as f32
     };
     // Complete active-stimulus coverage plus 3/4 buffer overlap protects against
     // a loud truncated copy at the tail. Normalization always uses full energy.

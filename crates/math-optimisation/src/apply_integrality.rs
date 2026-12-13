@@ -17,6 +17,9 @@ pub(crate) fn apply_integrality<S>(
             if x[i] > upper[i] {
                 x[i] = upper[i].floor();
             }
+            if x[i] == 0.0 {
+                x[i] = 0.0;
+            }
         }
     }
 }
@@ -51,5 +54,22 @@ mod tests {
 
         assert_eq!(x[0], 2.0);
         assert_eq!(x[1], 2.2);
+    }
+
+    #[test]
+    fn edge_empty_zero_width_and_negative_zero() {
+        let mut empty = Array1::zeros(0);
+        apply_integrality(&mut empty, &[], &Array1::zeros(0), &Array1::zeros(0));
+        assert_eq!(empty.len(), 0);
+
+        let mut x = Array1::from(vec![-0.6, 3.4, 2.5]);
+        let mask = [true, true, true];
+        let lower = Array1::from(vec![-0.5, 3.0, 2.0]);
+        let upper = Array1::from(vec![0.5, 3.0, 4.0]);
+        apply_integrality(&mut x, &mask, &lower, &upper);
+        assert_eq!(x[0], 0.0);
+        assert!(!x[0].is_sign_negative(), "must normalize -0.0 to +0.0");
+        assert_eq!(x[1], 3.0);
+        assert_eq!(x[2], 3.0);
     }
 }

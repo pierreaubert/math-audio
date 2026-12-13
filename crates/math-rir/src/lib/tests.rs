@@ -464,3 +464,44 @@ fn test_analyze_rir_result_methods() {
     assert!(result.direct_sound_doa().is_none()); // mono input has no DOA
     assert_eq!(result.reflections().count(), result.num_reflections());
 }
+
+#[test]
+fn test_compute_bformat_doa_scales_and_invalid_bandpass() {
+    let len = 64;
+    let mut w = vec![0.0f32; len];
+    let mut x = vec![0.0f32; len];
+    let mut y = vec![0.0f32; len];
+    let mut z = vec![0.0f32; len];
+    w[20] = 1.0;
+    x[20] = 1.0;
+    y[20] = -2.0;
+    z[20] = 2.0;
+
+    // Inverted bandpass (4000, 500) must fall back to unfiltered rather than nulling signal
+    let cfg = SsirConfig {
+        sample_rate: 48000.0,
+        doa_bandpass_hz: (4000.0, 500.0),
+        doa_bandpass_order: 4,
+        ..SsirConfig::default()
+    };
+    let doa_base = compute_bformat_doa(&[&w, &x, &y, &z], len, &cfg);
+    assert!((doa_base[20][0] - 1.0 / 3.0).abs() < 1e-5);
+    assert!((doa_base[20][1] + 2.0 / 3.0).abs() < 1e-5);
+    assert!((doa_base[20][2] - 2.0 / 3.0).abs() < 1e-5);
+
+    // Tiny (1e-15) and huge (1e10) scaling must preserve unit DOA
+    for scale in [1e-15_f32, 1e10] {
+        let ws: Vec<f32> = w.iter().map(|&v| v * scale).collect();
+        let xs: Vec<f32> = x.iter().map(|&v| v * scale).collect();
+        let ys: Vec<f32> = y.iter().map(|&v| v * scale).collect();
+        let zs: Vec<f32> = z.iter().map(|&v| v * scale).collect();
+        let doa_s = compute_bformat_doa(&[&ws, &xs, &ys, &zs], len, &cfg);
+        assert_eq!(doa_s[20], doa_base[20], "scale {scale}");
+    }
+
+    // NaN sample yields zero DOA rather than NaN propagation
+    w[21] = f32::NAN;
+    x[21] = 1.0;
+    let doa_nan = compute_bformat_doa(&[&w, &x, &y, &z], len, &cfg);
+    assert_eq!(doa_nan[21], [0.0, 0.0, 0.0]);
+}

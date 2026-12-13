@@ -94,12 +94,17 @@ impl TonalTransientSeparator {
         mask_tonal: &mut [f32],
         mask_transient: &mut [f32],
     ) {
-        debug_assert_eq!(magnitudes.len(), self.num_bins);
-        debug_assert_eq!(mask_tonal.len(), self.num_bins);
-        debug_assert_eq!(mask_transient.len(), self.num_bins);
+        assert_eq!(magnitudes.len(), self.num_bins);
+        assert_eq!(mask_tonal.len(), self.num_bins);
+        assert_eq!(mask_transient.len(), self.num_bins);
 
-        // Store current frame in ring buffer
-        self.time_history[self.time_write_pos].copy_from_slice(magnitudes);
+        // Store sanitized non-negative finite frame in ring buffer
+        for (slot, &m) in self.time_history[self.time_write_pos]
+            .iter_mut()
+            .zip(magnitudes.iter())
+        {
+            *slot = if m.is_finite() { m.max(0.0) } else { 0.0 };
+        }
         self.time_write_pos = (self.time_write_pos + 1) % self.time_kernel_size;
         self.time_filled = self.time_filled.min(self.time_kernel_size - 1) + 1;
 
@@ -112,15 +117,20 @@ impl TonalTransientSeparator {
             // --- Frequency-median at this bin (transient estimate) ---
             let transient_est = self.compute_freq_median(magnitudes, bin);
 
-            // --- Wiener soft masks ---
-            let (tonal_pow, trans_pow) = if p == 2.0 {
-                (tonal_est * tonal_est, transient_est * transient_est)
-            } else {
-                (tonal_est.powf(p), transient_est.powf(p))
-            };
-            let denom = tonal_pow + trans_pow;
-
-            if denom > 1e-10 {
+            // --- Scale-invariant Wiener soft masks ---
+            // Normalize by max(T, P) before exponentiating so neither large
+            // magnitudes + large p (Inf/Inf = NaN) nor quiet/large-p signals
+            // (underflow below 1e-10 -> spurious 0.5/0.5) corrupt the ratio.
+            let m = tonal_est.max(transient_est);
+            if m > 1e-30 {
+                let t_norm = tonal_est / m;
+                let r_norm = transient_est / m;
+                let (tonal_pow, trans_pow) = if p == 2.0 {
+                    (t_norm * t_norm, r_norm * r_norm)
+                } else {
+                    (t_norm.powf(p), r_norm.powf(p))
+                };
+                let denom = tonal_pow + trans_pow;
                 mask_tonal[bin] = tonal_pow / denom;
                 mask_transient[bin] = trans_pow / denom;
             } else {
@@ -157,7 +167,9 @@ impl TonalTransientSeparator {
         let n = end - start;
 
         let scratch = &mut self.median_scratch[..n];
-        scratch.copy_from_slice(&magnitudes[start..end]);
+        for (slot, &m) in scratch.iter_mut().zip(&magnitudes[start..end]) {
+            *slot = if m.is_finite() { m.max(0.0) } else { 0.0 };
+        }
 
         fast_median(scratch)
     }
@@ -183,7 +195,7 @@ fn fast_median(data: &mut [f32]) -> f32 {
         return data[0];
     }
     if n == 2 {
-        return (data[0] + data[1]) * 0.5;
+        return data[0] * 0.5 + data[1] * 0.5;
     }
 
     // Linear-time selection avoids sorting the unused upper/lower halves.

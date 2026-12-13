@@ -1,6 +1,6 @@
 [package]
 name = "math-qa"
-version = "0.6.8"
+version = "0.6.9"
 edition = { workspace = true }
 authors = { workspace = true }
 description = "Quality assurance suite: Wolfram Engine cross-validation for math-audio"

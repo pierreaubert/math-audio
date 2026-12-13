@@ -133,6 +133,11 @@ fn validate_prior_param<T: Scalar>(param: &ArrayD<T>) -> Result<(usize, usize), 
             "PEQ prior: n_sections and n_channels must be greater than 0".to_string(),
         ));
     }
+    if !param.iter().all(|v| v.is_finite()) {
+        return Err(AutodiffError::Message(
+            "PEQ prior: param must contain only finite values".to_string(),
+        ));
+    }
     Ok((shape[0], shape[2]))
 }
 
@@ -242,6 +247,14 @@ pub fn peq_sparsity_penalty_backward<T: Scalar>(
     Ok(grad)
 }
 
+/// Minimum fractional margin away from DC (`0`) and Nyquist (`fs/2`) for
+/// `T`-representable stable SOS coefficients and non-degenerate endpoint sums.
+fn peq_fc_bounds<T: Scalar>(half_fs: T) -> (T, T) {
+    let margin_ratio = T::epsilon().cbrt().min(fconst::<T>(1.5e-3));
+    let margin = half_fs * margin_ratio;
+    (margin, half_fs - margin)
+}
+
 /// Compute normalized RBJ peaking or shelving coefficients.
 fn compute_peq_coeffs<T: Scalar>(
     fc: T,
@@ -250,6 +263,9 @@ fn compute_peq_coeffs<T: Scalar>(
     fs: T,
     band_type: PeqBandType,
 ) -> ([T; 3], [T; 3]) {
+    let half_fs = fs / fconst::<T>(2.0);
+    let (fc_min, fc_max) = peq_fc_bounds(half_fs);
+    let fc = fc.clamp(fc_min, fc_max);
     let filter_type = match band_type {
         PeqBandType::Peak => math_audio_iir_fir::BiquadFilterType::Peak,
         PeqBandType::Lowshelf => math_audio_iir_fir::BiquadFilterType::Lowshelf,
@@ -286,7 +302,8 @@ fn compute_peq_coeffs_with_grads<T: Scalar>(
     band_type: PeqBandType,
 ) -> SectionCoeffs<T> {
     let fs_f = to_f64(fs);
-    let fc_d = Dual::<f64, 3>::variable(to_f64(fc), 0);
+    let (fc_min, fc_max) = peq_fc_bounds(fs / fconst::<T>(2.0));
+    let fc_d = Dual::<f64, 3>::variable(to_f64(fc), 0).clamp(to_f64(fc_min), to_f64(fc_max));
     let q_d = Dual::<f64, 3>::variable(to_f64(q), 1).max_const(1.0e-2);
     let gain_d = Dual::<f64, 3>::variable(to_f64(gain_db), 2);
 
@@ -455,6 +472,40 @@ impl<T: BasisCache> ParametricEq<T> {
         self.nfft / 2 + 1
     }
 
+    fn validate_state(&self, context: &str) -> Result<(), AutodiffError> {
+        if self.nfft == 0 || self.n_sections == 0 || self.n_channels == 0 {
+            return Err(AutodiffError::Message(format!(
+                "{context}: nfft, n_sections, and n_channels must be greater than 0"
+            )));
+        }
+        if self.fs <= T::zero() || !self.fs.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: sample rate must be positive and finite, got {}",
+                self.fs
+            )));
+        }
+        if !self.alias_decay_db.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "{context}: alias_decay_db must be finite, got {}",
+                self.alias_decay_db
+            )));
+        }
+        if self.param.shape() != [self.n_sections, 3, self.n_channels] {
+            return Err(AutodiffError::Message(format!(
+                "{context}: expected param shape [{}, 3, {}], got {:?}",
+                self.n_sections,
+                self.n_channels,
+                self.param.shape()
+            )));
+        }
+        if !self.param.iter().all(|v| v.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "{context}: param must contain only finite values"
+            )));
+        }
+        Ok(())
+    }
+
     /// Fill an SOS coefficient tensor from raw parametric-EQ parameters.
     ///
     /// `sos_param` must have shape `(n_sections, 6, n_channels, n_channels)`.
@@ -522,6 +573,7 @@ impl<T: BasisCache> ParametricEq<T> {
 
 impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("ParametricEq::forward")?;
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
             return Err(AutodiffError::Message(format!(
@@ -555,6 +607,7 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        self.validate_state("ParametricEq::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
         let output_shape = output.data.shape();

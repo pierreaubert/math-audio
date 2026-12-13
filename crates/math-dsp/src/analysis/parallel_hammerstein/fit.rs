@@ -224,11 +224,18 @@ pub fn fit_parallel_hammerstein_reusing_design(
             fft_length.max(1),
             remaining,
         )
-        .map_err(|_| {
-            PolynomialFitError::new(
-                ErrorKind::ResourceLimit,
-                "polynomial convolution operator exceeded its remaining storage budget",
-            )
+        .map_err(|err| {
+            if err.contains("non-finite") {
+                PolynomialFitError::new(
+                    ErrorKind::NonFiniteInput,
+                    "training reference power or spectrum is non-finite",
+                )
+            } else {
+                PolynomialFitError::new(
+                    ErrorKind::ResourceLimit,
+                    "polynomial convolution operator exceeded its remaining storage budget",
+                )
+            }
         })?;
         operator_bytes = operator_bytes
             .checked_add(operator.buffer_bytes())
@@ -259,11 +266,18 @@ pub fn fit_parallel_hammerstein_reusing_design(
             PolynomialFitError::new(ErrorKind::ResourceLimit, "right-map limit overflow")
         })?;
     let mut mapped = UpperTriangularRightOperator::new(base, fit_factor, map_capacity_limit)
-        .map_err(|_| {
-            PolynomialFitError::new(
-                ErrorKind::ResourceLimit,
-                "triangular right-map exceeds its remaining storage budget",
-            )
+        .map_err(|err| {
+            if err.contains("singular") || err.contains("nonfinite") {
+                PolynomialFitError::new(
+                    ErrorKind::Factorization,
+                    "triangular right-map factor is singular or non-finite",
+                )
+            } else {
+                PolynomialFitError::new(
+                    ErrorKind::ResourceLimit,
+                    "triangular right-map exceeds its remaining storage budget",
+                )
+            }
         })?;
     let right_map_bytes = mapped.buffer_bytes();
     let actual_map_workspace_bytes =
@@ -386,11 +400,18 @@ pub fn fit_parallel_hammerstein_reusing_design(
             fft_length.max(1),
             remaining,
         )
-        .map_err(|_| {
-            PolynomialFitError::new(
-                ErrorKind::ResourceLimit,
-                "held-out operator exceeded its remaining storage budget",
-            )
+        .map_err(|err| {
+            if err.contains("non-finite") {
+                PolynomialFitError::new(
+                    ErrorKind::NonFiniteInput,
+                    "held-out reference power or spectrum is non-finite",
+                )
+            } else {
+                PolynomialFitError::new(
+                    ErrorKind::ResourceLimit,
+                    "held-out operator exceeded its remaining storage budget",
+                )
+            }
         })?;
         let operator_bytes = operator.buffer_bytes();
         let prediction_cap = remaining.saturating_sub(operator_bytes);

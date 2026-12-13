@@ -691,3 +691,861 @@ unit = "acum"
 limit = 1e-6
 tolerance = "SHARPNESS_WEIGHT and sharpness() match Fastl & Zwicker Eq. (9.1) <= 1e-6 acum"
 tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-biquad-f32-dc-cache.v1"
+owner = "math-autodiff"
+script = "ad_biquad_f32_dc_cache.wls"
+golden = "ad_biquad_f32_dc_cache.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_biquad_f32_dc_cache"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-4
+tolerance = "autodiff Biquad and ParallelBiquad f32 DC cancellation and coeff_cache invalidation <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-biquad-variants.v1"
+owner = "math-autodiff"
+script = "ad_biquad_variants.wls"
+golden = "ad_biquad_variants.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_biquad_variants"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "autodiff Biquad and ParallelBiquad RBJ variants H(z) and VJP gradients <= 1e-9 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-fft-ifft-endpoints.v1"
+owner = "math-autodiff"
+script = "ad_fft_ifft_endpoints.wls"
+golden = "ad_fft_ifft_endpoints.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_fft_ifft_endpoints"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "FFT/IFFT packed-endpoint trig projection and anti-alias f32 envelope <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-householder-scale.v1"
+owner = "math-autodiff"
+script = "ad_householder_scale.wls"
+golden = "ad_householder_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_householder_scale"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "scale-invariant householder_matrix and householder_matrix_vjp across extreme f32/f64 magnitudes <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-implicit-diode-edge.v1"
+owner = "math-autodiff"
+script = "ad_implicit_diode_edge.wls"
+golden = "ad_implicit_diode_edge.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_implicit_diode_edge"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "IFT diode clipper convergence and singular-Jacobian guards <= 1e-9 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-loss-edge-scales.v1"
+owner = "math-autodiff"
+script = "ad_loss_edge_scales.wls"
+golden = "ad_loss_edge_scales.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_loss_edge_scales"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "math-autodiff::loss extreme scales and 0-D tensor fixes <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-optim-scales.v1"
+owner = "math-autodiff"
+script = "ad_optim_scales.wls"
+golden = "ad_optim_scales.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_optim_scales"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "math-autodiff::optim scale-invariance and boundary fixes <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-peq-endpoint-margin.v1"
+owner = "math-autodiff"
+script = "ad_peq_endpoint_margin.wls"
+golden = "ad_peq_endpoint_margin.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_peq_endpoint_margin"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 0.06
+tolerance = "ParametricEq endpoint margins near DC and Nyquist in f64 and f32 <= 0.06 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-recursion-2x2-scale.v1"
+owner = "math-autodiff"
+script = "ad_recursion_2x2_scale.wls"
+golden = "ad_recursion_2x2_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_recursion_2x2_scale"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "2x2 Recursion with high-Q near-unit feedback <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-recursion-wide-rect.v1"
+owner = "math-autodiff"
+script = "ad_recursion_wide_rect.wls"
+golden = "ad_recursion_wide_rect.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_recursion_wide_rect"
+metric = "max_absolute_error"
+unit = "amplitude_or_gradient"
+limit = 1e-10
+tolerance = "closed-loop rectangular wide-channel Recursion (1x17) forward and backward <= 1e-10"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-sos-pole-scaling.v1"
+owner = "math-autodiff"
+script = "ad_sos_pole_scaling.wls"
+golden = "ad_sos_pole_scaling.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_sos_pole_scaling"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-4
+tolerance = "SosFilter pole-stability check under 1e20 scaling in f32 <= 1e-4 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-sos-vjp-scaling.v1"
+owner = "math-autodiff"
+script = "ad_sos_vjp_scaling.wls"
+golden = "ad_sos_vjp_scaling.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_sos_vjp_scaling"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-4
+tolerance = "SOS VJP and Jacobian scaling stability in f32 <= 1e-4 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-svf-f32-stability.v1"
+owner = "math-autodiff"
+script = "ad_svf_f32_stability.wls"
+golden = "ad_svf_f32_stability.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_svf_f32_stability"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 0.05
+tolerance = "SvFilter<f32> TPT-SVF stability and precision across all 8 SvfType modes <= 0.05 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-distortion.v1"
+owner = "math-analog"
+script = "analog_distortion.wls"
+golden = "analog_distortion.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_distortion"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "HarmonicReport::distortion and high-order bin folding <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-effects-edge.v1"
+owner = "math-analog"
+script = "analog_effects_edge.wls"
+golden = "analog_effects_edge.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_effects_edge"
+metric = "max_absolute_error"
+unit = "unit"
+limit = 1e-5
+tolerance = "effects.rs boundary/overflow and non-finite recovery <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-faraday-core.v1"
+owner = "math-analog"
+script = "analog_faraday_core.wls"
+golden = "analog_faraday_core.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_faraday_core"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "FaradayCoreModel leaky trapezoidal and nonlinear KCL solve <= 1e-9 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-harmonics-ad2.v1"
+owner = "math-analog"
+script = "analog_harmonics_ad2.wls"
+golden = "analog_harmonics_ad2.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_harmonics_ad2"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1.5e-5
+tolerance = "HarmonicModel with AntiAliasing::Adaa2 continuous-time tent-kernel integrals <= 1.5e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-hermite-adaa2.v1"
+owner = "math-analog"
+script = "analog_hermite_adaa2.wls"
+golden = "analog_hermite_adaa2.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_hermite_adaa2"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-5
+tolerance = "HermiteAdaaProcessor ADAA1 and tent-kernel ADAA2 on tanh(x) <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-jiles-atherton.v1"
+owner = "math-analog"
+script = "analog_jiles_atherton.wls"
+golden = "analog_jiles_atherton.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_jiles_atherton"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-4
+tolerance = "Jiles-Atherton hysteresis susceptibility and non-finite recovery <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-window-chirp.v1"
+owner = "math-analog"
+script = "analog_window_chirp.wls"
+golden = "analog_window_chirp.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_window_chirp"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-5
+tolerance = "small-N window coherent gain and log-chirp deconvolution <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-binaural-downmix.v1"
+owner = "math-dsp"
+script = "dsp_binaural_downmix.wls"
+golden = "dsp_binaural_downmix.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_binaural_downmix"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-5
+tolerance = "BinauralDownmix::bs775 gains and BS.1770-5 4x oversampling true-peak <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-chroma-scale.v1"
+owner = "math-dsp"
+script = "dsp_chroma_scale.wls"
+golden = "dsp_chroma_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_chroma_scale"
+metric = "max_absolute_error"
+unit = "feature"
+limit = 2e-3
+tolerance = "hz_to_octs_inplace, low-SR chroma wrapping, and scale-invariant chroma <= 2e-3"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-coherence.v1"
+owner = "math-dsp"
+script = "dsp_coherence.wls"
+golden = "dsp_coherence.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_coherence"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 1e-6
+tolerance = "magnitude-squared coherence across scales and phase spreads <= 1e-6"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-dc-blocker.v1"
+owner = "math-dsp"
+script = "dsp_dc_blocker.wls"
+golden = "dsp_dc_blocker.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_dc_blocker"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-4
+tolerance = "DcBlocker pole, DC step decay, Nyquist gain, and non-finite recovery <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-detector-db-floor.v1"
+owner = "math-dsp"
+script = "dsp_detector_db_floor.wls"
+golden = "dsp_detector_db_floor.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_detector_db_floor"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-4
+tolerance = "LevelDetector dB floor monotonicity and RMS detection <= 1e-4 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-dynamics-time-constants.v1"
+owner = "math-dsp"
+script = "dsp_dynamics_time_constants.wls"
+golden = "dsp_dynamics_time_constants.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_dynamics_time_constants"
+metric = "max_absolute_error"
+unit = "unit"
+limit = 5e-4
+tolerance = "dynamics one-pole time constants, MeasuredMakeup, DualRelease, and SR safety <= 5e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-fdn-edge-cases.v1"
+owner = "math-dsp"
+script = "dsp_fdn_edge_cases.wls"
+golden = "dsp_fdn_edge_cases.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_fdn_edge_cases"
+metric = "max_absolute_error"
+unit = "s"
+limit = 0.05
+tolerance = "FDN unitary scattering matrices, Jot RT60 decay, and NaN/saturation invariants <= 0.05 s"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-fdw-edge-cases.v1"
+owner = "math-dsp"
+script = "dsp_fdw_edge_cases.wls"
+golden = "dsp_fdw_edge_cases.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_fdw_edge_cases"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-3
+tolerance = "FDW Morlet analysis on huge-scale IRs, NaN IR samples, and config validation <= 1e-3 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-h1-scale.v1"
+owner = "math-dsp"
+script = "dsp_h1_scale.wls"
+golden = "dsp_h1_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_h1_scale"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "compute_h1_transfer_response across amplitude scales <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-hammerstein-fit.v1"
+owner = "math-dsp"
+script = "dsp_hammerstein_fit.wls"
+golden = "dsp_hammerstein_fit.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_hammerstein_fit"
+metric = "max_absolute_error"
+unit = "tap"
+limit = 1e-8
+tolerance = "Parallel Hammerstein least-squares fit and validation <= 1e-8"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-ir-from-fr.v1"
+owner = "math-dsp"
+script = "dsp_ir_from_fr.wls"
+golden = "dsp_ir_from_fr.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_ir_from_fr"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-4
+tolerance = "impulse response reconstruction from frequency response across extreme dB gains <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-lag-scale.v1"
+owner = "math-dsp"
+script = "dsp_lag_scale.wls"
+golden = "dsp_lag_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_lag_scale"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 1e-4
+tolerance = "estimate_lag_with_confidence at tiny 1e-9 / 1e-8 signal scales <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-mls-dc.v1"
+owner = "math-dsp"
+script = "dsp_mls_dc.wls"
+golden = "dsp_mls_dc.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_mls_dc"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-4
+tolerance = "deconvolve_mls_to_ir DC accuracy and scale robustness <= 1e-4 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-psycho-calibration.v1"
+owner = "math-dsp"
+script = "dsp_psycho_calibration.wls"
+golden = "dsp_psycho_calibration.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_psycho_calibration"
+metric = "max_absolute_error"
+unit = "unit"
+limit = 1e-6
+tolerance = "critical_bandwidth, excitation_pattern, bark_spectrum, and specific_loudness <= 1e-6"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-reflect-pad-convolve.v1"
+owner = "math-dsp"
+script = "dsp_reflect_pad_convolve.wls"
+golden = "dsp_reflect_pad_convolve.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_reflect_pad_convolve"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-6
+tolerance = "reflect_pad and convolve edge cases and error handling <= 1e-6"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-replaygain-album.v1"
+owner = "math-dsp"
+script = "dsp_replaygain_album.wls"
+golden = "dsp_replaygain_album.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_replaygain_album"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-9
+tolerance = "compute_album_gain and compute_album_gain_pooled ReplayGain 2.0 <= 1e-9 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-rtpghi-heap.v1"
+owner = "math-dsp"
+script = "dsp_rtpghi_heap.wls"
+golden = "dsp_rtpghi_heap.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_rtpghi_heap"
+metric = "max_absolute_error"
+unit = "rad"
+limit = 1e-4
+tolerance = "RTPGHI Cauchy-Riemann gradients and heap frontier phase propagation <= 1e-4 rad"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-schroeder-scale.v1"
+owner = "math-dsp"
+script = "dsp_schroeder_scale.wls"
+golden = "dsp_schroeder_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_schroeder_scale"
+metric = "max_absolute_error"
+unit = "s"
+limit = 0.03
+tolerance = "Schroeder backward integration and RT60 scale invariance across 1e-24..1e20 <= 0.03 s"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-spectral-loudness-scale.v1"
+owner = "math-dsp"
+script = "dsp_spectral_loudness_scale.wls"
+golden = "dsp_spectral_loudness_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_spectral_loudness_scale"
+metric = "max_absolute_error"
+unit = "normalized"
+limit = 1e-4
+tolerance = "compute_spectral_features and compute_loudness across extreme scales and sr=0 <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-spectrogram.v1"
+owner = "math-dsp"
+script = "dsp_spectrogram.wls"
+golden = "dsp_spectrogram.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_spectrogram"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 0.05
+tolerance = "spectrogram peak-amplitude dBFS at huge scale and display_spectrogram normalization <= 0.05 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-sweep-duration.v1"
+owner = "math-dsp"
+script = "dsp_sweep_duration.wls"
+golden = "dsp_sweep_duration.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_sweep_duration"
+metric = "max_absolute_error"
+unit = "seconds"
+limit = 1e-6
+tolerance = "effective_sweep_duration_seconds across low-amplitude scales <= 1e-6 s"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-sweep-lag-scale.v1"
+owner = "math-dsp"
+script = "dsp_sweep_lag_scale.wls"
+golden = "dsp_sweep_lag_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_sweep_lag_scale"
+metric = "max_absolute_error"
+unit = "correlation"
+limit = 1e-4
+tolerance = "estimate_sweep_lag_with_confidence across 1e-30..1e20 amplitude scales <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-tonal-wiener-scale.v1"
+owner = "math-dsp"
+script = "dsp_tonal_wiener_scale.wls"
+golden = "dsp_tonal_wiener_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_tonal_wiener_scale"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "TonalTransientSeparator scale-invariant Wiener soft masks <= 1e-5"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-wav-buffer-short.v1"
+owner = "math-dsp"
+script = "dsp_wav_buffer_short.wls"
+golden = "dsp_wav_buffer_short.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_wav_buffer_short"
+metric = "max_absolute_error"
+unit = "dB"
+limit = 1e-2
+tolerance = "analyze_wav_buffer on N=1 and short stationary N=512 buffers <= 1e-2 dB"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-xcorr-envelope-scale.v1"
+owner = "math-dsp"
+script = "dsp_xcorr_envelope_scale.wls"
+golden = "dsp_xcorr_envelope_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_xcorr_envelope_scale"
+metric = "max_absolute_error"
+unit = "samples"
+limit = 1e-3
+tolerance = "cross_correlate_envelope across tiny/quiet signal scales <= 1e-3 samples"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.iir-kirkeby-overflow.v1"
+owner = "math-iir-fir"
+script = "iir_kirkeby_overflow.wls"
+golden = "iir_kirkeby_overflow.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_iir_kirkeby_overflow"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-9
+tolerance = "Kirkeby regularized inversion under extreme positive level offsets <= 1e-9"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.iir-phase-dc-interp.v1"
+owner = "math-iir-fir"
+script = "iir_phase_dc_interp.wls"
+golden = "iir_phase_dc_interp.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_iir_phase_dc_interp"
+metric = "max_absolute_error"
+unit = "rad"
+limit = 1e-9
+tolerance = "phase interpolation and Kirkeby excess-phase design on DC-inclusive grids <= 1e-9 rad"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.iir-phase-smooth-degeneracy.v1"
+owner = "math-iir-fir"
+script = "iir_phase_smooth_degeneracy.wls"
+golden = "iir_phase_smooth_degeneracy.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_iir_phase_smooth_degeneracy"
+metric = "max_absolute_error"
+unit = "rad"
+limit = 1e-3
+tolerance = "smooth_phase_via_group_delay on unsorted and duplicate-frequency grids <= 1e-3 rad"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-cbo-nonfinite-bounds.v1"
+owner = "math-optimisation"
+script = "opt_cbo_nonfinite_bounds.wls"
+golden = "opt_cbo_nonfinite_bounds.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_cbo_nonfinite_bounds"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 5e-2
+tolerance = "constrained_bayesian_optimization +Inf/NaN sanitization, fixed bounds, and scale disparity <= 5e-2"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-cobra-bounds-scale.v1"
+owner = "math-optimisation"
+script = "opt_cobra_bounds_scale.wls"
+golden = "opt_cobra_bounds_scale.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_cobra_bounds_scale"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 1e-3
+tolerance = "COBRA zero-width bounds and disparate parameter scales <= 1e-3"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-de-integrality-polish.v1"
+owner = "math-optimisation"
+script = "opt_de_integrality_polish.wls"
+golden = "opt_de_integrality_polish.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_de_integrality_polish"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 1e-4
+tolerance = "DE integrality consistency across init, polish, and fixed bounds <= 1e-4"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-de-nan-penalty.v1"
+owner = "math-optimisation"
+script = "opt_de_nan_penalty.wls"
+golden = "opt_de_nan_penalty.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_de_nan_penalty"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 1e-2
+tolerance = "DE treats NaN constraint violations as infeasible (+Inf) <= 1e-2"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-de-wide-bounds-init.v1"
+owner = "math-optimisation"
+script = "opt_de_wide_bounds_init.wls"
+golden = "opt_de_wide_bounds_init.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_de_wide_bounds_init"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-12
+tolerance = "DE population initialization on wide finite bounds [-1e308, 1e308] <= 1e-12 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-linear-penalty-stack.v1"
+owner = "math-optimisation"
+script = "opt_linear_penalty_stack.wls"
+golden = "opt_linear_penalty_stack.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_linear_penalty_stack"
+metric = "max_absolute_error"
+unit = "objective"
+limit = 1e-2
+tolerance = "stacking empty and multi-row LinearConstraintHelper constraints into DEConfig <= 1e-2"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-lshade-pbest-archive.v1"
+owner = "math-optimisation"
+script = "opt_lshade_pbest_archive.wls"
+golden = "opt_lshade_pbest_archive.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_lshade_pbest_archive"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 0.30
+tolerance = "L-SHADE current-to-pbest/1 archive union sampling and pbest selection <= 0.30 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-lshade-sizing.v1"
+owner = "math-optimisation"
+script = "opt_lshade_sizing.wls"
+golden = "opt_lshade_sizing.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_lshade_sizing"
+metric = "max_absolute_error"
+unit = "individuals"
+limit = 0.0
+tolerance = "L-SHADE LPSR and external archive sizing boundary regimes exact (0.0 individuals)"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-nonlinear-constraint-bounds.v1"
+owner = "math-optimisation"
+script = "opt_nonlinear_constraint_bounds.wls"
+golden = "opt_nonlinear_constraint_bounds.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_nonlinear_constraint_bounds"
+metric = "max_absolute_error"
+unit = "penalty"
+limit = 1e-9
+tolerance = "NonlinearConstraintHelper interval classification on huge finite bounds <= 1e-9"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-nsga3-asf.v1"
+owner = "math-optimisation"
+script = "opt_nsga3_asf.wls"
+golden = "opt_nsga3_asf.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_opt_nsga3_asf"
+metric = "max_absolute_error"
+unit = "ratio"
+limit = 0.05
+tolerance = "Deb & Jain NSGA-III ASF normalization and ZDT1 Pareto front <= 0.05"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.rir-multi-slope.v1"
+owner = "math-rir"
+script = "rir_multi_slope.wls"
+golden = "rir_multi_slope.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_rir_multi_slope"
+metric = "t60_relative_error"
+unit = "ratio"
+limit = 0.15
+tolerance = "estimate_multi_slope_decay truncated Schroeder EDC across scales <= 0.15 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.rir-ssir-edge-cases.v1"
+owner = "math-rir"
+script = "rir_ssir_edge_cases.wls"
+golden = "rir_ssir_edge_cases.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_rir_ssir_edge_cases"
+metric = "max_absolute_error"
+unit = "unitless"
+limit = 1e-3
+tolerance = "SSIR boundary regimes, B-format DOA, and Abel & Huang echo density <= 1e-3"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.rir-sti-direct.v1"
+owner = "math-rir"
+script = "rir_sti_direct.wls"
+golden = "rir_sti_direct.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_rir_sti_direct"
+metric = "max_absolute_error"
+unit = "STI"
+limit = 0.03
+tolerance = "IEC 60268-16:2020 direct-method STIPA and MissingBandEnergy rejection <= 0.03 STI"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-adamw-beta-edge.v1"
+owner = "math-autodiff"
+script = "ad_adamw_beta_edge.wls"
+golden = "ad_adamw_beta_edge.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_adamw_beta_edge"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-12
+tolerance = "AdamW boundary hyperparameters (beta1=1, beta2=1, eps=0 with zero grad) <= 1e-12 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.ad-peq-nonfinite.v1"
+owner = "math-autodiff"
+script = "ad_peq_nonfinite.wls"
+golden = "ad_peq_nonfinite.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_ad_peq_nonfinite"
+metric = "complex_response_relative_error"
+unit = "ratio"
+limit = 1e-9
+tolerance = "ParametricEq finite response/priors <= 1e-9 relative and non-finite Err rejection"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-hammerstein-ad2.v1"
+owner = "math-analog"
+script = "analog_hammerstein_ad2.wls"
+golden = "analog_hammerstein_ad2.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_hammerstein_ad2"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-6
+tolerance = "HammersteinModel (Adaa2) orders 1..=5 small-argument stability <= 1e-6 absolute"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.analog-hermite-extreme.v1"
+owner = "math-analog"
+script = "analog_hermite_extreme.wls"
+golden = "analog_hermite_extreme.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_analog_hermite_extreme"
+metric = "max_relative_error"
+unit = "ratio"
+limit = 1e-5
+tolerance = "HermiteAdaaProcessor ADAA1/ADAA2 on out-of-range (1e200) and boundary-straddling inputs <= 1e-5 relative"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.dsp-dynamics-nan-peak.v1"
+owner = "math-dsp"
+script = "dsp_dynamics_nan_peak.wls"
+golden = "dsp_dynamics_nan_peak.json"
+allowance_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+test = "wolfram_dsp_dynamics_nan_peak"
+metric = "max_absolute_error"
+unit = "amplitude"
+limit = 1e-6
+tolerance = "DynamicsCore Off sidechain filter and Peak detection NaN/Inf sanitization <= 1e-6 absolute"
+tier = "smoke"

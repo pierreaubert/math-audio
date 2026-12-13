@@ -2,7 +2,6 @@
 
 use crate::error::AutodiffError;
 use crate::module::{Scalar, fconst};
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use num_complex::Complex;
 
 pub(super) const fn validate_fft_config(nfft: usize, channels: usize) {
@@ -14,6 +13,30 @@ pub(super) const fn validate_fft_config(nfft: usize, channels: usize) {
 #[inline]
 pub(super) const fn is_packed_endpoint(nfft: usize, bin: usize) -> bool {
     bin == 0 || (nfft.is_multiple_of(2) && bin == nfft / 2)
+}
+
+/// Zero out floating-point trigonometric/rounding residuals in the imaginary
+/// part of packed real-FFT endpoints (DC and, for even `nfft`, Nyquist), while
+/// leaving genuinely non-real or non-finite values untouched so `realfft`
+/// rejects them.
+#[inline]
+pub(super) fn project_packed_endpoint_residuals<T: Scalar>(
+    nfft: usize,
+    spectrum: &mut [Complex<T>],
+) {
+    let eps_scale = fconst::<T>(4096.0) * T::epsilon();
+    let project_bin = |sample: &mut Complex<T>| {
+        if sample.re.is_finite() && sample.im.is_finite() {
+            let tol = eps_scale * sample.re.abs().max(T::one());
+            if sample.im.abs() <= tol {
+                sample.im = T::zero();
+            }
+        }
+    };
+    project_bin(&mut spectrum[0]);
+    if nfft.is_multiple_of(2) {
+        project_bin(&mut spectrum[nfft / 2]);
+    }
 }
 
 /// Weight a packed real-FFT bin before applying the unnormalised inverse FFT

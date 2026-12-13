@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.rir-multi-slope.v1","sample_rate_hz":1.6e4,"duration_s":3.0,"tau1_s":0.25,"amp1":0.65,"tau2_s":1.6,"amp2":0.3,"noise_amp":5.0e-2,"noise_floor_rate":1.6666666666666666e-2,"probe_times_s":[0.0,0.25,0.5,1.0,2.0],"probe_edc":[1.0,8.047744287252487e-2,4.566723096214211e-2,3.338668171394778e-2,1.6666676151812623e-2],"tiny_scale":1.0e-15}

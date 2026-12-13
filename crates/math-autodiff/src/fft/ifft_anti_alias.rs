@@ -4,10 +4,11 @@ use super::fft_scalar::FftScalar;
 use super::misc::irfft_adjoint_weight;
 use super::misc::is_packed_endpoint;
 use super::misc::output_shape_for;
+use super::misc::project_packed_endpoint_residuals;
 use super::misc::shape_to_batch_time_channels;
 use super::misc::validate_fft_config;
 use crate::error::AutodiffError;
-use crate::module::{DiffModule, fconst};
+use crate::module::{DiffModule, fconst, to_f64};
 use crate::tensor::DiffTensor;
 use ndarray::{ArrayD, IxDyn};
 use num_complex::Complex;
@@ -45,15 +46,14 @@ impl<T: FftScalar> IfftAntiAlias<T> {
         );
         // FftAntiAlias damps x[t] by gamma^t (gamma = 10^(-decay_db/(20*N)) <= 1).
         // IfftAntiAlias must undo that damping by multiplying by gamma^(-t).
-        let gamma = fconst::<T>(10.0)
-            .powf(-alias_decay_db.abs() / (fconst::<T>(20.0) * fconst::<T>(nfft as f64)));
-        let inv_gamma = T::one() / gamma;
+        // Evaluate each sample in f64 to avoid O(N) multiplicative ULP drift.
+        let decay_db = to_f64(alias_decay_db).abs();
+        let ln_gamma_f64 = -decay_db * std::f64::consts::LN_10 / (20.0 * nfft as f64);
+        let gamma = fconst::<T>(ln_gamma_f64.exp());
 
         let mut envelope = Vec::with_capacity(nfft);
-        let mut value = T::one();
-        for _ in 0..nfft {
-            envelope.push(value);
-            value *= inv_gamma;
+        for t in 0..nfft {
+            envelope.push(fconst::<T>((-ln_gamma_f64 * t as f64).exp()));
         }
 
         Self {
@@ -110,6 +110,7 @@ impl<T: FftScalar> DiffModule<T> for IfftAntiAlias<T> {
                         for bin in 0..self.n_bins() {
                             input_vec[bin] = input_3d[[b, bin, c]];
                         }
+                        project_packed_endpoint_residuals(self.nfft, input_vec);
                         c2r.process_with_scratch(input_vec, time, scratch)?;
                         for t in 0..self.nfft {
                             output[[b, t, c]] =

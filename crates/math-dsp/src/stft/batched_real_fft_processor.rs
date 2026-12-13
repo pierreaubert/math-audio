@@ -41,6 +41,10 @@ impl BatchedRealFftProcessor {
             channels > 0,
             "BatchedRealFftProcessor requires at least one channel"
         );
+        assert!(
+            fft_size > 0,
+            "BatchedRealFftProcessor: fft_size must be positive"
+        );
 
         let spectrum_size = fft_size / 2 + 1;
         let mut planner = RealFftPlanner::<f32>::new();

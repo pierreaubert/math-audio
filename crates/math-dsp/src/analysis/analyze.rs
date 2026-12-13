@@ -43,15 +43,54 @@ pub fn analyze_wav_buffer(
     if samples.is_empty() {
         return Err("Signal is empty".to_string());
     }
+    if sample_rate == 0 {
+        return Err("Sample rate must be greater than zero".to_string());
+    }
+    if samples.iter().any(|s| !s.is_finite()) {
+        return Err("Input samples contain non-finite values".to_string());
+    }
+    if !config.min_freq.is_finite()
+        || !config.max_freq.is_finite()
+        || config.min_freq <= 0.0
+        || config.max_freq <= config.min_freq
+    {
+        return Err("Invalid frequency range".to_string());
+    }
+    if !config.overlap.is_finite() {
+        return Err("Overlap must be finite".to_string());
+    }
 
-    // Determine FFT size
-    let fft_size = if config.single_fft {
+    // Determine FFT size. A symmetric Hann window of length <= 2 (or applied to
+    // <= 2 samples) is zero at sample 0 and cannot window a 1- or 2-sample
+    // buffer without zeroing it, so N <= 2 falls back to unwindowed single-FFT.
+    let use_single_fft = config.single_fft || samples.len() <= 2;
+    let fft_size = if use_single_fft {
         config
             .fft_size
-            .unwrap_or_else(|| wav_next_power_of_two(samples.len()))
+            .unwrap_or_else(|| wav_next_power_of_two(samples.len()).max(2))
     } else {
-        config.fft_size.unwrap_or(16384)
+        config.fft_size.unwrap_or_else(|| {
+            if samples.len() >= 16384 {
+                16384
+            } else {
+                (1_usize << samples.len().ilog2()).max(4)
+            }
+        })
     };
+
+    if config.single_fft {
+        if fft_size < 2 {
+            return Err(format!("Invalid single-FFT size {fft_size}: must be >= 2"));
+        }
+    } else if config.fft_size.is_some() || !use_single_fft {
+        if fft_size < 4 || !fft_size.is_multiple_of(2) {
+            return Err(format!(
+                "Invalid Welch FFT size {fft_size}: must be an even integer >= 4"
+            ));
+        }
+    } else if fft_size < 2 {
+        return Err(format!("Invalid FFT size {fft_size}: must be >= 2"));
+    }
 
     // Generate logarithmically spaced frequency points
     let log_freqs = generate_log_frequencies(config.num_points, config.min_freq, config.max_freq);
@@ -60,9 +99,10 @@ pub fn analyze_wav_buffer(
     // For the Welch path we write into thread-local reusable buffers so that
     // the full-size per-bin vectors are not allocated on every call.
     let num_bins = fft_size / 2;
-    let (mut interp_mag, interp_phase) = if config.single_fft {
+    let (mut interp_mag, interp_phase) = if use_single_fft {
+        let no_window = config.no_window || samples.len() <= 2;
         let (freqs, magnitudes_db, phases_deg) =
-            compute_single_fft_spectrum_internal(samples, sample_rate, fft_size, config.no_window)?;
+            compute_single_fft_spectrum_internal(samples, sample_rate, fft_size, no_window)?;
         (
             interpolate_log(&freqs, &magnitudes_db, &log_freqs),
             interpolate_log_phase(&freqs, &phases_deg, &log_freqs),
@@ -335,6 +375,17 @@ fn analyze_recording_at_lag(
     sweep_range: Option<(f32, f32)>,
     accepted_lag: Option<LagEstimate>,
 ) -> Result<AnalysisResult, String> {
+    if sample_rate == 0 {
+        return Err("Sample rate must be greater than zero".to_string());
+    }
+    if let Some(lag) = accepted_lag
+        && (!lag.confidence.is_finite()
+            || !lag.normalized_peak.is_finite()
+            || lag.peak_to_sidelobe_db.is_nan())
+    {
+        return Err("Invalid lag diagnostics".to_string());
+    }
+
     // Load recorded WAV
     log::debug!("[FFT Analysis] Loading recorded file: {:?}", recorded_path);
     let recorded = load_wav_mono(recorded_path)?;
@@ -352,6 +403,13 @@ fn analyze_recording_at_lag(
     }
     if reference_signal.is_empty() {
         return Err("Reference signal is empty!".to_string());
+    }
+    if recorded
+        .iter()
+        .chain(reference_signal)
+        .any(|sample| !sample.is_finite())
+    {
+        return Err("Input signals must contain only finite samples".to_string());
     }
 
     if let Some(sweep_range) = sweep_range {
@@ -488,7 +546,7 @@ fn analyze_recording_at_lag(
     // with a misaligned sweep) produce unreliable transfer functions — division by
     // near-zero gives spurious high-dB peaks. We skip bins where the reference
     // energy is more than 60 dB below the peak.
-    let ref_peak_mag_sq = ref_spectrum[..num_bins.min(ref_spectrum.len())]
+    let ref_peak_mag_sq = ref_spectrum[..(num_bins + 1).min(ref_spectrum.len())]
         .iter()
         .map(|c| c.norm_sqr())
         .fold(0.0_f32, |a, b| a.max(b));

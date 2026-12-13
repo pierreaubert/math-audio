@@ -69,7 +69,7 @@ where
     nsga(f, config)
 }
 
-pub(super) fn validate_config(config: &NsgaConfig) -> Result<()> {
+pub(super) fn effective_population_size(config: &NsgaConfig) -> Result<usize> {
     let n = config.bounds.len();
     if n == 0 {
         return Err(DEError::BoundsMismatch {
@@ -78,21 +78,64 @@ pub(super) fn validate_config(config: &NsgaConfig) -> Result<()> {
         });
     }
     for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(DEError::InvalidBounds {
                 index: i,
                 lower: *lo,
                 upper: *hi,
             });
         }
+        if !(hi - lo).is_finite() {
+            return Err(DEError::InvalidConfig {
+                message: format!("bound span at index {i} overflows finite f64"),
+            });
+        }
     }
-    if let Some(ref x0) = config.x0
-        && x0.len() != n
-    {
-        return Err(DEError::X0DimensionMismatch {
-            expected: n,
-            got: x0.len(),
+    if let Some(ref x0) = config.x0 {
+        if x0.len() != n {
+            return Err(DEError::X0DimensionMismatch {
+                expected: n,
+                got: x0.len(),
+            });
+        }
+        if x0.iter().any(|v| !v.is_finite()) {
+            return Err(DEError::InvalidConfig {
+                message: "initial guess x0 contains non-finite values".into(),
+            });
+        }
+    }
+    if !config.crossover_prob.is_finite() || !(0.0..=1.0).contains(&config.crossover_prob) {
+        return Err(DEError::InvalidCrossoverRate {
+            rate: config.crossover_prob,
         });
     }
-    Ok(())
+    if config
+        .mutation_prob
+        .is_some_and(|p| !p.is_finite() || !(0.0..=1.0).contains(&p))
+    {
+        return Err(DEError::InvalidConfig {
+            message: "mutation probability must be finite and in [0, 1]".into(),
+        });
+    }
+    if !config.eta_c.is_finite() || !config.eta_m.is_finite() {
+        return Err(DEError::InvalidConfig {
+            message: "distribution indices eta_c and eta_m must be finite".into(),
+        });
+    }
+    let pop_size = if config.population_size == 0 {
+        n.checked_mul(10)
+            .ok_or_else(|| DEError::InvalidConfig {
+                message: "population size overflow".into(),
+            })?
+            .max(40)
+    } else {
+        config.population_size
+    }
+    .max(4);
+    if config.maxeval < pop_size {
+        return Err(DEError::InvalidConfig {
+            message: "evaluation budget cannot initialize the full NSGA population".into(),
+        });
+    }
+    Ok(pop_size)
 }

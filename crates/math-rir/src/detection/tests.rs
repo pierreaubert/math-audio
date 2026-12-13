@@ -270,3 +270,69 @@ fn test_find_direct_sound_toa_empty_and_silent() {
     let rir = vec![0.0f32; 100];
     assert_eq!(find_direct_sound_toa(&rir, &config), None);
 }
+
+#[test]
+fn test_find_direct_sound_toa_scale_invariance_and_non_finite() {
+    let config = SsirConfig::new(48000.0);
+    let mut base = vec![0.0f32; 500];
+    base[120] = 1.0;
+    base[240] = 0.5;
+
+    for scale in [1e-25_f32, 1e-15, 1.0, 1e6, 1e15] {
+        let scaled: Vec<f32> = base.iter().map(|&x| x * scale).collect();
+        assert_eq!(
+            find_direct_sound_toa(&scaled, &config),
+            Some(120),
+            "scale {scale}"
+        );
+    }
+
+    // Constant signal has no transient peak
+    assert_eq!(find_direct_sound_toa(&[0.5f32; 100], &config), None);
+    // Single-sample and non-finite guards
+    assert_eq!(find_direct_sound_toa(&[1.0f32], &config), Some(0));
+    assert_eq!(
+        find_direct_sound_toa(&[0.0f32, f32::NAN, 1.0], &config),
+        None
+    );
+    assert_eq!(find_direct_sound_toa(&[f32::INFINITY, 0.5], &config), None);
+}
+
+#[test]
+fn test_detect_reflections_window_boundary_and_zero_ds_window() {
+    let mut rir = vec![0.0001f32; 2400];
+    rir[48] = 1.0;
+    // Rising ramp crossing LER window boundary at 288 (= 6 * 48)
+    rir[286] = 0.2;
+    rir[287] = 0.5;
+    rir[288] = 1.0;
+    // Peak beyond mixing_time (480 = 10ms) must not be detected
+    rir[500] = 0.9;
+
+    let config = SsirConfig {
+        sample_rate: 48000.0,
+        direct_sound_window_ms: (0.0, 0.0),
+        mixing_time_ms: Some(10.0), // 480 samples
+        toa_threshold_ms: 0.0,
+        ..SsirConfig::default()
+    };
+
+    let reflections = detect_reflections(&rir, 48, None, &config);
+    let toas: Vec<usize> = reflections.iter().map(|r| r.toa_sample).collect();
+    assert!(
+        !toas.contains(&48),
+        "direct sound must remain excluded: {toas:?}"
+    );
+    assert!(
+        !toas.contains(&287),
+        "rising ramp boundary sample 287 is not a peak: {toas:?}"
+    );
+    assert!(
+        toas.contains(&288),
+        "true peak at 288 must be detected: {toas:?}"
+    );
+    assert!(
+        !toas.contains(&500),
+        "reflection past mixing_time must not be detected: {toas:?}"
+    );
+}

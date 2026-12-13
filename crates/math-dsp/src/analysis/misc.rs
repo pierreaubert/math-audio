@@ -1,10 +1,9 @@
 /// Next power of two for wav analysis (capped at 1M)
 pub(super) fn wav_next_power_of_two(n: usize) -> usize {
-    let mut p = 1;
-    while p < n {
-        p *= 2;
+    if n == 0 {
+        return 1;
     }
-    p.min(1048576)
+    n.min(1_048_576).next_power_of_two()
 }
 
 /// Generate logarithmically spaced frequencies.
@@ -181,4 +180,28 @@ pub fn find_db_point(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_next_power_of_two_and_log_freqs_boundaries() {
+        assert_eq!(wav_next_power_of_two(0), 1);
+        assert_eq!(wav_next_power_of_two(1), 1);
+        assert_eq!(wav_next_power_of_two(2), 2);
+        assert_eq!(wav_next_power_of_two(3), 4);
+        assert_eq!(wav_next_power_of_two(2_000_000), 1_048_576);
+        assert_eq!(next_power_of_two(0), 1);
+
+        assert!(generate_log_frequencies(0, 20.0, 20_000.0).is_empty());
+        let f1 = generate_log_frequencies(1, 20.0, 20_000.0);
+        assert_eq!(f1.len(), 1);
+        assert!((f1[0] - (20.0_f32 * 20_000.0).sqrt()).abs() < 1e-2);
+
+        let unwrapped = unwrap_phase_deg(&[170.0, -170.0, -150.0]);
+        assert!((unwrapped[1] - 190.0).abs() < 1e-4);
+        assert!((unwrapped[2] - 210.0).abs() < 1e-4);
+    }
 }

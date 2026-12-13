@@ -149,17 +149,25 @@ pub fn compute_album_gain(tracks: &[(f64, u64, f64)]) -> Option<(f64, f64)> {
     let mut album_peak: f64 = 0.0;
 
     for &(peak, blocks, energy) in tracks {
-        total_blocks += blocks;
+        if !energy.is_finite() || energy < 0.0 {
+            return None;
+        }
+        total_blocks = total_blocks.saturating_add(blocks);
         total_energy += energy;
-        album_peak = album_peak.max(peak);
+        if peak.is_finite() {
+            album_peak = album_peak.max(peak);
+        }
     }
 
-    if total_blocks == 0 {
+    if total_blocks == 0 || !total_energy.is_finite() || total_energy <= 0.0 {
         return None;
     }
 
     let album_loudness = energy_to_loudness(total_energy / total_blocks as f64);
     let album_gain = REPLAYGAIN2_REFERENCE_LUFS - album_loudness;
+    if !album_gain.is_finite() {
+        return None;
+    }
 
     Some((album_gain, album_peak))
 }
@@ -178,36 +186,47 @@ pub fn compute_album_gain_pooled(tracks: &[(f64, Vec<f64>)]) -> Option<(f64, f64
         return None;
     }
 
+    // Pass 1: Absolute gate at -70 LUFS per ITU-R BS.1770-4.
+    let abs_gate_energy = 10.0_f64.powf((-70.0 + 0.691) / 10.0);
     let mut album_peak: f64 = 0.0;
     let mut sum: f64 = 0.0;
     let mut count: u64 = 0;
     for (peak, blocks) in tracks {
-        album_peak = album_peak.max(*peak);
-        sum += blocks.iter().sum::<f64>();
-        count += blocks.len() as u64;
+        if peak.is_finite() {
+            album_peak = album_peak.max(*peak);
+        }
+        for &e in blocks {
+            if e.is_finite() && e > abs_gate_energy {
+                sum += e;
+                count += 1;
+            }
+        }
     }
-    if count == 0 {
+    if count == 0 || !sum.is_finite() || sum <= 0.0 {
         return None;
     }
 
-    // One relative gate for the whole pool: pool mean - 10 LU.
-    let rel_gate_energy = (sum / count as f64) * 0.1;
+    // Pass 2: One relative gate for the whole pool: max(abs_gate, pool mean - 10 LU).
+    let rel_gate_energy = ((sum / count as f64) * 0.1).max(abs_gate_energy);
     let mut gated_sum: f64 = 0.0;
     let mut gated_count: u64 = 0;
     for (_, blocks) in tracks {
         for &e in blocks {
-            if e > rel_gate_energy {
+            if e.is_finite() && e > rel_gate_energy {
                 gated_sum += e;
                 gated_count += 1;
             }
         }
     }
-    if gated_count == 0 {
+    if gated_count == 0 || !gated_sum.is_finite() || gated_sum <= 0.0 {
         return None;
     }
 
     let album_loudness = energy_to_loudness(gated_sum / gated_count as f64);
     let album_gain = REPLAYGAIN2_REFERENCE_LUFS - album_loudness;
+    if !album_gain.is_finite() {
+        return None;
+    }
 
     Some((album_gain, album_peak))
 }

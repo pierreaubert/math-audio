@@ -11,6 +11,8 @@ pub struct RtpghiProcessor {
     pub(super) prev_log_mag: Vec<f64>,
     /// Previous frame phases (wrapped to (-pi, pi])
     pub(super) prev_phase: Vec<f64>,
+    /// Previous frame time-direction phase gradient
+    pub(super) prev_d_phase_time: Vec<f64>,
     /// Whether we have a previous frame
     pub(super) has_prev: bool,
     /// Relative log-magnitude tolerance: bins more than `log_mag_tol` below the
@@ -36,6 +38,8 @@ impl RtpghiProcessor {
     /// * `fft_size` - FFT size (must be power of 2)
     /// * `hop_size` - Hop size in samples
     pub fn new(fft_size: usize, hop_size: usize) -> Self {
+        assert!(fft_size > 0, "RtpghiProcessor: fft_size must be positive");
+        assert!(hop_size > 0, "RtpghiProcessor: hop_size must be positive");
         let spectrum_size = fft_size / 2 + 1;
 
         // Gamma of a Hann window approximated as Gaussian:
@@ -48,6 +52,7 @@ impl RtpghiProcessor {
             gamma,
             prev_log_mag: vec![f64::NEG_INFINITY; spectrum_size],
             prev_phase: vec![0.0; spectrum_size],
+            prev_d_phase_time: vec![0.0; spectrum_size],
             has_prev: false,
             // ln(1e-6): keep bins within 1e-6 (-120 dB) of the frame maximum
             log_mag_tol: -13.815_510_557_964_274,
@@ -57,7 +62,7 @@ impl RtpghiProcessor {
             scratch_integrated: vec![false; spectrum_size],
             scratch_d_phase_time: vec![0.0; spectrum_size],
             scratch_d_phase_freq: vec![0.0; spectrum_size],
-            scratch_heap: Vec::with_capacity(spectrum_size),
+            scratch_heap: Vec::with_capacity(2 * spectrum_size),
         }
     }
 
@@ -100,7 +105,7 @@ impl RtpghiProcessor {
 
         // Compute log-magnitudes
         for (i, &m) in magnitudes.iter().enumerate() {
-            log_mag[i] = if m > 0.0 {
+            log_mag[i] = if m.is_finite() && m > 0.0 {
                 (m as f64).ln()
             } else {
                 f64::NEG_INFINITY
@@ -120,18 +125,6 @@ impl RtpghiProcessor {
             *v = false;
         }
 
-        if !self.has_prev {
-            // First frame: use zero phase
-            self.prev_log_mag.copy_from_slice(log_mag);
-            self.prev_phase.copy_from_slice(phases);
-            self.prev_tol = tol;
-            self.has_prev = true;
-            for (out, &p) in phases_out.iter_mut().zip(phases.iter()) {
-                *out = p as f32;
-            }
-            return;
-        }
-
         // Phase gradient estimation via the Cauchy-Riemann relations for a
         // Gaussian-window STFT (LTFAT `comp_pghiphasegrad`):
         //   tgrad = omega_k * a + (a*M/gamma) * d(log|F|)/d(bin)
@@ -142,7 +135,6 @@ impl RtpghiProcessor {
         let m = self.fft_size as f64;
         let am_over_gamma = a * m / gamma;
         let gamma_over_am = gamma / (a * m);
-        let prev_tol = self.prev_tol;
 
         // Time-direction phase gradient: expected bin advance plus the
         // frequency-direction log-magnitude slope
@@ -158,22 +150,37 @@ impl RtpghiProcessor {
             d_phase_time[k] = expected_advance + time_grad;
         }
 
+        if !self.has_prev {
+            // First frame: use zero phase
+            self.prev_log_mag.copy_from_slice(log_mag);
+            self.prev_phase.copy_from_slice(phases);
+            self.prev_d_phase_time.copy_from_slice(d_phase_time);
+            self.prev_tol = tol;
+            self.has_prev = true;
+            for (out, &p) in phases_out.iter_mut().zip(phases.iter()) {
+                *out = p as f32;
+            }
+            return;
+        }
+
+        let time_tol = tol.max(self.prev_tol);
+
         // Frequency-direction phase gradient: minus the scaled time-direction
         // log-magnitude slope
         for k in 0..spectrum_size {
-            d_phase_freq[k] = if log_mag[k] > tol && self.prev_log_mag[k] > prev_tol {
+            d_phase_freq[k] = if log_mag[k] > tol && self.prev_log_mag[k] > time_tol {
                 -gamma_over_am * (log_mag[k] - self.prev_log_mag[k])
             } else {
                 0.0
             };
         }
 
-        // Dynamic max-heap frontier (Prusa & Holighaus 2017, Alg. 1):
-        // Seed bins with reliable time support (prev_log_mag > prev_tol), or
-        // the single loudest active bin after silence, then expand frequency
-        // neighbors dynamically by descending magnitude without allocating.
+        // Dynamic max-heap frontier (Prusa, Sondergaard, Rajmic 2017, Alg. 1):
+        // Seed time-step candidates keyed by prev_log_mag[k] (or the single loudest
+        // active bin after silence), and push newly integrated bins as frequency
+        // sources keyed by log_mag[k]. Each bin is integrated along whichever
+        // direction (time or frequency) has the highest-magnitude source.
         self.scratch_heap.clear();
-        let mut in_heap = vec![false; spectrum_size];
         let mut seeded_any = false;
         let mut loudest_bin: Option<(usize, f64)> = None;
         for (k, &mag) in log_mag.iter().enumerate() {
@@ -181,117 +188,84 @@ impl RtpghiProcessor {
                 if loudest_bin.is_none_or(|(_, best)| mag > best) {
                     loudest_bin = Some((k, mag));
                 }
-                if self.prev_log_mag[k] > prev_tol {
+                if self.prev_log_mag[k] > time_tol {
                     heap_push(
                         &mut self.scratch_heap,
                         HeapEntry {
-                            magnitude: mag,
+                            magnitude: self.prev_log_mag[k],
                             bin: k,
+                            is_freq_source: false,
                         },
                     );
-                    in_heap[k] = true;
                     seeded_any = true;
                 }
             }
         }
+
+        let wrap_pi = |x: f64| (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
+
         if !seeded_any && let Some((k, mag)) = loudest_bin {
+            phases[k] =
+                wrap_pi(self.prev_phase[k] + 0.5 * (self.prev_d_phase_time[k] + d_phase_time[k]));
+            integrated[k] = true;
             heap_push(
                 &mut self.scratch_heap,
                 HeapEntry {
                     magnitude: mag,
                     bin: k,
+                    is_freq_source: true,
                 },
             );
-            in_heap[k] = true;
         }
-
-        let wrap_pi = |x: f64| (x + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI;
 
         // Integrate phases dynamically from the max-heap frontier
         while let Some(entry) = heap_pop(&mut self.scratch_heap) {
             let k = entry.bin;
-            if integrated[k] {
-                continue;
-            }
-
-            let phase_from_time = wrap_pi(self.prev_phase[k] + d_phase_time[k]);
-
-            // Trapezoidal frequency-direction phase estimates (unbiased across
-            // the +/-pi cut regardless of phase_from_time).
-            let phase_from_freq_below = if k > 0 && integrated[k - 1] {
-                Some(wrap_pi(
-                    phases[k - 1] + 0.5 * (d_phase_freq[k - 1] + d_phase_freq[k]),
-                ))
-            } else {
-                None
-            };
-
-            let phase_from_freq_above = if k + 1 < spectrum_size && integrated[k + 1] {
-                Some(wrap_pi(
-                    phases[k + 1] - 0.5 * (d_phase_freq[k + 1] + d_phase_freq[k]),
-                ))
-            } else {
-                None
-            };
-
-            let has_time_support = self.prev_log_mag[k] > prev_tol;
-            let phase = match (phase_from_freq_below, phase_from_freq_above) {
-                (Some(below), Some(above)) => {
-                    // True circular midpoint along the shortest arc between below and above.
-                    let avg = wrap_pi(below + 0.5 * wrap_pi(above - below));
-                    if has_time_support {
-                        wrap_pi(phase_from_time + 0.5 * wrap_pi(avg - phase_from_time))
-                    } else {
-                        avg
-                    }
+            if !entry.is_freq_source {
+                if integrated[k] {
+                    continue;
                 }
-                (Some(below), None) => {
-                    if has_time_support {
-                        wrap_pi(phase_from_time + 0.5 * wrap_pi(below - phase_from_time))
-                    } else {
-                        below
-                    }
-                }
-                (None, Some(above)) => {
-                    if has_time_support {
-                        wrap_pi(phase_from_time + 0.5 * wrap_pi(above - phase_from_time))
-                    } else {
-                        above
-                    }
-                }
-                (None, None) => phase_from_time,
-            };
-
-            // Wrap to (-pi, pi]: keeps prev_phase bounded so the f64 -> f32
-            // output conversion does not accumulate quantization error on
-            // long-running streams.
-            phases[k] = wrap_pi(phase);
-            integrated[k] = true;
-
-            // Expand unintegrated active frequency neighbors into the frontier.
-            if k > 0 && !integrated[k - 1] && !in_heap[k - 1] && log_mag[k - 1] > tol {
+                // Trapezoidal time-direction phase integration
+                phases[k] = wrap_pi(
+                    self.prev_phase[k] + 0.5 * (self.prev_d_phase_time[k] + d_phase_time[k]),
+                );
+                integrated[k] = true;
                 heap_push(
                     &mut self.scratch_heap,
                     HeapEntry {
-                        magnitude: log_mag[k - 1],
-                        bin: k - 1,
+                        magnitude: log_mag[k],
+                        bin: k,
+                        is_freq_source: true,
                     },
                 );
-                in_heap[k - 1] = true;
-            }
-            if k + 1 < spectrum_size
-                && !integrated[k + 1]
-                && !in_heap[k + 1]
-                && log_mag[k + 1] > tol
-            {
-                heap_push(
-                    &mut self.scratch_heap,
-                    HeapEntry {
-                        magnitude: log_mag[k + 1],
-                        bin: k + 1,
-                    },
-                );
-                in_heap[k + 1] = true;
+            } else {
+                // Trapezoidal frequency-direction phase integration to neighbors
+                if k > 0 && !integrated[k - 1] && log_mag[k - 1] > tol {
+                    phases[k - 1] =
+                        wrap_pi(phases[k] - 0.5 * (d_phase_freq[k] + d_phase_freq[k - 1]));
+                    integrated[k - 1] = true;
+                    heap_push(
+                        &mut self.scratch_heap,
+                        HeapEntry {
+                            magnitude: log_mag[k - 1],
+                            bin: k - 1,
+                            is_freq_source: true,
+                        },
+                    );
+                }
+                if k + 1 < spectrum_size && !integrated[k + 1] && log_mag[k + 1] > tol {
+                    phases[k + 1] =
+                        wrap_pi(phases[k] + 0.5 * (d_phase_freq[k] + d_phase_freq[k + 1]));
+                    integrated[k + 1] = true;
+                    heap_push(
+                        &mut self.scratch_heap,
+                        HeapEntry {
+                            magnitude: log_mag[k + 1],
+                            bin: k + 1,
+                            is_freq_source: true,
+                        },
+                    );
+                }
             }
         }
 
@@ -305,6 +279,7 @@ impl RtpghiProcessor {
         // Store for next frame
         self.prev_log_mag.copy_from_slice(log_mag);
         self.prev_phase.copy_from_slice(phases);
+        self.prev_d_phase_time.copy_from_slice(d_phase_time);
         self.prev_tol = tol;
 
         // Write output
@@ -317,6 +292,7 @@ impl RtpghiProcessor {
     pub fn reset(&mut self) {
         self.prev_log_mag.fill(f64::NEG_INFINITY);
         self.prev_phase.fill(0.0);
+        self.prev_d_phase_time.fill(0.0);
         self.prev_tol = f64::NEG_INFINITY;
         self.has_prev = false;
     }
@@ -388,13 +364,20 @@ pub fn stretch_with_rtpghi(
     fft_size: usize,
     hop_size: usize,
 ) -> Vec<Vec<f32>> {
-    if magnitude_frames.is_empty() || stretch_factor <= 0.0 {
+    if magnitude_frames.is_empty() || !stretch_factor.is_finite() || stretch_factor <= 0.0 {
         return Vec::new();
     }
 
     let num_input_frames = magnitude_frames.len();
     let num_output_frames = (num_input_frames as f64 * stretch_factor).ceil() as usize;
     let spectrum_size = fft_size / 2 + 1;
+    for frame in magnitude_frames {
+        assert_eq!(
+            frame.len(),
+            spectrum_size,
+            "stretch_with_rtpghi: frame length must equal fft_size/2 + 1"
+        );
+    }
 
     // Reconstruct phases frame by frame, reusing the interpolation and phase
     // buffers instead of allocating per output frame.

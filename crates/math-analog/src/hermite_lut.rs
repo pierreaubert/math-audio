@@ -240,10 +240,9 @@ fn eval_hermite_grid(
 #[derive(Debug, Clone)]
 pub struct HermiteAdaaProcessor {
     x_prev: f64,
-    x_prev2: f64,
     ad1_prev: f64,
     ad2_prev: f64,
-    d1_prev: f64,
+    tail_prev: f64,
     initialized: bool,
 }
 
@@ -254,86 +253,314 @@ impl Default for HermiteAdaaProcessor {
 }
 
 impl HermiteAdaaProcessor {
-    const TOL: f64 = 1e-6;
+    /// Relative threshold below which 2-point Gauss-Legendre quadrature replaces
+    /// divided differences in ADAA1 to avoid close-sample cancellation.
+    const ADAA1_GL_TOL: f64 = 1e-4;
 
     #[must_use]
     pub const fn new() -> Self {
         Self {
             x_prev: 0.0,
-            x_prev2: 0.0,
             ad1_prev: 0.0,
             ad2_prev: 0.0,
-            d1_prev: 0.0,
+            tail_prev: 0.0,
             initialized: false,
         }
     }
 
     pub fn reset(&mut self) {
         self.x_prev = 0.0;
-        self.x_prev2 = 0.0;
         self.ad1_prev = 0.0;
         self.ad2_prev = 0.0;
-        self.d1_prev = 0.0;
+        self.tail_prev = 0.0;
         self.initialized = false;
+    }
+
+    #[inline]
+    fn clamped_antiderivatives(table: &HermiteAdaaTable, x: f64) -> (f64, f64) {
+        if x <= table.x_min {
+            (table.f1[0], table.f2[0])
+        } else if x >= table.x_max {
+            let last = table.n_intervals;
+            (table.f1[last], table.f2[last])
+        } else {
+            (table.eval_ad1(x), table.eval_ad2(x))
+        }
+    }
+
+    #[inline]
+    fn adaa1_interior(table: &HermiteAdaaTable, a: f64, ad1_a: f64, b: f64, ad1_b: f64) -> f64 {
+        let dx = b - a;
+        if dx == 0.0 {
+            return table.eval(a);
+        }
+        let scale = 1.0 + a.abs().max(b.abs());
+        if dx.abs() < Self::ADAA1_GL_TOL * scale {
+            // 2-point Gauss-Legendre on [a, b]: nodes 0.5 +/- 1/(2*sqrt(3)).
+            const GL2_T0: f64 = 0.5 - 0.288_675_134_594_812_87;
+            const GL2_T1: f64 = 0.5 + 0.288_675_134_594_812_87;
+            0.5 * (table.eval(a + GL2_T0 * dx) + table.eval(a + GL2_T1 * dx))
+        } else {
+            (ad1_b - ad1_a) / dx
+        }
+    }
+
+    #[inline]
+    fn adaa1_segment(table: &HermiteAdaaTable, a: f64, ad1_a: f64, b: f64, ad1_b: f64) -> f64 {
+        if a == b {
+            return table.eval(a);
+        }
+        if (a <= table.x_min && b <= table.x_min) || (a >= table.x_max && b >= table.x_max) {
+            return table.eval(0.5 * a + 0.5 * b);
+        }
+        if a >= table.x_min && a <= table.x_max && b >= table.x_min && b <= table.x_max {
+            return Self::adaa1_interior(table, a, ad1_a, b, ad1_b);
+        }
+
+        // Segment straddles x_min and/or x_max: integrate piecewise without
+        // evaluating quadratic extrapolation of F1 outside [x_min, x_max].
+        let half_span = 0.5 * b - 0.5 * a;
+        let mut pts = [(0.0_f64, a, ad1_a); 4];
+        let mut count = 1usize;
+        if a < b {
+            if a < table.x_min && table.x_min < b {
+                let t = ((0.5 * table.x_min - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_min, table.f1[0]);
+                count += 1;
+            }
+            if a < table.x_max && table.x_max < b {
+                let t = ((0.5 * table.x_max - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_max, table.f1[table.n_intervals]);
+                count += 1;
+            }
+        } else {
+            if b < table.x_max && table.x_max < a {
+                let t = ((0.5 * table.x_max - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_max, table.f1[table.n_intervals]);
+                count += 1;
+            }
+            if b < table.x_min && table.x_min < a {
+                let t = ((0.5 * table.x_min - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_min, table.f1[0]);
+                count += 1;
+            }
+        }
+        pts[count] = (1.0, b, ad1_b);
+        count += 1;
+
+        let mut acc = 0.0;
+        for idx in 0..(count - 1) {
+            let (t0, u, u_ad1) = pts[idx];
+            let (t1, v, v_ad1) = pts[idx + 1];
+            let dt = t1 - t0;
+            if dt <= 0.0 {
+                continue;
+            }
+            let piece_avg = if (u <= table.x_min && v <= table.x_min)
+                || (u >= table.x_max && v >= table.x_max)
+            {
+                table.eval(0.5 * u + 0.5 * v)
+            } else {
+                Self::adaa1_interior(table, u, u_ad1, v, v_ad1)
+            };
+            acc += dt * piece_avg;
+        }
+        acc
     }
 
     /// Process one sample with 1st-order ADAA (`0.5` samples group delay).
     #[inline]
     pub fn process_adaa1(&mut self, table: &HermiteAdaaTable, x: f64) -> f64 {
-        let ad1 = table.eval_ad1(x);
+        if !x.is_finite() {
+            return 0.0;
+        }
+        let f_x = table.eval(x);
+        if !f_x.is_finite() {
+            return 0.0;
+        }
+        let (ad1, _) = Self::clamped_antiderivatives(table, x);
         if !self.initialized {
             self.x_prev = x;
             self.ad1_prev = ad1;
             self.initialized = true;
-            return table.eval(x);
+            return f_x;
         }
-        let dx = x - self.x_prev;
-        let out = if dx.abs() < Self::TOL {
-            table.eval(0.5 * (x + self.x_prev))
-        } else {
-            (ad1 - self.ad1_prev) / dx
-        };
+        let out = Self::adaa1_segment(table, self.x_prev, self.ad1_prev, x, ad1);
+        if !out.is_finite() {
+            return 0.0;
+        }
         self.x_prev = x;
         self.ad1_prev = ad1;
         out
     }
 
-    /// Process one sample with continuous-time tent-kernel 2nd-order ADAA
-    /// (`1.0` sample group delay).
     #[inline]
-    pub fn process_adaa2(&mut self, table: &HermiteAdaaTable, x: f64) -> f64 {
-        let ad1 = table.eval_ad1(x);
-        let ad2 = table.eval_ad2(x);
-        if !self.initialized {
-            self.x_prev = x;
-            self.x_prev2 = x;
-            self.ad1_prev = ad1;
-            self.ad2_prev = ad2;
-            self.d1_prev = ad1;
-            self.initialized = true;
-            return table.eval(x);
+    fn tent_interior(
+        table: &HermiteAdaaTable,
+        a: f64,
+        ad1_a: f64,
+        ad2_a: f64,
+        b: f64,
+        ad1_b: f64,
+        ad2_b: f64,
+    ) -> (f64, f64) {
+        let delta = b - a;
+        if delta == 0.0 {
+            let half_f = 0.5 * table.eval(a);
+            return (half_f, half_f);
+        }
+        let scale = 1.0 + a.abs().max(b.abs());
+        let small_tol = (2.0 * table.dx).clamp(1e-3, 0.05).max(1e-3 * scale);
+        if delta.abs() < small_tol {
+            // 3-point Gauss-Legendre on [0, 1]: eliminates both 1/delta^2 cancellation
+            // and O(dx^3 / delta) spline-derivative mismatch between eval_ad2' and eval_ad1.
+            // Nodes t_k = 0.5 * (1 + xi_k), xi in {-sqrt(3/5), 0, +sqrt(3/5)};
+            // weights W = {5/18, 8/18, 5/18}.
+            const GL3_T0: f64 = 0.112_701_665_379_258_31;
+            const GL3_T2: f64 = 0.887_298_334_620_741_7;
+            const W_FAR: f64 = (5.0 / 18.0) * GL3_T0;
+            const W_MID: f64 = 4.0 / 18.0;
+            const W_NEAR: f64 = (5.0 / 18.0) * GL3_T2;
+
+            let f0 = table.eval(a + GL3_T0 * delta);
+            let f1 = table.eval(a + 0.5 * delta);
+            let f2 = table.eval(a + GL3_T2 * delta);
+            let lead = W_NEAR * f0 + W_MID * f1 + W_FAR * f2;
+            let tail = W_FAR * f0 + W_MID * f1 + W_NEAR * f2;
+            (lead, tail)
+        } else {
+            let inv_delta_sq = 1.0 / (delta * delta);
+            let d_ad2 = ad2_b - ad2_a;
+            let lead = (d_ad2 - ad1_a * delta) * inv_delta_sq;
+            let tail = (ad1_b * delta - d_ad2) * inv_delta_sq;
+            (lead, tail)
+        }
+    }
+
+    /// Leading-half tent integral `I^+(a, b) = \int_0^1 (1 - t) f(a + t(b - a)) dt`
+    /// and trailing-half tent integral `I^-(a, b) = \int_0^1 t f(a + t(b - a)) dt`.
+    #[inline]
+    fn segment_integrals(
+        table: &HermiteAdaaTable,
+        a: f64,
+        ad1_a: f64,
+        ad2_a: f64,
+        b: f64,
+        ad1_b: f64,
+        ad2_b: f64,
+    ) -> (f64, f64) {
+        if a == b {
+            let half_f = 0.5 * table.eval(a);
+            return (half_f, half_f);
+        }
+        if (a <= table.x_min && b <= table.x_min) || (a >= table.x_max && b >= table.x_max) {
+            // Outside [x_min, x_max], `table.eval` is linear, so 1-point moments are exact
+            // and overflow-safe even for huge endpoints like 1e200.
+            let lead = 0.5 * table.eval((2.0 / 3.0) * a + (1.0 / 3.0) * b);
+            let tail = 0.5 * table.eval((1.0 / 3.0) * a + (2.0 / 3.0) * b);
+            return (lead, tail);
+        }
+        if a >= table.x_min && a <= table.x_max && b >= table.x_min && b <= table.x_max {
+            return Self::tent_interior(table, a, ad1_a, ad2_a, b, ad1_b, ad2_b);
         }
 
-        let dx1 = x - self.x_prev;
-        let d1_curr = if dx1.abs() < Self::TOL {
-            table.eval_ad1(0.5 * (x + self.x_prev))
+        // Segment straddles x_min and/or x_max: decompose [0, 1] into linear
+        // tails and interior cubic-Hermite piece without calling eval_ad1/eval_ad2
+        // on huge out-of-range coordinates.
+        let half_span = 0.5 * b - 0.5 * a;
+        let last = table.n_intervals;
+        let mut pts = [(0.0_f64, a, ad1_a, ad2_a); 4];
+        let mut count = 1usize;
+        if a < b {
+            if a < table.x_min && table.x_min < b {
+                let t = ((0.5 * table.x_min - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_min, table.f1[0], table.f2[0]);
+                count += 1;
+            }
+            if a < table.x_max && table.x_max < b {
+                let t = ((0.5 * table.x_max - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_max, table.f1[last], table.f2[last]);
+                count += 1;
+            }
         } else {
-            (ad2 - self.ad2_prev) / dx1
-        };
+            if b < table.x_max && table.x_max < a {
+                let t = ((0.5 * table.x_max - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_max, table.f1[last], table.f2[last]);
+                count += 1;
+            }
+            if b < table.x_min && table.x_min < a {
+                let t = ((0.5 * table.x_min - 0.5 * a) / half_span).clamp(0.0, 1.0);
+                pts[count] = (t, table.x_min, table.f1[0], table.f2[0]);
+                count += 1;
+            }
+        }
+        pts[count] = (1.0, b, ad1_b, ad2_b);
+        count += 1;
 
-        let dx_outer = x - self.x_prev2;
-        let out = if dx_outer.abs() < Self::TOL {
-            let x_mid = 0.25 * (x + 2.0 * self.x_prev + self.x_prev2);
-            table.eval(x_mid)
-        } else {
-            2.0 * (d1_curr - self.d1_prev) / dx_outer
-        };
+        let mut lead = 0.0;
+        let mut tail = 0.0;
+        for idx in 0..(count - 1) {
+            let (t0, u, u_ad1, u_ad2) = pts[idx];
+            let (t1, v, v_ad1, v_ad2) = pts[idx + 1];
+            let dt = t1 - t0;
+            if dt <= 0.0 {
+                continue;
+            }
+            let (p_lead, p_tail) = if (u <= table.x_min && v <= table.x_min)
+                || (u >= table.x_max && v >= table.x_max)
+            {
+                (
+                    0.5 * table.eval((2.0 / 3.0) * u + (1.0 / 3.0) * v),
+                    0.5 * table.eval((1.0 / 3.0) * u + (2.0 / 3.0) * v),
+                )
+            } else {
+                Self::tent_interior(table, u, u_ad1, u_ad2, v, v_ad1, v_ad2)
+            };
+            lead += dt * ((1.0 - t0) * p_lead + (1.0 - t1) * p_tail);
+            tail += dt * (t0 * p_lead + t1 * p_tail);
+        }
+        (lead, tail)
+    }
 
-        self.x_prev2 = self.x_prev;
+    /// Process one sample with continuous-time tent-kernel 2nd-order ADAA
+    /// (`1.0` sample group delay, Parker et al. DAFx-16).
+    #[inline]
+    pub fn process_adaa2(&mut self, table: &HermiteAdaaTable, x: f64) -> f64 {
+        if !x.is_finite() {
+            return 0.0;
+        }
+        let f_x = table.eval(x);
+        if !f_x.is_finite() {
+            return 0.0;
+        }
+        let (ad1, ad2) = Self::clamped_antiderivatives(table, x);
+        if !self.initialized {
+            self.x_prev = x;
+            self.ad1_prev = ad1;
+            self.ad2_prev = ad2;
+            self.tail_prev = 0.5 * f_x;
+            self.initialized = true;
+            return f_x;
+        }
+
+        let (lead, next_tail) = Self::segment_integrals(
+            table,
+            self.x_prev,
+            self.ad1_prev,
+            self.ad2_prev,
+            x,
+            ad1,
+            ad2,
+        );
+        let out = self.tail_prev + lead;
+        if !out.is_finite() || !next_tail.is_finite() {
+            return 0.0;
+        }
+
         self.x_prev = x;
         self.ad1_prev = ad1;
         self.ad2_prev = ad2;
-        self.d1_prev = d1_curr;
+        self.tail_prev = next_tail;
         out
     }
 }

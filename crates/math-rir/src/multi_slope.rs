@@ -72,7 +72,12 @@ pub fn estimate_multi_slope_decay(
     sample_rate_hz: f64,
     config: &MultiSlopeConfig,
 ) -> MultiSlopeResult {
-    if rir.len() < 8 || sample_rate_hz <= 0.0 || config.grid_size == 0 {
+    if rir.len() < 8
+        || !sample_rate_hz.is_finite()
+        || sample_rate_hz <= 0.0
+        || config.grid_size == 0
+        || rir.iter().any(|s| !s.is_finite())
+    {
         return MultiSlopeResult {
             slopes: Vec::new(),
             noise_floor_rate: 0.0,
@@ -90,7 +95,7 @@ pub fn estimate_multi_slope_decay(
             peak_idx = i;
         }
     }
-    if peak_abs <= 1e-12 || peak_idx + 4 >= rir.len() {
+    if peak_abs == 0.0 || peak_idx + 4 >= rir.len() {
         return MultiSlopeResult {
             slopes: Vec::new(),
             noise_floor_rate: 0.0,
@@ -100,17 +105,18 @@ pub fn estimate_multi_slope_decay(
 
     let tail = &rir[peak_idx..];
     let n = tail.len();
+    let inv_peak = 1.0 / f64::from(peak_abs);
 
-    // Exact Schroeder backward cumulative energy.
+    // Exact Schroeder backward cumulative energy (normalized by peak so tiny scales don't underflow).
     let mut edc = vec![0.0_f64; n];
     let mut acc = 0.0_f64;
     for i in (0..n).rev() {
-        let s = f64::from(tail[i]);
+        let s = f64::from(tail[i]) * inv_peak;
         acc += s * s;
         edc[i] = acc;
     }
     let e0 = edc[0];
-    if e0 <= 1e-24 {
+    if !e0.is_finite() || e0 <= 0.0 {
         return MultiSlopeResult {
             slopes: Vec::new(),
             noise_floor_rate: 0.0,
@@ -121,8 +127,8 @@ pub fn estimate_multi_slope_decay(
         *v /= e0;
     }
 
-    // Subsample EDC to M time points.
-    let m = config.num_time_points.clamp(16, n);
+    // Subsample EDC to M time points (guard when n < 16).
+    let m = config.num_time_points.clamp(16.min(n), n);
     let mut times = Vec::with_capacity(m);
     let mut y = Vec::with_capacity(m);
     for i in 0..m {
@@ -135,8 +141,18 @@ pub fn estimate_multi_slope_decay(
     // Build log-spaced dictionary of G exponential decays + 1 linear noise ramp.
     let g = config.grid_size;
     let n_cols = g + 1;
-    let ln_min = config.min_t60_s.max(1e-3).ln();
-    let ln_max = config.max_t60_s.max(config.min_t60_s + 1e-3).ln();
+    let min_t60 = if config.min_t60_s.is_finite() {
+        config.min_t60_s.max(1e-3)
+    } else {
+        1e-3
+    };
+    let max_t60 = if config.max_t60_s.is_finite() {
+        config.max_t60_s.max(min_t60 + 1e-3)
+    } else {
+        (min_t60 + 1e-3).max(6.0)
+    };
+    let ln_min = min_t60.ln();
+    let ln_max = max_t60.ln();
     let mut t60_grid = Vec::with_capacity(g);
     for k in 0..g {
         let frac = if g > 1 {

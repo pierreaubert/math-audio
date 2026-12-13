@@ -164,6 +164,12 @@ impl BinauralLoudness {
         self.cum_true_peak[channel.index() as usize]
     }
 
+    /// Flush the true-peak FIR filter tail at the end of a finite buffer.
+    pub fn finish_true_peak(&mut self) {
+        self.ebur128.finish_true_peak();
+        self.refresh_cumulative_true_peak();
+    }
+
     /// Feed surround (multichannel) frames by downmixing through `downmix`
     /// to a binaural ear-signal pair, then accumulating BS.1770-4 statistics.
     ///

@@ -119,7 +119,7 @@ pub fn magnitude_mse_loss_backward<T: Scalar>(
     ndarray::azip!((g in &mut grad, p in &pred.data, t in &target.data) {
         let mag = p.norm();
         *g = if mag > T::zero() {
-            *p * (scale * (mag - t.norm()) / mag)
+            (*p / mag) * (scale * (mag - t.norm()))
         } else {
             Complex::new(T::zero(), T::zero())
         };
@@ -266,11 +266,26 @@ pub fn weighted_mse_loss<T: Scalar>(
     weights: &[T],
 ) -> Result<T, AutodiffError> {
     validate_loss_weights(pred, target, weights)?;
-    let total: T = weights.iter().copied().sum();
-    if total <= T::zero() {
+    let max_w = weights.iter().copied().fold(T::zero(), T::max);
+    if max_w <= T::zero() {
         return Err(AutodiffError::Message(
             "loss: weights must not all be zero".to_string(),
         ));
+    }
+    let total: T = weights.iter().copied().sum();
+    if !total.is_finite()
+        || !(fconst::<T>(2.0) / total).is_finite()
+        || max_w >= fconst::<T>(1e10)
+        || max_w <= fconst::<T>(1e-10)
+    {
+        let norm_total: T = weights.iter().map(|&w| w / max_w).sum();
+        return Ok(pred
+            .data
+            .iter()
+            .zip(target.data.iter())
+            .zip(weights.iter())
+            .map(|((p, t), &w)| ((w / max_w) / norm_total) * (p - t).norm_sqr())
+            .sum::<T>());
     }
     Ok(pred
         .data
@@ -295,14 +310,38 @@ pub fn weighted_mse_loss_backward<T: Scalar>(
     weights: &[T],
 ) -> Result<DiffTensor<T>, AutodiffError> {
     validate_loss_weights(pred, target, weights)?;
-    let total: T = weights.iter().copied().sum();
-    if total <= T::zero() {
+    let max_w = weights.iter().copied().fold(T::zero(), T::max);
+    if max_w <= T::zero() {
         return Err(AutodiffError::Message(
             "loss: weights must not all be zero".to_string(),
         ));
     }
-    let scale = fconst::<T>(2.0) / total;
+    let total: T = weights.iter().copied().sum();
+    let two = fconst::<T>(2.0);
     let mut grad = ndarray::ArrayD::<Complex<T>>::zeros(pred.data.raw_dim());
+    if !total.is_finite() || !(two / total).is_finite() {
+        let norm_total: T = weights.iter().map(|&w| w / max_w).sum();
+        if let (Some(g), Some(p), Some(t)) = (
+            grad.as_slice_mut(),
+            pred.data.as_slice(),
+            target.data.as_slice(),
+        ) {
+            for (i, gv) in g.iter_mut().enumerate() {
+                *gv = (p[i] - t[i]) * (two * ((weights[i] / max_w) / norm_total));
+            }
+        } else {
+            for (i, ((gv, p), t)) in grad
+                .iter_mut()
+                .zip(pred.data.iter())
+                .zip(target.data.iter())
+                .enumerate()
+            {
+                *gv = (*p - *t) * (two * ((weights[i] / max_w) / norm_total));
+            }
+        }
+        return Ok(DiffTensor::from_array(grad));
+    }
+    let scale = two / total;
     // Index weights directly instead of cloning them into a temporary array.
     if let (Some(g), Some(p), Some(t)) = (
         grad.as_slice_mut(),
@@ -421,6 +460,54 @@ pub fn erb_weighted_loss_backward<T: Scalar>(
     weighted_mse_loss_backward(pred, target, &weights)
 }
 
+fn scaled_diff_and_target_norms<T: Scalar>(
+    pred: &DiffTensor<T>,
+    target: &DiffTensor<T>,
+    eps: T,
+) -> (T, T) {
+    let mut max_diff = T::zero();
+    let mut max_target = T::zero();
+    for (p, t) in pred.data.iter().zip(target.data.iter()) {
+        let pm = p.norm();
+        let tm = t.norm();
+        let d = (pm - tm).abs();
+        if d > max_diff {
+            max_diff = d;
+        }
+        if tm > max_target {
+            max_target = tm;
+        }
+    }
+    let num = if max_diff > T::zero() {
+        let sum_sq: T = pred
+            .data
+            .iter()
+            .zip(target.data.iter())
+            .map(|(p, t)| {
+                let scaled = (p.norm() - t.norm()) / max_diff;
+                scaled * scaled
+            })
+            .sum();
+        max_diff * sum_sq.sqrt()
+    } else {
+        T::zero()
+    };
+    let den_norm = if max_target > T::zero() {
+        let sum_sq: T = target
+            .data
+            .iter()
+            .map(|t| {
+                let scaled = t.norm() / max_target;
+                scaled * scaled
+            })
+            .sum();
+        max_target * sum_sq.sqrt()
+    } else {
+        T::zero()
+    };
+    (num, den_norm.max(eps))
+}
+
 /// Spectral convergence loss between magnitude spectra.
 ///
 /// `L = || |pred| - |target| ||_2 / max(||target||_2, eps)`.
@@ -440,17 +527,8 @@ pub fn spectral_convergence_loss<T: Scalar>(
             "loss: eps must be positive and finite".to_string(),
         ));
     }
-    let num_sq: T = pred
-        .data
-        .iter()
-        .zip(target.data.iter())
-        .map(|(p, t)| {
-            let diff = p.norm() - t.norm();
-            diff * diff
-        })
-        .sum();
-    let den_sq: T = target.data.iter().map(Complex::norm_sqr).sum();
-    Ok(num_sq.sqrt() / den_sq.sqrt().max(eps))
+    let (num, den) = scaled_diff_and_target_norms(pred, target, eps);
+    Ok(num / den)
 }
 
 /// Gradient of [`spectral_convergence_loss`] with respect to `pred`.
@@ -472,18 +550,7 @@ pub fn spectral_convergence_loss_backward<T: Scalar>(
             "loss: eps must be positive and finite".to_string(),
         ));
     }
-    let num_sq: T = pred
-        .data
-        .iter()
-        .zip(target.data.iter())
-        .map(|(p, t)| {
-            let diff = p.norm() - t.norm();
-            diff * diff
-        })
-        .sum();
-    let den_sq: T = target.data.iter().map(Complex::norm_sqr).sum();
-    let num = num_sq.sqrt();
-    let den = den_sq.sqrt().max(eps);
+    let (num, den) = scaled_diff_and_target_norms(pred, target, eps);
     let mut grad = ndarray::ArrayD::<Complex<T>>::zeros(pred.data.raw_dim());
     if num > T::zero() {
         ndarray::azip!((g in &mut grad, p in &pred.data, t in &target.data) {
@@ -584,7 +651,7 @@ fn validate_spectral_scales<T: Scalar>(
 
 fn spectral_axis_dims(shape: &[usize]) -> (usize, usize, usize) {
     match shape.len() {
-        0 => (1, 0, 1),
+        0 => (1, 1, 1),
         1 => (1, shape[0], 1),
         2 => (1, shape[0], shape[1]),
         _ => (shape[0], shape[1], shape[2..].iter().product()),

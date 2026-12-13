@@ -22,6 +22,7 @@ pub struct RealFftProcessor {
 impl RealFftProcessor {
     /// Create a forward-only FFT processor (no inverse).
     pub fn new_forward_only(fft_size: usize) -> Self {
+        assert!(fft_size > 0, "RealFftProcessor: fft_size must be positive");
         let spectrum_size = fft_size / 2 + 1;
         let mut planner = RealFftPlanner::<f32>::new();
         let fft_forward = planner.plan_fft_forward(fft_size);
@@ -42,6 +43,7 @@ impl RealFftProcessor {
     /// Create a bidirectional FFT processor (forward + inverse).
     #[allow(dead_code)]
     pub fn new_bidirectional(fft_size: usize) -> Self {
+        assert!(fft_size > 0, "RealFftProcessor: fft_size must be positive");
         let spectrum_size = fft_size / 2 + 1;
         let mut planner = RealFftPlanner::<f32>::new();
         let fft_forward = planner.plan_fft_forward(fft_size);

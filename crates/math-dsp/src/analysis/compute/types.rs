@@ -75,9 +75,8 @@ pub fn display_spectrogram(
     if !peak_db.is_finite() {
         return None;
     }
-    let floor_db = peak_db - dynamic_range_db;
     for cell in &mut cells {
-        *cell = ((*cell - floor_db) / dynamic_range_db).clamp(0.0, 1.0);
+        *cell = (1.0 + (*cell - peak_db) / dynamic_range_db).clamp(0.0, 1.0);
     }
     Some(DisplaySpectrogram { cols, rows, cells })
 }

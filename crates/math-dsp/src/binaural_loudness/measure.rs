@@ -10,6 +10,7 @@ pub fn measure_binaural(
 ) -> Result<BinauralLoudnessResult, String> {
     let mut meter = BinauralLoudness::new(sample_rate)?;
     meter.add_interleaved_f32(samples_interleaved)?;
+    meter.finish_true_peak();
     meter.snapshot()
 }
 
@@ -25,5 +26,6 @@ pub fn measure_binaural_from_surround(
 ) -> Result<BinauralLoudnessResult, String> {
     let mut meter = BinauralLoudness::new(sample_rate)?;
     meter.add_surround_f32(samples_interleaved, downmix)?;
+    meter.finish_true_peak();
     meter.snapshot()
 }

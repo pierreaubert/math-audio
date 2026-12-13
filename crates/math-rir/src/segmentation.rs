@@ -34,9 +34,11 @@ pub(crate) fn build_segments(
     let ds_energy = (rir[direct_sound_toa] as f64).powi(2);
     events.push((direct_sound_toa, ds_energy, direct_sound_doa, true));
 
-    // Early reflections
+    // Early reflections (must arrive after direct sound and inside RIR bounds)
     for r in reflections {
-        events.push((r.toa_sample, r.peak_energy, r.doa, false));
+        if r.toa_sample > direct_sound_toa && r.toa_sample < rir.len() {
+            events.push((r.toa_sample, r.peak_energy, r.doa, false));
+        }
     }
 
     // Compute onsets for each event
@@ -45,11 +47,16 @@ pub(crate) fn build_segments(
     // The RIR starts at sample 0
     onsets.push(0);
 
-    // For each reflection (skip direct sound — its onset is 0), find the onset
+    // For each reflection (skip direct sound — its onset is 0), find the onset,
+    // bounding search after the previous event's TOA so an earlier peak cannot
+    // pull the onset before its predecessor's arrival.
     onsets.extend(
-        events[1..]
-            .par_iter()
-            .map(|event| find_onset(rir, event.0, onset_window))
+        (1..events.len())
+            .into_par_iter()
+            .map(|idx| {
+                let min_onset = events[idx - 1].0.saturating_add(1);
+                find_onset_after(rir, events[idx].0, onset_window, min_onset)
+            })
             .collect::<Vec<_>>(),
     );
 
@@ -57,17 +64,19 @@ pub(crate) fn build_segments(
     let mut refined_onsets: Vec<usize> = vec![onsets[0]];
     let mut refined_events: Vec<usize> = vec![0]; // indices into events
 
-    for (i, &onset) in onsets.iter().enumerate().skip(1) {
+    for (i, &raw_onset) in onsets.iter().enumerate().skip(1) {
         let prev_onset = *refined_onsets.last().unwrap();
+        let prev_toa = events[*refined_events.last().unwrap()].0;
+        let onset = raw_onset.max(prev_toa.saturating_add(1)).min(events[i].0);
         let duration = onset.saturating_sub(prev_onset);
 
         // Direct sound (event index 0) is always kept; only reflections are subject to merging
-        if i > 0 && duration < min_segment {
+        if duration < min_segment {
             // Too short: merge with predecessor (skip this onset)
             continue;
         }
 
-        refined_onsets.push(onsets[i]);
+        refined_onsets.push(onset);
         refined_events.push(i);
     }
 
@@ -81,15 +90,14 @@ pub(crate) fn build_segments(
 
         let onset_sample = refined_onsets[seg_idx];
 
-        // End sample: next segment's onset, or mixing_time + final_segment for the last
+        // End sample: next segment's onset, or mixing_time + final_segment for the last.
+        // Guarantee toa < end_sample (within rir.len()) even for pre-delayed direct sound.
         let end_sample = if seg_idx + 1 < num_segments {
             refined_onsets[seg_idx + 1]
         } else {
-            // Last segment: extend by final_segment_ms past the last onset,
-            // capped by mixing_time + final_segment while guaranteeing end >= onset.
-            (onset_sample + final_segment)
-                .min(mixing_time_samples + final_segment)
-                .max(onset_sample)
+            toa.saturating_add(final_segment)
+                .min(mixing_time_samples.saturating_add(final_segment))
+                .max(toa.saturating_add(1))
                 .min(rir.len())
         };
 
@@ -112,8 +120,13 @@ pub(crate) fn build_segments(
 /// sample in `[toa - window, toa]` whose energy reaches 10% of the TOA peak.
 /// This is intentionally conservative for hard RIR transients and is not a
 /// full Defrance noise-floor-relative onset detector.
+#[cfg(test)]
 fn find_onset(rir: &[f32], toa: usize, onset_window: usize) -> usize {
-    let start = toa.saturating_sub(onset_window);
+    find_onset_after(rir, toa, onset_window, 0)
+}
+
+fn find_onset_after(rir: &[f32], toa: usize, onset_window: usize, min_onset: usize) -> usize {
+    let start = toa.saturating_sub(onset_window).max(min_onset);
     if start >= toa || toa >= rir.len() {
         return toa;
     }
@@ -129,7 +142,7 @@ fn find_onset(rir: &[f32], toa: usize, onset_window: usize) -> usize {
 
     // The peak energy is at the TOA (end of window)
     let peak_energy = *window.last().unwrap();
-    if peak_energy < 1e-20 {
+    if !peak_energy.is_finite() || peak_energy <= 1e-60 {
         return toa;
     }
 
@@ -403,5 +416,64 @@ mod tests {
             .min(config.mixing_time_samples() + config.final_segment_samples())
             .min(rir.len());
         assert_eq!(last.end_sample, expected_max);
+    }
+
+    #[test]
+    fn test_build_segments_predelayed_anechoic_and_overlapping_onset() {
+        // Pre-delayed anechoic direct sound at sample 240 with final_segment = 96
+        let mut anechoic = vec![0.0f32; 4800];
+        anechoic[240] = 1.0;
+        let cfg = SsirConfig {
+            sample_rate: 48000.0,
+            mixing_time_ms: Some(40.0),
+            final_segment_ms: 2.0,
+            ..SsirConfig::default()
+        };
+        let segs = build_segments(&anechoic, 240, None, &[], cfg.mixing_time_samples(), &cfg);
+        assert_eq!(segs.len(), 1);
+        assert!(
+            segs[0].toa_sample >= segs[0].onset_sample && segs[0].toa_sample < segs[0].end_sample
+        );
+
+        // Two close reflections where r2's onset window covers r1's peak:
+        // r2's onset must not precede r1's TOA.
+        let mut rir = vec![0.0f32; 2400];
+        rir[48] = 1.0;
+        rir[288] = 0.9;
+        rir[310] = 0.4;
+        let reflections = vec![
+            DetectedReflection {
+                toa_sample: 288,
+                peak_energy: 0.81,
+                doa: None,
+            },
+            DetectedReflection {
+                toa_sample: 310,
+                peak_energy: 0.16,
+                doa: None,
+            },
+        ];
+        let cfg_close = SsirConfig {
+            sample_rate: 48000.0,
+            min_segment_ms: 0.0,
+            onset_window_ms: 1.0, // 48 samples -> 310 - 48 = 262 < 288
+            mixing_time_ms: Some(40.0),
+            ..SsirConfig::default()
+        };
+        let segs = build_segments(
+            &rir,
+            48,
+            None,
+            &reflections,
+            cfg_close.mixing_time_samples(),
+            &cfg_close,
+        );
+        assert_eq!(segs.len(), 3);
+        for seg in &segs {
+            assert!(
+                seg.toa_sample >= seg.onset_sample && seg.toa_sample < seg.end_sample,
+                "invalid bounds: {seg:?}"
+            );
+        }
     }
 }

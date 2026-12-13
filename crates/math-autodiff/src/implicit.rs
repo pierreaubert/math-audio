@@ -34,6 +34,9 @@ pub fn implicit_root_1d_vjp<T: Scalar>(
         grad_theta_out.len(),
         "implicit_root_1d_vjp: parameter slice length mismatch"
     );
+    if df_dv == T::zero() || !df_dv.is_finite() {
+        return T::zero();
+    }
     let lambda = grad_v / df_dv;
     for (g, &df_dp) in grad_theta_out.iter_mut().zip(df_dtheta.iter()) {
         *g -= lambda * df_dp;
@@ -84,7 +87,7 @@ pub fn implicit_root_nd_vjp<T: Scalar, const N: usize>(
                 pivot_row = row;
             }
         }
-        if max_abs <= fconst::<T>(1e-18) {
+        if !max_abs.is_finite() || max_abs <= fconst::<T>(1e-18) {
             return None;
         }
         if pivot_row != col {
@@ -183,25 +186,54 @@ pub fn diode_clipper_forward(
         s_hist.push(state);
         let rhs = g_r * un + state;
 
-        // Damped Newton solve for F(v) = g_lin * v + 2*Is*sinh(v/vt) - rhs = 0.
-        let mut v = v_prev;
-        for _ in 0..32 {
-            let arg = (v * inv_vt).clamp(-40.0, 40.0);
-            let e = arg.exp();
-            let inv_e = 1.0 / e;
-            let sinh_v = 0.5 * (e - inv_e);
-            let cosh_v = f64::midpoint(e, inv_e);
-            let f = g_lin * v + 2.0 * params.i_sat * sinh_v - rhs;
-            if f.abs() < 1e-13 {
-                break;
+        // Safeguarded Newton-bisection for F(v) = g_lin * v + 2*Is*sinh(v/vt) - rhs = 0.
+        let v = if params.i_sat == 0.0 {
+            rhs / g_lin
+        } else {
+            let lin_bound = rhs.abs() / g_lin;
+            let diode_bound = params.eta_vt * (rhs.abs() / (2.0 * params.i_sat)).asinh();
+            let bound = lin_bound.min(diode_bound);
+            let (mut lo, mut hi) = if rhs >= 0.0 {
+                (0.0_f64, bound)
+            } else {
+                (-bound, 0.0_f64)
+            };
+            let mut v = if v_prev > lo && v_prev < hi {
+                v_prev
+            } else {
+                f64::midpoint(lo, hi)
+            };
+            let tol = 1e-13 * (1.0 + rhs.abs());
+            for _ in 0..64 {
+                let arg = (v * inv_vt).clamp(-500.0, 500.0);
+                let e = arg.exp();
+                let inv_e = 1.0 / e;
+                let sinh_v = 0.5 * (e - inv_e);
+                let cosh_v = f64::midpoint(e, inv_e);
+                let f = g_lin * v + 2.0 * params.i_sat * sinh_v - rhs;
+                if f.abs() <= tol || (hi - lo) <= 1e-14 * (1.0 + v.abs()) {
+                    break;
+                }
+                if f < 0.0 {
+                    lo = v;
+                } else {
+                    hi = v;
+                }
+                let df = g_lin + 2.0 * params.i_sat * inv_vt * cosh_v;
+                let next = v - f / df;
+                let v_next = if next > lo && next < hi {
+                    next
+                } else {
+                    f64::midpoint(lo, hi)
+                };
+                if (v_next - v).abs() <= 1e-14 * (1.0 + v.abs()) {
+                    v = v_next;
+                    break;
+                }
+                v = v_next;
             }
-            let df = g_lin + 2.0 * params.i_sat * inv_vt * cosh_v;
-            let step = (f / df).clamp(-0.5, 0.5);
-            v -= step;
-            if step.abs() < 1e-13 {
-                break;
-            }
-        }
+            v
+        };
 
         v_out.push(v);
         v_prev = v;
@@ -256,7 +288,7 @@ pub fn diode_clipper_backward(
         let total_gv = grad_v_out[i] + 2.0 * g_c * grad_s_next;
         grad_theta[1] += 2.0 * dg_c_dc * v * grad_s_next;
 
-        let arg = (v * inv_vt).clamp(-40.0, 40.0);
+        let arg = (v * inv_vt).clamp(-500.0, 500.0);
         let e = arg.exp();
         let inv_e = 1.0 / e;
         let sinh_v = 0.5 * (e - inv_e);

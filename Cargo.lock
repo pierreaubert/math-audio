@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "math-qa"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "math-analog",
  "math-autodiff",
@@ -1183,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "math-rir"
-version = "0.6.17"
+version = "0.6.18"
 dependencies = [
  "criterion",
  "math-iir-fir",

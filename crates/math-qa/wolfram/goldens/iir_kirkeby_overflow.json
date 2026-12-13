@@ -1,0 +1,1 @@
+{"schema_version":1,"case":"math-qa.iir-kirkeby-overflow.v1","huge_diff_db":1.0e4,"expected_huge_center_tap":0.1000000000000000,"plus_20_db_center_tap":0.1000000000000000,"minus_15_db_center_tap":4.498730601522793,"minus_30_db_center_tap":3.550849160948231}

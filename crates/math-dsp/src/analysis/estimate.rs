@@ -11,6 +11,7 @@ use rustfft::num_complex::Complex;
 
 const MIN_NORMALIZED_LAG_PEAK: f32 = 0.15;
 const MIN_LAG_CONFIDENCE: f32 = 0.05;
+const MIN_LAG_ENERGY: f64 = 1e-30;
 
 /// Estimate lag between reference and recorded signals using cross-correlation
 ///
@@ -41,18 +42,32 @@ pub fn estimate_lag_with_confidence(
         return Err("Reference and recorded signals must contain only finite samples".to_string());
     }
 
+    let ref_scale: f64 = reference
+        .iter()
+        .map(|&sample| f64::from(sample).abs())
+        .fold(0.0_f64, f64::max);
+    let rec_scale: f64 = recorded
+        .iter()
+        .map(|&sample| f64::from(sample).abs())
+        .fold(0.0_f64, f64::max);
+    if ref_scale == 0.0 || rec_scale == 0.0 {
+        return Err("Unable to estimate lag: one signal has no energy".to_string());
+    }
+
     // Zero-pad to avoid circular correlation artifacts
     let fft_size = next_power_of_two(reference.len() + recorded.len() - 1);
 
     // Correlation must use the original samples. Applying a window changes the
     // matched signal and can erase events at the buffer boundaries.
+    // Normalize inputs by their max_abs in f64 before f32 FFT so extreme
+    // scales (1e-30..1e30) cannot overflow or underflow during correlation.
     let mut ref_fft = vec![Complex::new(0.0_f32, 0.0_f32); fft_size];
     let mut rec_fft = vec![Complex::new(0.0_f32, 0.0_f32); fft_size];
     for (dst, &sample) in ref_fft.iter_mut().zip(reference) {
-        dst.re = sample;
+        dst.re = (f64::from(sample) / ref_scale) as f32;
     }
     for (dst, &sample) in rec_fft.iter_mut().zip(recorded) {
-        dst.re = sample;
+        dst.re = (f64::from(sample) / rec_scale) as f32;
     }
     let fft = plan_fft_forward(fft_size);
     fft.process(&mut ref_fft);
@@ -78,13 +93,19 @@ pub fn estimate_lag_with_confidence(
 
     let reference_energy: f64 = reference
         .iter()
-        .map(|sample| f64::from(*sample) * f64::from(*sample))
+        .map(|&sample| {
+            let scaled = f64::from(sample) / ref_scale;
+            scaled * scaled
+        })
         .sum();
     let recorded_energy: f64 = recorded
         .iter()
-        .map(|sample| f64::from(*sample) * f64::from(*sample))
+        .map(|&sample| {
+            let scaled = f64::from(sample) / rec_scale;
+            scaled * scaled
+        })
         .sum();
-    if reference_energy <= f64::EPSILON || recorded_energy <= f64::EPSILON {
+    if reference_energy <= MIN_LAG_ENERGY || recorded_energy <= MIN_LAG_ENERGY {
         return Err("Unable to estimate lag: one signal has no energy".to_string());
     }
 
@@ -98,14 +119,14 @@ pub fn estimate_lag_with_confidence(
     // inflating the normalized correlation past 1.0 (clamped to exactly
     // 1.000) and false-locking onto silence instead of the true peak.
     let mut reference_prefix = vec![0.0_f64; reference.len() + 1];
-    for (index, sample) in reference.iter().enumerate() {
-        reference_prefix[index + 1] =
-            reference_prefix[index] + f64::from(*sample) * f64::from(*sample);
+    for (index, &sample) in reference.iter().enumerate() {
+        let scaled = f64::from(sample) / ref_scale;
+        reference_prefix[index + 1] = reference_prefix[index] + scaled * scaled;
     }
     let mut recorded_prefix = vec![0.0_f64; recorded.len() + 1];
-    for (index, sample) in recorded.iter().enumerate() {
-        recorded_prefix[index + 1] =
-            recorded_prefix[index] + f64::from(*sample) * f64::from(*sample);
+    for (index, &sample) in recorded.iter().enumerate() {
+        let scaled = f64::from(sample) / rec_scale;
+        recorded_prefix[index + 1] = recorded_prefix[index] + scaled * scaled;
     }
     let min_lag = -(reference.len() as isize - 1);
     let max_lag = recorded.len() as isize - 1;
@@ -134,7 +155,7 @@ pub fn estimate_lag_with_confidence(
         let ref_energy =
             reference_prefix[reference_start + length] - reference_prefix[reference_start];
         let rec_energy = recorded_prefix[recorded_start + length] - recorded_prefix[recorded_start];
-        if ref_energy <= f64::EPSILON || rec_energy <= f64::EPSILON {
+        if ref_energy <= MIN_LAG_ENERGY || rec_energy <= MIN_LAG_ENERGY {
             continue;
         }
         if length < min_overlap {

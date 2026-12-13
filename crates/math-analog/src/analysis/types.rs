@@ -238,13 +238,15 @@ pub fn compare_alias_reference(
     let mut base_energy = 0.0_f64;
     let mut reference_energy = 0.0_f64;
     let mut error_energy = 0.0_f64;
-    let mut error_peak = 0.0_f32;
+    let mut error_peak = 0.0_f64;
     for (&base, &reference) in base_rate_samples.iter().zip(&reference) {
-        base_energy += f64::from(base) * f64::from(base);
-        reference_energy += f64::from(reference) * f64::from(reference);
-        let error = (base - reference).abs();
+        let base_f64 = f64::from(base);
+        let ref_f64 = f64::from(reference);
+        base_energy += base_f64 * base_f64;
+        reference_energy += ref_f64 * ref_f64;
+        let error = (base_f64 - ref_f64).abs();
         error_peak = error_peak.max(error);
-        error_energy += f64::from(error) * f64::from(error);
+        error_energy += error * error;
     }
     let length = base_rate_samples.len() as f64;
     let base_rms = (base_energy / length).sqrt() as f32;
@@ -264,7 +266,7 @@ pub fn compare_alias_reference(
         base_rms,
         reference_rms,
         error_rms,
-        error_peak,
+        error_peak: error_peak as f32,
         error_level_db,
     })
 }
@@ -287,7 +289,10 @@ pub fn generate_log_chirp(spec: LogChirpSpec) -> Result<Vec<f32>, SpectralError>
     if spec.sample_rate == 0 {
         return Err(SpectralError::InvalidChirpParameter("sample rate"));
     }
-    if !spec.duration_seconds.is_finite() || spec.duration_seconds <= 0.0 {
+    if !spec.duration_seconds.is_finite()
+        || spec.duration_seconds <= 0.0
+        || (spec.duration_seconds * spec.sample_rate as f32).round() < 1.0
+    {
         return Err(SpectralError::InvalidChirpParameter("duration"));
     }
     if !spec.amplitude.is_finite() {
@@ -335,7 +340,7 @@ pub fn deconvolve_log_chirp(
     }
     let frequency_response = deconvolve_sweep(recording, stimulus, sample_rate)
         .map_err(SpectralError::ChirpDeconvolution)?;
-    let fft_size = (frequency_response.len() - 1) * 2;
+    let fft_size = ((frequency_response.len() - 1) * 2).max(1);
     let mut spectrum = vec![Complex::new(0.0_f32, 0.0); fft_size];
     spectrum[..=fft_size / 2].copy_from_slice(&frequency_response);
     for bin in 1..fft_size / 2 {

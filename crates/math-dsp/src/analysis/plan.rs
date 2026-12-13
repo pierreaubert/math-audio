@@ -120,23 +120,37 @@ pub fn cross_correlate_envelope(
         return Err("Probe and recorded signals must contain only finite samples".to_string());
     }
 
+    let probe_scale: f64 = probe
+        .iter()
+        .map(|&sample| f64::from(sample).abs())
+        .fold(0.0_f64, f64::max);
+    let rec_scale: f64 = recorded
+        .iter()
+        .map(|&sample| f64::from(sample).abs())
+        .fold(0.0_f64, f64::max);
+    if probe_scale == 0.0 || rec_scale == 0.0 {
+        return Err("Unable to detect a probe arrival: correlation has no energy".to_string());
+    }
+
     // Zero-pad to avoid circular correlation artifacts
     let fft_size = next_power_of_two(probe.len() + recorded.len());
 
     // Raw FFT (no normalization) — we handle normalization once after IFFT.
     // Using unnormalized FFT avoids the scale-dependent gain errors that
     // occur when compute_fft_padded's 1/N normalization interacts with IFFT.
+    // Normalize inputs by their max_abs in f64 before f32 FFT so extreme
+    // scales (1e-30..1e30) cannot overflow or underflow during correlation.
     let fft_forward = plan_fft_forward(fft_size);
 
     let mut probe_buf: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); fft_size];
     for (dst, &src) in probe_buf.iter_mut().zip(probe.iter()) {
-        dst.re = src;
+        dst.re = (f64::from(src) / probe_scale) as f32;
     }
     fft_forward.process(&mut probe_buf);
 
     let mut rec_buf: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); fft_size];
     for (dst, &src) in rec_buf.iter_mut().zip(recorded.iter()) {
-        dst.re = src;
+        dst.re = (f64::from(src) / rec_scale) as f32;
     }
     fft_forward.process(&mut rec_buf);
 
@@ -157,38 +171,48 @@ pub fn cross_correlate_envelope(
 
     // Compute analytic envelope via Hilbert transform
     let analytic = crate::instantaneous_frequency::analytic_signal(&xcorr);
-    let envelope: Vec<f32> = analytic.iter().map(|c| c.norm()).collect();
+    let envelope_norm: Vec<f32> = analytic.iter().map(|c| c.norm()).collect();
 
     // Positive lags for conj(probe) * recorded occupy 0..recorded.len().
     // The remaining non-zero correlation samples wrap at the end and represent
     // negative lags, so searching the entire FFT half can select an alias when
     // the recording is short relative to the padded transform.
-    let search_len = recorded.len().min(envelope.len());
+    let search_len = recorded.len().min(envelope_norm.len());
     let mut peak_sample = 0_usize;
-    let mut peak_value = 0.0_f32;
-    for (i, &val) in envelope.iter().enumerate().take(search_len) {
-        if val > peak_value {
-            peak_value = val;
+    let mut peak_value_norm = 0.0_f32;
+    for (i, &val) in envelope_norm.iter().enumerate().take(search_len) {
+        if val > peak_value_norm {
+            peak_value_norm = val;
             peak_sample = i;
         }
     }
 
-    if peak_value <= f32::EPSILON {
+    if peak_value_norm <= 1e-30_f32 {
         return Err("Unable to detect a probe arrival: correlation has no energy".to_string());
     }
 
     let overlap = probe.len().min(recorded.len().saturating_sub(peak_sample));
-    let probe_energy: f32 = probe[..overlap].iter().map(|sample| sample * sample).sum();
-    let recorded_energy: f32 = recorded[peak_sample..peak_sample + overlap]
+    let probe_energy: f64 = probe[..overlap]
         .iter()
-        .map(|sample| sample * sample)
+        .map(|&sample| {
+            let scaled = f64::from(sample) / probe_scale;
+            scaled * scaled
+        })
         .sum();
-    let normalized_peak = if probe_energy > f32::EPSILON && recorded_energy > f32::EPSILON {
+    let recorded_energy: f64 = recorded[peak_sample..peak_sample + overlap]
+        .iter()
+        .map(|&sample| {
+            let scaled = f64::from(sample) / rec_scale;
+            scaled * scaled
+        })
+        .sum();
+    let normalized_peak = if probe_energy > 1e-30_f64 && recorded_energy > 1e-30_f64 {
         // The peak was selected from the analytic envelope, not the real
         // correlation sample. Use the envelope magnitude here as well;
         // otherwise a quadrature-phase envelope peak can report a false zero
         // confidence even when the matched filter is strong.
-        (peak_value / (probe_energy * recorded_energy).sqrt()).clamp(0.0, 1.0)
+        (f64::from(peak_value_norm) / (probe_energy * recorded_energy).sqrt()).clamp(0.0, 1.0)
+            as f32
     } else {
         0.0
     };
@@ -197,18 +221,18 @@ pub fn cross_correlate_envelope(
     // every room reflection from `peak_to_sidelobe_db`).
     let max_guard = ((sample_rate as usize) / 200).clamp(4, 256);
     let guard = (probe.len().min(recorded.len()) / 64).clamp(2, max_guard);
-    let sidelobe = envelope
+    let sidelobe = envelope_norm
         .iter()
         .take(search_len)
         .enumerate()
         .filter(|(index, _)| index.abs_diff(peak_sample) > guard)
         .map(|(_, value)| *value)
         .fold(0.0_f32, f32::max);
-    let sidelobe_ratio = (sidelobe / peak_value).min(1.0);
-    let peak_to_sidelobe_db = if sidelobe <= f32::EPSILON {
+    let sidelobe_ratio = (sidelobe / peak_value_norm).min(1.0);
+    let peak_to_sidelobe_db = if sidelobe_ratio <= f32::EPSILON {
         f32::INFINITY
     } else {
-        20.0 * (peak_value / sidelobe).log10()
+        20.0 * (peak_value_norm / sidelobe).log10()
     };
     let confidence = (normalized_peak * (1.0 - sidelobe_ratio)).clamp(0.0, 1.0);
     if normalized_peak < 0.08 || confidence < 0.04 {
@@ -222,11 +246,11 @@ pub fn cross_correlate_envelope(
     // the parabola through (-1, y_prev), (0, y_peak), (1, y_next). The
     // mirrored denominator sign would reflect fractional delays.
     let peak_refined = if peak_sample > 0 && peak_sample + 1 < search_len {
-        let y_prev = envelope[peak_sample - 1] as f64;
-        let y_peak = envelope[peak_sample] as f64;
-        let y_next = envelope[peak_sample + 1] as f64;
+        let y_prev = envelope_norm[peak_sample - 1] as f64;
+        let y_peak = envelope_norm[peak_sample] as f64;
+        let y_next = envelope_norm[peak_sample + 1] as f64;
         let denom = 2.0 * (y_prev - 2.0 * y_peak + y_next);
-        if denom.abs() > 1e-12 {
+        if denom.abs() > 1e-12 * y_peak.max(1e-30) {
             peak_sample as f64 + (y_prev - y_next) / denom
         } else {
             peak_sample as f64
@@ -236,6 +260,12 @@ pub fn cross_correlate_envelope(
     };
 
     let arrival_ms = peak_refined / sample_rate as f64 * 1000.0;
+    let combined_scale = probe_scale * rec_scale;
+    let peak_value = (f64::from(peak_value_norm) * combined_scale) as f32;
+    let envelope: Vec<f32> = envelope_norm
+        .iter()
+        .map(|&v| (f64::from(v) * combined_scale) as f32)
+        .collect();
 
     Ok(CrossCorrelationEnvelopeResult {
         envelope,
@@ -285,12 +315,22 @@ pub fn deconvolve_sweep(
     // to this common FFT length prevents a truncated tail from wrapping into
     // the start of the deconvolved impulse response.
     let n = recording.len().max(reference.len());
-    let fft_size = n.next_power_of_two();
+    let fft_size = n
+        .checked_next_power_of_two()
+        .ok_or_else(|| "deconvolve_sweep: FFT length overflow".to_string())?;
     let recording_f64: Vec<f64> = recording.iter().map(|&sample| sample as f64).collect();
     let reference_f64: Vec<f64> = reference.iter().map(|&sample| sample as f64).collect();
     let spectrum = deconvolve_sweep_f64_spectrum(&recording_f64, &reference_f64, fft_size)?;
-    Ok(spectrum[..fft_size / 2 + 1]
+    spectrum[..fft_size / 2 + 1]
         .iter()
-        .map(|value| Complex::new(value.re as f32, value.im as f32))
-        .collect())
+        .map(|value| {
+            let re = value.re as f32;
+            let im = value.im as f32;
+            if !re.is_finite() || !im.is_finite() {
+                Err("deconvolve_sweep: deconvolved spectrum overflowed f32".to_string())
+            } else {
+                Ok(Complex::new(re, im))
+            }
+        })
+        .collect()
 }

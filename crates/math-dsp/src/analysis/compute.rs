@@ -801,6 +801,15 @@ pub fn compute_impulse_response_from_fr(
     phase_deg: &[f32],
     sample_rate: f32,
 ) -> (Vec<f32>, Vec<f32>) {
+    if frequencies.is_empty()
+        || magnitude_db.len() != frequencies.len()
+        || phase_deg.len() != frequencies.len()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+    {
+        return (Vec::new(), Vec::new());
+    }
+
     // A response grid with M positive-frequency samples can carry roughly
     // 2*(M-1) time-domain samples. Preserve at least the legacy 1024-sample
     // resolution while allowing denser input grids to request a longer IR.
@@ -812,6 +821,16 @@ pub fn compute_impulse_response_from_fr(
         .max(1024);
     let half = fft_size / 2; // Number of positive-frequency bins (excluding DC)
     let freq_bin = sample_rate / fft_size as f32;
+
+    // Shift finite dB magnitudes before converting to linear amplitude so huge
+    // (+800 dB) or tiny (-1000 dB) responses do not overflow or underflow f32
+    // prior to peak normalization.
+    let ref_db = magnitude_db
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let db_offset = if ref_db.is_finite() { ref_db } else { 0.0 };
 
     // Unwrap phase before interpolation to avoid discontinuities
     let unwrapped_phase = unwrap_phase_deg(phase_deg);
@@ -825,11 +844,15 @@ pub fn compute_impulse_response_from_fr(
         // Interpolate magnitude (dB) and phase (deg) at this bin frequency
         let (mag_db, phase_d) = interpolate_fr(frequencies, magnitude_db, &unwrapped_phase, f);
 
-        let mag_linear = 10.0_f32.powf(mag_db / 20.0);
+        let mag_linear = 10.0_f32.powf((mag_db - db_offset) / 20.0);
         let phase_rad = phase_d * PI / 180.0;
 
         *spectrum_bin = Complex::new(mag_linear * phase_rad.cos(), mag_linear * phase_rad.sin());
     }
+
+    // DC and Nyquist bins of a real signal must be purely real.
+    spectrum[0].im = 0.0;
+    spectrum[half].im = 0.0;
 
     // Enforce Hermitian symmetry: X[N-k] = conj(X[k])
     for k in 1..half {
@@ -928,24 +951,24 @@ pub fn reconstruct_impulse_response(
 
 /// Compute Schroeder energy decay curve
 pub(super) fn compute_schroeder_decay(impulse: &[f32]) -> Vec<f32> {
-    let mut energy = 0.0;
-    let mut decay = vec![0.0; impulse.len()];
+    let mut energy = 0.0_f64;
+    let mut decay = vec![0.0_f64; impulse.len()];
 
-    // Backward integration
+    // Backward integration in f64 to avoid f32 precision absorption on long
+    // decays and f32 overflow/underflow at extreme signal scales.
     for i in (0..impulse.len()).rev() {
-        energy += impulse[i] * impulse[i];
+        let sample = f64::from(impulse[i]);
+        energy += sample * sample;
         decay[i] = energy;
     }
 
-    // Normalize to 0dB max (1.0 linear)
+    // Normalize to 0dB max (1.0 linear) in f64 before converting to f32.
     let max_energy = decay.first().copied().unwrap_or(1.0);
-    if max_energy > 0.0 {
-        for v in &mut decay {
-            *v /= max_energy;
-        }
+    if max_energy > 0.0 && max_energy.is_finite() {
+        decay.into_iter().map(|v| (v / max_energy) as f32).collect()
+    } else {
+        vec![0.0; impulse.len()]
     }
-
-    decay
 }
 
 /// Compute RT60 from Impulse Response (Broadband)
@@ -953,6 +976,13 @@ pub(super) fn compute_schroeder_decay(impulse: &[f32]) -> Vec<f32> {
 /// Returns the reverberation time in **seconds** (0.0 when no fit is possible).
 #[must_use]
 pub fn compute_rt60_broadband(impulse: &[f32], sample_rate: f32) -> f32 {
+    if impulse.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || impulse.iter().any(|s| !s.is_finite())
+    {
+        return 0.0;
+    }
     estimate_rt60_broadband(impulse, sample_rate).map_or(0.0, |fit| fit.rt60_seconds)
 }
 
@@ -1025,7 +1055,12 @@ pub fn compute_clarity_broadband_at(
 /// matching the `AnalysisResult::rt60_ms` field and the `rt60_ms` CSV column.
 #[must_use]
 pub fn compute_rt60_spectrum(impulse: &[f32], sample_rate: f32, frequencies: &[f32]) -> Vec<f32> {
-    if impulse.is_empty() {
+    if impulse.is_empty()
+        || frequencies.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || impulse.iter().any(|s| !s.is_finite())
+    {
         return vec![0.0; frequencies.len()];
     }
 
@@ -1236,7 +1271,12 @@ pub(super) fn compute_rt60_clarity_spectra(
     sample_rate: f32,
     frequencies: &[f32],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    if impulse.is_empty() {
+    if impulse.is_empty()
+        || frequencies.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || impulse.iter().any(|s| !s.is_finite())
+    {
         return (
             vec![0.0; frequencies.len()],
             vec![0.0; frequencies.len()],
@@ -1419,10 +1459,13 @@ pub fn compute_spectrogram(
     window_size: usize,
     hop_size: usize,
 ) -> (Vec<Vec<f32>>, Vec<f32>, Vec<f32>) {
-    if window_size < 2 || hop_size == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return (Vec::new(), Vec::new(), Vec::new());
-    }
-    if impulse.len() < window_size {
+    if window_size < 3
+        || hop_size == 0
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || impulse.len() < window_size
+        || impulse.iter().any(|s| !s.is_finite())
+    {
         return (Vec::new(), Vec::new(), Vec::new());
     }
 
@@ -1431,11 +1474,17 @@ pub fn compute_spectrogram(
     let mut spectrogram = vec![vec![0.0f32; num_bins]; num_frames];
     let mut times = Vec::with_capacity(num_frames);
 
-    // Precompute Hann window
+    // Precompute Hann window normalized by its coherent sum to prevent FFT
+    // overflow for large signal amplitudes.
     let window: Vec<f32> = (0..window_size)
         .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / (window_size as f32 - 1.0)).cos()))
         .collect();
     let coherent_sum: f32 = window.iter().sum();
+    if coherent_sum <= 1e-10 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let inv_coherent = 1.0 / coherent_sum;
+    let scaled_window: Vec<f32> = window.iter().map(|&w| w * inv_coherent).collect();
 
     // Setup FFT
     let fft = plan_fft_forward(window_size);
@@ -1450,7 +1499,7 @@ pub fn compute_spectrogram(
 
         for (j, slot) in buffer.iter_mut().enumerate() {
             let sample = impulse.get(start + j).copied().unwrap_or(0.0);
-            *slot = Complex::new(sample * window[j], 0.0);
+            *slot = Complex::new(sample * scaled_window[j], 0.0);
         }
 
         fft.process(&mut buffer);
@@ -1458,11 +1507,7 @@ pub fn compute_spectrogram(
         // Take magnitude of first half (up to Nyquist)
         // Store as dB
         for (bin, (out, c)) in magnitude_db.iter_mut().zip(buffer.iter()).enumerate() {
-            let one_sided_scale = if bin == 0 {
-                1.0 / coherent_sum
-            } else {
-                2.0 / coherent_sum
-            };
+            let one_sided_scale = if bin == 0 { 1.0 } else { 2.0 };
             let mag = c.norm() * one_sided_scale;
             *out = if mag > 1e-9 {
                 20.0 * mag.log10()
@@ -1603,6 +1648,11 @@ pub fn compute_coherence_from_realizations(
                 r.len()
             ));
         }
+        if r.iter().any(|v| !v.re.is_finite() || !v.im.is_finite()) {
+            return Err(format!(
+                "compute_coherence: realization {i} contains non-finite data"
+            ));
+        }
     }
 
     let mut coherence = Vec::with_capacity(bins);
@@ -1616,7 +1666,7 @@ pub fn compute_coherence_from_realizations(
         }
         let mean = sum / (n as f64);
         let mean_sq = sum_sq / (n as f64);
-        if mean_sq <= f64::EPSILON {
+        if mean_sq <= 0.0 || !mean_sq.is_finite() {
             // Dead bin — report as zero-confidence rather than NaN so
             // downstream thresholds just drop it.
             coherence.push(0.0);

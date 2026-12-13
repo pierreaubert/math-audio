@@ -6,35 +6,30 @@ use super::misc::clamp_to_bounds;
 use super::misc::default_reference_partitions;
 use super::misc::dominates;
 use super::misc::nearest_reference;
-use super::misc::normalise_objectives;
+use super::misc::normalise_with_intercepts;
 use super::misc::polynomial_mutation;
 use super::misc::random_in_bounds;
 use super::misc::sbx_crossover;
+use super::misc::solve_linear_system;
 use super::nsga_config::NsgaConfig;
-use super::nsga_config::validate_config;
+use super::nsga_config::effective_population_size;
 use super::reference::reference_directions;
 use super::types::Individual;
 use super::types::NsgaReport;
 use super::types::NsgaVariant;
 use super::types::ParetoSolution;
-use crate::error::Result;
+use crate::error::{DEError, Result};
 use ndarray::Array1;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Run NSGA-II or NSGA-III according to [`NsgaConfig::variant`].
 pub fn nsga<F>(f: &F, config: NsgaConfig) -> Result<NsgaReport>
 where
     F: Fn(&Array1<f64>) -> Vec<f64> + Sync,
 {
-    validate_config(&config)?;
-    let n = config.bounds.len();
-    let pop_size = if config.population_size == 0 {
-        (10 * n).max(40)
-    } else {
-        config.population_size
-    }
-    .max(4);
+    let pop_size = effective_population_size(&config)?;
     let mut rng: StdRng = match config.seed {
         Some(s) => StdRng::seed_from_u64(s),
         None => {
@@ -43,13 +38,48 @@ where
         }
     };
 
-    let mut population = initial_population(f, &config, pop_size, &mut rng);
+    let objective_width = AtomicUsize::new(0);
+    let invalid_shape = AtomicBool::new(false);
+    let checked = |x: &Array1<f64>| {
+        let values = f(x);
+        if values.is_empty() {
+            invalid_shape.store(true, Ordering::Relaxed);
+            return Vec::new();
+        }
+        let expected = match objective_width.compare_exchange(
+            0,
+            values.len(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => values.len(),
+            Err(existing) => existing,
+        };
+        if values.len() == expected {
+            values
+        } else {
+            invalid_shape.store(true, Ordering::Relaxed);
+            vec![f64::INFINITY; expected]
+        }
+    };
+
+    let mut population = initial_population(&checked, &config, pop_size, &mut rng);
+    if invalid_shape.load(Ordering::Relaxed) {
+        return Err(DEError::InvalidConfig {
+            message: "objective vector must be nonempty and have consistent width".into(),
+        });
+    }
     let mut nfev = population.len();
     assign_rank_and_crowding(&mut population);
 
     let mut nit = 0usize;
     while nfev < config.maxeval {
-        advance_generation(f, &config, &mut population, &mut rng, &mut nfev);
+        advance_generation(&checked, &config, &mut population, &mut rng, &mut nfev);
+        if invalid_shape.load(Ordering::Relaxed) {
+            return Err(DEError::InvalidConfig {
+                message: "objective vector must be nonempty and have consistent width".into(),
+            });
+        }
         nit += 1;
     }
 
@@ -243,10 +273,10 @@ fn nsga3_niching(
 
     let mut all = selected.to_vec();
     all.extend(splitting_front.iter().cloned());
-    let (ideal, nadir) = objective_ranges(&all, m);
+    let (ideal, intercepts) = asf_ideal_and_intercepts(&all, m);
     let mut niche_counts = vec![0usize; references.len()];
     for ind in selected {
-        let norm = normalise_objectives(&ind.objectives, &ideal, &nadir);
+        let norm = normalise_with_intercepts(&ind.objectives, &ideal, &intercepts);
         let (niche, _) = nearest_reference(&norm, &references);
         niche_counts[niche] += 1;
     }
@@ -254,7 +284,7 @@ fn nsga3_niching(
     let mut candidates: Vec<(Individual, usize, f64)> = splitting_front
         .into_iter()
         .map(|ind| {
-            let norm = normalise_objectives(&ind.objectives, &ideal, &nadir);
+            let norm = normalise_with_intercepts(&ind.objectives, &ideal, &intercepts);
             let (niche, dist) = nearest_reference(&norm, &references);
             (ind, niche, dist)
         })
@@ -286,16 +316,92 @@ fn nsga3_niching(
     chosen
 }
 
-fn objective_ranges(population: &[Individual], m: usize) -> (Vec<f64>, Vec<f64>) {
+fn asf_ideal_and_intercepts(population: &[Individual], m: usize) -> (Vec<f64>, Vec<f64>) {
     let mut ideal = vec![f64::INFINITY; m];
-    let mut nadir = vec![f64::NEG_INFINITY; m];
     for ind in population {
         for j in 0..m {
-            ideal[j] = ideal[j].min(ind.objectives[j]);
-            nadir[j] = nadir[j].max(ind.objectives[j]);
+            let v = ind.objectives[j];
+            if v.is_finite() {
+                ideal[j] = ideal[j].min(v);
+            }
         }
     }
-    (ideal, nadir)
+    for v in &mut ideal {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+    }
+
+    let finite_indices: Vec<usize> = population
+        .iter()
+        .enumerate()
+        .filter(|(_, ind)| ind.objectives.iter().all(|v| v.is_finite()))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if finite_indices.is_empty() {
+        return (ideal, vec![1.0; m]);
+    }
+
+    // Deb & Jain (2014) ASF extreme points: w^(i)_i = 1, w^(i)_{k != i} = 1e-6.
+    let mut g_matrix = Vec::with_capacity(m);
+    for i in 0..m {
+        let mut best_idx = finite_indices[0];
+        let mut best_asf = f64::INFINITY;
+        for &idx in &finite_indices {
+            let obj = &population[idx].objectives;
+            let mut asf = 0.0_f64;
+            for k in 0..m {
+                let w = if k == i { 1.0 } else { 1e-6 };
+                let scaled = (obj[k] - ideal[k]).max(0.0) / w;
+                if scaled > asf {
+                    asf = scaled;
+                }
+            }
+            if asf < best_asf {
+                best_asf = asf;
+                best_idx = idx;
+            }
+        }
+        let extreme = (0..m)
+            .map(|k| (population[best_idx].objectives[k] - ideal[k]).max(0.0))
+            .collect::<Vec<_>>();
+        g_matrix.push(extreme);
+    }
+
+    if let Some(u) = solve_linear_system(g_matrix, vec![1.0; m])
+        && u.iter().all(|&ui| ui.is_finite() && ui > 0.0)
+    {
+        let intercepts: Vec<f64> = u.into_iter().map(|ui| 1.0 / ui).collect();
+        if intercepts.iter().all(|&ai| ai.is_finite() && ai > 0.0) {
+            return (ideal, intercepts);
+        }
+    }
+
+    // Fallback: max translated objective over F_1 (then S_t) per Deb & Jain (2014).
+    let mut intercepts = vec![0.0_f64; m];
+    for j in 0..m {
+        let f1_max = population
+            .iter()
+            .filter(|ind| ind.rank == 0 && ind.objectives[j].is_finite())
+            .map(|ind| (ind.objectives[j] - ideal[j]).max(0.0))
+            .fold(0.0_f64, f64::max);
+        if f1_max > 0.0 && f1_max.is_finite() {
+            intercepts[j] = f1_max;
+        } else {
+            let st_max = population
+                .iter()
+                .filter(|ind| ind.objectives[j].is_finite())
+                .map(|ind| (ind.objectives[j] - ideal[j]).max(0.0))
+                .fold(0.0_f64, f64::max);
+            intercepts[j] = if st_max > 0.0 && st_max.is_finite() {
+                st_max
+            } else {
+                0.0
+            };
+        }
+    }
+    (ideal, intercepts)
 }
 
 fn to_solutions(population: &[Individual]) -> Vec<ParetoSolution> {

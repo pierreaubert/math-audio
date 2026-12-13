@@ -39,3 +39,20 @@ pub(crate) fn mutant_rand2_into<R: Rng + ?Sized>(
         out_slice[j] = x0[j] + f * (x1[j] + x2[j] - x3[j] - x4[j]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    #[test]
+    fn rand2_formula_at_min_np6() {
+        let pop = array![[99.0], [3.0], [3.0], [3.0], [3.0], [3.0]];
+        let mut rng = StdRng::seed_from_u64(15);
+        let mut out = Array1::zeros(1);
+        mutant_rand2_into(&mut out, 0, &pop, 0.8, &mut rng);
+        assert!((out[0] - 3.0).abs() < 1e-12);
+    }
+}

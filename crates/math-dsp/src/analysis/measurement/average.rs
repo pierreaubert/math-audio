@@ -33,17 +33,20 @@ pub fn average_complex_responses(
             ));
         }
     }
-    let mut average = vec![Complex::new(0.0_f32, 0.0_f32); bins];
+    let mut average = vec![num_complex::Complex64::new(0.0, 0.0); bins];
     for realization in realizations {
         for (output, input) in average.iter_mut().zip(realization) {
-            *output += *input;
+            *output += num_complex::Complex64::new(f64::from(input.re), f64::from(input.im));
         }
     }
-    let scale = 1.0 / realizations.len() as f32;
-    for value in &mut average {
-        *value *= scale;
-    }
-    Ok(average)
+    let scale = 1.0 / realizations.len() as f64;
+    Ok(average
+        .into_iter()
+        .map(|value| {
+            let scaled = value * scale;
+            Complex::new(scaled.re as f32, scaled.im as f32)
+        })
+        .collect())
 }
 
 /// Median/MAD-select repeated sweeps, then return their complex mean and
@@ -85,9 +88,17 @@ pub fn average_deconvolved_sweeps(
         .map(|realization| {
             distances.clear();
             for bin in 0..bins {
-                let center = Complex::new(medians_re[bin], medians_im[bin]);
-                let scale = center.norm().max(1e-6);
-                distances.push((realization[bin] - center).norm() / scale);
+                let center = num_complex::Complex64::new(
+                    f64::from(medians_re[bin]),
+                    f64::from(medians_im[bin]),
+                );
+                let center_norm = center.norm();
+                let scale = if center_norm > 0.0 { center_norm } else { 1e-6 };
+                let value = num_complex::Complex64::new(
+                    f64::from(realization[bin].re),
+                    f64::from(realization[bin].im),
+                );
+                distances.push(((value - center).norm() / scale) as f32);
             }
             median(&mut distances)
         })
@@ -191,6 +202,7 @@ pub fn average_ess_recordings_with_lags(
             || !lag.confidence.is_finite()
             || !lag.normalized_peak.is_finite()
             || lag.peak_to_sidelobe_db.is_nan()
+            || lag.peak_to_sidelobe_db == f32::NEG_INFINITY
         {
             return Err(format!(
                 "average_ess_recordings: capture {index} has invalid samples or timing"

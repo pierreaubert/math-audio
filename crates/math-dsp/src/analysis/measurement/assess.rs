@@ -44,6 +44,7 @@ pub fn assess_measurement_quality(
     let lag_fields_valid = lag.normalized_peak.is_finite()
         && lag.confidence.is_finite()
         && !lag.peak_to_sidelobe_db.is_nan()
+        && lag.peak_to_sidelobe_db != f32::NEG_INFINITY
         && (0.0..=1.0).contains(&lag.normalized_peak)
         && (0.0..=1.0).contains(&lag.confidence);
     if !lag_fields_valid {
@@ -173,7 +174,11 @@ pub fn assess_measurement_quality(
     components.push(
         (1.0 - clipping.fraction / config.maximum_clip_fraction.max(f32::EPSILON)).clamp(0.0, 1.0),
     );
-    let score = if config_valid && lag_fields_valid && clipping.non_finite_samples == 0 {
+    let score = if config_valid
+        && lag_fields_valid
+        && !recording.is_empty()
+        && clipping.non_finite_samples == 0
+    {
         (components.iter().sum::<f32>() / components.len() as f32).clamp(0.0, 1.0)
     } else {
         0.0

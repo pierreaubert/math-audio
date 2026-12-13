@@ -178,7 +178,8 @@ pub struct SosGrads<T: Scalar> {
 ///
 /// # Panics
 ///
-/// Panics if `sections.len() != stage_outputs.len()` or `sections.len() != grad_final_states.len()`.
+/// Panics if `sections.len() != stage_outputs.len()`,
+/// `sections.len() != grad_final_states.len()`, or `x.len() != grad_y.len()`.
 #[must_use]
 pub fn sos_backward_tdf2<T: Scalar>(
     x: &[T],
@@ -190,6 +191,11 @@ pub fn sos_backward_tdf2<T: Scalar>(
     let k = sections.len();
     assert_eq!(k, stage_outputs.len());
     assert_eq!(k, grad_final_states.len());
+    assert_eq!(
+        x.len(),
+        grad_y.len(),
+        "sos_backward_tdf2: x/grad_y length mismatch"
+    );
 
     if k == 0 {
         return SosGrads {

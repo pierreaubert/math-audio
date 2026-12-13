@@ -3,6 +3,45 @@ use ndarray::{Array1, Array2};
 use crate::LinearPenalty;
 
 pub(crate) fn stack_linear_penalty(dst: &mut LinearPenalty, src: &LinearPenalty) {
+    assert_eq!(
+        dst.lb.len(),
+        dst.a.nrows(),
+        "LinearPenalty dst lb length mismatch"
+    );
+    assert_eq!(
+        dst.ub.len(),
+        dst.a.nrows(),
+        "LinearPenalty dst ub length mismatch"
+    );
+    assert_eq!(
+        src.lb.len(),
+        src.a.nrows(),
+        "LinearPenalty src lb length mismatch"
+    );
+    assert_eq!(
+        src.ub.len(),
+        src.a.nrows(),
+        "LinearPenalty src ub length mismatch"
+    );
+
+    let merged_weight = if dst.weight.is_nan() || src.weight.is_nan() {
+        f64::NAN
+    } else {
+        dst.weight.max(src.weight)
+    };
+
+    if dst.a.nrows() == 0 && dst.a.ncols() == 0 {
+        dst.a = src.a.clone();
+        dst.lb = src.lb.clone();
+        dst.ub = src.ub.clone();
+        dst.weight = merged_weight;
+        return;
+    }
+    if src.a.nrows() == 0 && src.a.ncols() == 0 {
+        dst.weight = merged_weight;
+        return;
+    }
+
     // Vertically stack A, lb, ub; pick max weight to enforce strongest among merged
     let a_dst = dst.a.clone();
     let a_src = src.a.clone();
@@ -38,7 +77,7 @@ pub(crate) fn stack_linear_penalty(dst: &mut LinearPenalty, src: &LinearPenalty)
     dst.a = a_new;
     dst.lb = lb_new;
     dst.ub = ub_new;
-    dst.weight = dst.weight.max(src.weight);
+    dst.weight = merged_weight;
 }
 
 #[cfg(test)]
@@ -86,5 +125,34 @@ mod tests {
         };
 
         stack_linear_penalty(&mut dst, &src);
+    }
+
+    #[test]
+    fn stacks_empty_zero_by_zero_cleanly_and_propagates_nan_weight() {
+        let mut empty = LinearPenalty {
+            a: Array2::zeros((0, 0)),
+            lb: Array1::zeros(0),
+            ub: Array1::zeros(0),
+            weight: 1.0,
+        };
+        let non_empty = LinearPenalty {
+            a: array![[1.0, -2.0]],
+            lb: array![-1.0],
+            ub: array![3.0],
+            weight: 50.0,
+        };
+        stack_linear_penalty(&mut empty, &non_empty);
+        assert_eq!(empty.a, array![[1.0, -2.0]]);
+        assert_eq!(empty.weight, 50.0);
+
+        let empty_src = LinearPenalty {
+            a: Array2::zeros((0, 0)),
+            lb: Array1::zeros(0),
+            ub: Array1::zeros(0),
+            weight: f64::NAN,
+        };
+        stack_linear_penalty(&mut empty, &empty_src);
+        assert_eq!(empty.a, array![[1.0, -2.0]]);
+        assert!(empty.weight.is_nan());
     }
 }

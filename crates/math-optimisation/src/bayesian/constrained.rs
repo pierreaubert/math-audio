@@ -226,32 +226,57 @@ where
     };
 
     // Initial design and evaluation.
-    let mut design = initial_design(&base, initial_samples);
-    let mut xs_norm: Vec<Array1<f64>> = Vec::with_capacity(config.maxeval);
-    let mut ys: Vec<f64> = Vec::with_capacity(config.maxeval);
-    let mut cons: Vec<Vec<f64>> = Vec::with_capacity(config.maxeval);
-    evaluate_constrained(
-        f,
-        constraints,
-        &mut design,
-        &config,
-        &mut xs_norm,
-        &mut ys,
-        &mut cons,
-    );
+    let free_dims: Vec<usize> = config
+        .bounds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (lo, hi))| if hi > lo { Some(i) } else { None })
+        .collect();
+    if free_dims.is_empty() {
+        let only = vec![Array1::from_iter(config.bounds.iter().map(|(lo, _)| *lo))];
+        let mut hist = ConstrainedHistory::with_capacity(1);
+        evaluate_constrained(f, constraints, &only, &config.bounds, &mut hist);
+        let best = best_indices(&hist.ys, &hist.cons);
+        let (bx, bfun, bviol, feasible) = best_point_owned(&hist.xs, &hist.ys, &hist.cons, best);
+        let (success, message) = if feasible && bfun <= config.target_f {
+            (true, format!("target_f reached: {bfun:.6e}"))
+        } else {
+            (false, String::from("all bounds have zero width"))
+        };
+        return Ok(ConstrainedBayesOptReport {
+            x: bx,
+            fun: bfun,
+            feasible,
+            max_violation: bviol,
+            success,
+            message,
+            nfev: 1,
+            nit: 0,
+        });
+    }
 
-    let mut best = best_indices(&ys, &cons);
-    let mut center_norm = best_center(&xs_norm, best);
+    let design = initial_design(&base, initial_samples);
+    let mut hist = ConstrainedHistory::with_capacity(config.maxeval);
+    evaluate_constrained(f, constraints, &design, &config.bounds, &mut hist);
+
+    let mut best = best_indices(&hist.ys, &hist.cons);
+    let mut center_norm = best_center(&hist.xs_norm, best);
     let mut tr_length = tr_init;
     let mut succ = 0usize;
     let mut fail = 0usize;
     let mut nit = 0usize;
-    let mut nfev = ys.len();
-    let mut success = false;
-    let mut message = String::from("evaluation budget reached");
-    if nfev >= config.maxeval {
-        message = String::from("initial design consumed evaluation budget");
-    }
+    let mut nfev = hist.ys.len();
+    let (_, init_fun, _, init_feasible) = best_point(&hist.ys, &hist.cons, best);
+    let (mut success, mut message) = if init_feasible && init_fun <= config.target_f {
+        (true, format!("target_f reached: {init_fun:.6e}"))
+    } else if nfev >= config.maxeval {
+        (
+            false,
+            String::from("initial design consumed evaluation budget"),
+        )
+    } else {
+        (false, String::from("evaluation budget reached"))
+    };
     // Evaluations reserved for the final polish (plus one for the final
     // true evaluation at the polished point).
     let reserve = if config.polish_fraction > 0.0 {
@@ -261,17 +286,63 @@ where
         0
     };
 
-    while nfev + reserve < config.maxeval {
-        let gp_obj = fit_gp(&xs_norm, &ys, &lengthscales_0, fixed_lengthscales, &base)?;
+    while !success && nfev + reserve < config.maxeval {
+        let remaining = config.maxeval - nfev - reserve;
+        let Some(ys_sanitized) = sanitize_objective_targets(&hist.ys) else {
+            let q = batch_size.min(remaining);
+            let probes: Vec<Array1<f64>> = (0..q)
+                .map(|_| random_original(&config.bounds, &mut rng))
+                .collect();
+            evaluate_constrained(f, constraints, &probes, &config.bounds, &mut hist);
+            nit += 1;
+            nfev += probes.len();
+            best = best_indices(&hist.ys, &hist.cons);
+            center_norm = best_center(&hist.xs_norm, best);
+            let (cb_x, cb_fun, cb_viol, cb_feasible) =
+                best_point_owned(&hist.xs, &hist.ys, &hist.cons, best);
+            if let Some(callback) = config.callback.as_mut() {
+                let payload = ConstrainedBayesOptIntermediate {
+                    x: cb_x,
+                    fun: cb_fun,
+                    max_violation: cb_viol,
+                    feasible: cb_feasible,
+                    iter: nit,
+                    nfev,
+                };
+                if matches!(
+                    callback(&payload),
+                    CallbackAction::Stop | CallbackAction::StopAcceptBest
+                ) {
+                    success = true;
+                    message = String::from("stopped by callback");
+                    break;
+                }
+            }
+            if cb_feasible && cb_fun <= config.target_f {
+                success = true;
+                message = format!("target_f reached: {cb_fun:.6e}");
+                break;
+            }
+            continue;
+        };
+
+        let gp_obj = fit_gp(
+            &hist.xs_norm,
+            &ys_sanitized,
+            &lengthscales_0,
+            fixed_lengthscales,
+            &base,
+        )?;
         // Constraint GPs share the objective's learned lengthscales: joint
         // per-model lengthscale learning would multiply the O(n^3) fits.
         let obj_ls = gp_obj.lengthscales.clone();
         let kernel_variance = config.kernel_variance.max(1e-12);
         let mut gp_cons = Vec::with_capacity(constraints.len());
         for c in 0..constraints.len() {
-            let yc: Vec<f64> = cons.iter().map(|v| v[c]).collect();
+            let raw_yc: Vec<f64> = hist.cons.iter().map(|v| v[c]).collect();
+            let yc = sanitize_constraint_targets(&raw_yc);
             gp_cons.push(GaussianProcess::fit(
-                &xs_norm,
+                &hist.xs_norm,
                 &yc,
                 &obj_ls,
                 kernel_variance,
@@ -285,16 +356,15 @@ where
             &half_widths,
             &config,
             pool_size,
-            &xs_norm,
+            &hist.xs_norm,
             &mut rng,
         );
         if candidates.is_empty() {
             message = String::from("candidate pool exhausted");
             break;
         }
-        let feasible_best = best.0.map(|i| ys[i]).unwrap_or(f64::INFINITY);
-        let remaining = config.maxeval - nfev - reserve;
-        let mut selected = select_constrained(
+        let feasible_best = best.0.map(|i| hist.ys[i]).unwrap_or(f64::INFINITY);
+        let selected = select_constrained(
             &gp_obj,
             &gp_cons,
             &candidates,
@@ -303,20 +373,12 @@ where
             config.exploration,
             &config.bounds,
         );
-        let before = best_point(&ys, &cons, best);
-        evaluate_constrained(
-            f,
-            constraints,
-            &mut selected,
-            &config,
-            &mut xs_norm,
-            &mut ys,
-            &mut cons,
-        );
+        let before = best_point(&hist.ys, &hist.cons, best);
+        evaluate_constrained(f, constraints, &selected, &config.bounds, &mut hist);
         nit += 1;
         nfev += selected.len();
-        best = best_indices(&ys, &cons);
-        let after = best_point(&ys, &cons, best);
+        best = best_indices(&hist.ys, &hist.cons);
+        let after = best_point(&hist.ys, &hist.cons, best);
 
         // Trust-region update on feasibility-first improvement.
         let improved = if after.3 {
@@ -338,7 +400,7 @@ where
             tr_length /= 2.0;
             fail = 0;
         }
-        center_norm = best_center(&xs_norm, best);
+        center_norm = best_center(&hist.xs_norm, best);
         if tr_length < tr_min {
             // Restart the region from a global acquisition scan.
             tr_length = tr_init;
@@ -351,7 +413,7 @@ where
                 pool_size,
                 feasible_best,
                 config.exploration,
-                &xs_norm,
+                &hist.xs_norm,
                 &mut rng,
             ) {
                 center_norm = global;
@@ -359,7 +421,7 @@ where
         }
 
         let (cb_x, cb_fun, cb_viol, cb_feasible) =
-            best_point_owned(&xs_norm, &ys, &cons, best, &config.bounds);
+            best_point_owned(&hist.xs, &hist.ys, &hist.cons, best);
         if let Some(callback) = config.callback.as_mut() {
             let payload = ConstrainedBayesOptIntermediate {
                 x: cb_x,
@@ -378,7 +440,7 @@ where
                 break;
             }
         }
-        let (_, bfun, _, feasible) = best_point(&ys, &cons, best);
+        let (_, bfun, _, feasible) = best_point(&hist.ys, &hist.cons, best);
         if feasible && bfun <= config.target_f {
             success = true;
             message = format!("target_f reached: {bfun:.6e}");
@@ -391,59 +453,55 @@ where
         // COBYLA reports its configured budget as consumed, so one
         // evaluation is held back to score the polished point exactly.
         let remaining = config.maxeval - nfev;
-        let (bx, _, _, _) = best_point_owned(&xs_norm, &ys, &cons, best, &config.bounds);
+        let (bx, _, _, _) = best_point_owned(&hist.xs, &hist.ys, &hist.cons, best);
         if reserve > 0 && remaining >= 2 {
-            let min_width = config
-                .bounds
+            let free_bounds: Vec<(f64, f64)> =
+                free_dims.iter().map(|&d| config.bounds[d]).collect();
+            let rho_per_dim: Vec<f64> = free_bounds
                 .iter()
-                .map(|(lo, hi)| hi - lo)
-                .fold(f64::INFINITY, f64::min);
+                .map(|(lo, hi)| (0.1 * (hi - lo)).max(1e-15))
+                .collect();
+            let x0_free = project_free(&bx, &free_dims);
+            let f_free = |xf: &Array1<f64>| f(&lift_free_point(xf, &free_dims, &config.bounds));
             let model_cons: Vec<crate::cobyla::CobylaConstraint> = constraints
                 .iter()
-                .map(|c| crate::cobyla::CobylaConstraint { fun: c.fun.clone() })
+                .map(|c| {
+                    let fun = c.fun.clone();
+                    let dims = free_dims.clone();
+                    let bnds = config.bounds.clone();
+                    crate::cobyla::CobylaConstraint {
+                        fun: Arc::new(move |xf: &Array1<f64>| {
+                            fun(&lift_free_point(xf, &dims, &bnds))
+                        }),
+                    }
+                })
                 .collect();
             let cfg = crate::cobyla::CobylaConfig {
-                x0: bx,
-                bounds: config.bounds.clone(),
-                rho_begin: crate::cobyla::CobylaRhoBegin::All(0.1 * min_width),
+                x0: x0_free,
+                bounds: free_bounds,
+                rho_begin: crate::cobyla::CobylaRhoBegin::PerDim(rho_per_dim),
                 maxeval: remaining - 1,
                 ..Default::default()
             };
-            let polished = match crate::cobyla::cobyla(f, &model_cons, cfg) {
-                Ok(report) => report.x,
+            let polished = match crate::cobyla::cobyla(&f_free, &model_cons, cfg) {
+                Ok(report) => lift_free_point(&report.x, &free_dims, &config.bounds),
                 Err(_) => random_original(&config.bounds, &mut rng),
             };
-            let mut endpoint = vec![polished];
-            evaluate_constrained(
-                f,
-                constraints,
-                &mut endpoint,
-                &config,
-                &mut xs_norm,
-                &mut ys,
-                &mut cons,
-            );
+            let endpoint = vec![polished];
+            evaluate_constrained(f, constraints, &endpoint, &config.bounds, &mut hist);
             nfev = config.maxeval;
-            best = best_indices(&ys, &cons);
+            best = best_indices(&hist.ys, &hist.cons);
         } else {
             while nfev < config.maxeval {
-                let mut filler = vec![random_original(&config.bounds, &mut rng)];
-                evaluate_constrained(
-                    f,
-                    constraints,
-                    &mut filler,
-                    &config,
-                    &mut xs_norm,
-                    &mut ys,
-                    &mut cons,
-                );
+                let filler = vec![random_original(&config.bounds, &mut rng)];
+                evaluate_constrained(f, constraints, &filler, &config.bounds, &mut hist);
                 nfev += 1;
             }
-            best = best_indices(&ys, &cons);
+            best = best_indices(&hist.ys, &hist.cons);
         }
     }
 
-    let (bx, bfun, bviol, feasible) = best_point_owned(&xs_norm, &ys, &cons, best, &config.bounds);
+    let (bx, bfun, bviol, feasible) = best_point_owned(&hist.xs, &hist.ys, &hist.cons, best);
     Ok(ConstrainedBayesOptReport {
         x: bx,
         fun: bfun,
@@ -468,6 +526,109 @@ fn random_original(bounds: &[(f64, f64)], rng: &mut StdRng) -> Array1<f64> {
     )
 }
 
+fn project_free(x: &Array1<f64>, free_dims: &[usize]) -> Array1<f64> {
+    Array1::from_iter(free_dims.iter().map(|&d| x[d]))
+}
+
+fn lift_free_point(
+    x_free: &Array1<f64>,
+    free_dims: &[usize],
+    bounds: &[(f64, f64)],
+) -> Array1<f64> {
+    let mut full = Array1::from_iter(bounds.iter().map(|(lo, _)| *lo));
+    for (&d, &v) in free_dims.iter().zip(x_free.iter()) {
+        full[d] = v;
+    }
+    full
+}
+
+fn sanitize_objective_targets(ys: &[f64]) -> Option<Vec<f64>> {
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    let mut has_non_finite = false;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        } else {
+            has_non_finite = true;
+        }
+    }
+    if !finite_max.is_finite() {
+        return None;
+    }
+    if !has_non_finite {
+        return Some(ys.to_vec());
+    }
+    let span = (finite_max - finite_min).max(1.0);
+    let cap = {
+        let c = finite_max + span;
+        if c.is_finite() { c } else { finite_max }
+    };
+    Some(
+        ys.iter()
+            .map(|&y| if y.is_finite() { y } else { cap })
+            .collect(),
+    )
+}
+
+fn sanitize_constraint_targets(ys: &[f64]) -> Vec<f64> {
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    let mut has_non_finite = false;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        } else {
+            has_non_finite = true;
+        }
+    }
+    if !has_non_finite {
+        return ys.to_vec();
+    }
+    if !finite_max.is_finite() {
+        return ys
+            .iter()
+            .map(|&y| {
+                if y.is_sign_negative() && !y.is_nan() {
+                    -1.0
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+    }
+    let span = (finite_max - finite_min).max(1.0);
+    let hi_cap = {
+        let c = finite_max.max(0.0) + span;
+        if c.is_finite() {
+            c
+        } else {
+            finite_max.max(1.0)
+        }
+    };
+    let lo_cap = {
+        let c = finite_min.min(0.0) - span;
+        if c.is_finite() {
+            c
+        } else {
+            finite_min.min(-1.0)
+        }
+    };
+    ys.iter()
+        .map(|&y| {
+            if y.is_finite() {
+                y
+            } else if y.is_sign_negative() && !y.is_nan() {
+                lo_cap
+            } else {
+                hi_cap
+            }
+        })
+        .collect()
+}
+
 fn validate_constrained_config(config: &ConstrainedBayesOptConfig) -> Result<()> {
     if config.bounds.is_empty() {
         return Err(DEError::BoundsMismatch {
@@ -476,20 +637,47 @@ fn validate_constrained_config(config: &ConstrainedBayesOptConfig) -> Result<()>
         });
     }
     for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(DEError::InvalidBounds {
                 index: i,
                 lower: *lo,
                 upper: *hi,
             });
         }
+        if !(hi - lo).is_finite() {
+            return Err(DEError::InvalidConfig {
+                message: format!("bound span at index {i} overflows finite f64"),
+            });
+        }
     }
-    if let Some(ref x0) = config.x0
-        && x0.len() != config.bounds.len()
+    if let Some(ref x0) = config.x0 {
+        if x0.len() != config.bounds.len() {
+            return Err(DEError::X0DimensionMismatch {
+                expected: config.bounds.len(),
+                got: x0.len(),
+            });
+        }
+        if x0.iter().any(|v| !v.is_finite()) {
+            return Err(DEError::InvalidConfig {
+                message: "x0 must contain only finite values".into(),
+            });
+        }
+    }
+    if let Some(ref ls) = config.lengthscales
+        && ls.iter().any(|v| !v.is_finite() || *v <= 0.0)
     {
-        return Err(DEError::X0DimensionMismatch {
-            expected: config.bounds.len(),
-            got: x0.len(),
+        return Err(DEError::InvalidConfig {
+            message: "lengthscales must be finite and positive".into(),
+        });
+    }
+    if !config.kernel_variance.is_finite() || config.kernel_variance <= 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "kernel_variance must be finite and positive".into(),
+        });
+    }
+    if !config.noise.is_finite() || config.noise < 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "noise must be finite and non-negative".into(),
         });
     }
     if config.maxeval == 0 {
@@ -500,22 +688,40 @@ fn validate_constrained_config(config: &ConstrainedBayesOptConfig) -> Result<()>
     Ok(())
 }
 
+struct ConstrainedHistory {
+    xs: Vec<Array1<f64>>,
+    xs_norm: Vec<Array1<f64>>,
+    ys: Vec<f64>,
+    cons: Vec<Vec<f64>>,
+}
+
+impl ConstrainedHistory {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            xs: Vec::with_capacity(cap),
+            xs_norm: Vec::with_capacity(cap),
+            ys: Vec::with_capacity(cap),
+            cons: Vec::with_capacity(cap),
+        }
+    }
+}
+
 fn evaluate_constrained<F>(
     f: &F,
     constraints: &[BayesOptConstraint],
-    candidates: &mut [Array1<f64>],
-    config: &ConstrainedBayesOptConfig,
-    xs_norm: &mut Vec<Array1<f64>>,
-    ys: &mut Vec<f64>,
-    cons: &mut Vec<Vec<f64>>,
+    candidates: &[Array1<f64>],
+    bounds: &[(f64, f64)],
+    hist: &mut ConstrainedHistory,
 ) where
     F: Fn(&Array1<f64>) -> f64 + Sync,
 {
     for x in candidates.iter() {
         let y = f(x);
-        xs_norm.push(normalize(x, &config.bounds));
-        ys.push(if y.is_finite() { y } else { f64::INFINITY });
-        cons.push(constraints.iter().map(|c| (c.fun)(x)).collect());
+        hist.xs.push(x.clone());
+        hist.xs_norm.push(normalize(x, bounds));
+        hist.ys.push(if y.is_finite() { y } else { f64::INFINITY });
+        hist.cons
+            .push(constraints.iter().map(|c| (c.fun)(x)).collect());
     }
 }
 
@@ -523,11 +729,14 @@ fn evaluate_constrained<F>(
 fn best_indices(ys: &[f64], cons: &[Vec<f64>]) -> (Option<usize>, usize) {
     let mut feasible: Option<usize> = None;
     let mut least_violating = 0usize;
+    let mut best_viol = max_violation(&cons[0]);
     for (i, (y, c)) in ys.iter().zip(cons.iter()).enumerate() {
-        if max_violation(c) < max_violation(&cons[least_violating]) {
+        let v = max_violation(c);
+        if v < best_viol || (v == best_viol && *y < ys[least_violating]) {
             least_violating = i;
+            best_viol = v;
         }
-        if max_violation(c) <= 0.0 {
+        if v <= 0.0 {
             let better = feasible.map(|b| *y < ys[b]).unwrap_or(true);
             if better {
                 feasible = Some(i);
@@ -560,14 +769,13 @@ fn best_point(
 }
 
 fn best_point_owned(
-    xs_norm: &[Array1<f64>],
+    xs: &[Array1<f64>],
     ys: &[f64],
     cons: &[Vec<f64>],
     best: (Option<usize>, usize),
-    bounds: &[(f64, f64)],
 ) -> (Array1<f64>, f64, f64, bool) {
     let (i, fun, viol, feasible) = best_point(ys, cons, best);
-    (denormalize(&xs_norm[i], bounds), fun, viol, feasible)
+    (xs[i].clone(), fun, viol, feasible)
 }
 
 fn best_center(xs_norm: &[Array1<f64>], best: (Option<usize>, usize)) -> Array1<f64> {

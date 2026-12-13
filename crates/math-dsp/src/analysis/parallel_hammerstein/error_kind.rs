@@ -221,7 +221,12 @@ pub(super) fn centered_rms(values: &[f64]) -> Result<f64, PolynomialFitError> {
             ));
         }
         let count = (index + 1) as f64;
-        mean = mean * ((count - 1.0) / count) + value / count;
+        let delta = value - mean;
+        if delta.is_finite() {
+            mean += delta / count;
+        } else {
+            mean = mean * ((count - 1.0) / count) + value / count;
+        }
     }
     let norm = values
         .iter()

@@ -24,9 +24,11 @@ pub(crate) fn detect_reflections(
     let mixing_time = config.mixing_time_samples().min(rir.len());
     let (ds_pre, ds_post) = config.direct_sound_window_samples();
 
-    // Direct sound exclusion zone
+    // Direct sound exclusion zone (always exclude at least direct_sound_toa itself)
     let ds_start = direct_sound_toa.saturating_sub(ds_pre);
-    let ds_end = (direct_sound_toa + ds_post).min(rir.len());
+    let ds_end = direct_sound_toa
+        .saturating_add(ds_post.max(1))
+        .min(rir.len());
 
     // Number of analysis windows up to mixing time
     let num_windows = if window_len > 0 {
@@ -39,8 +41,8 @@ pub(crate) fn detect_reflections(
         .into_par_iter()
         .flat_map(|i| {
             let win_start = i * window_len;
-            let win_end = ((i + 1) * window_len).min(rir.len());
-            if win_start >= rir.len() {
+            let win_end = ((i + 1) * window_len).min(mixing_time);
+            if win_start >= mixing_time {
                 return Vec::new();
             }
 
@@ -69,7 +71,7 @@ pub(crate) fn detect_reflections(
                     continue;
                 }
                 let e = (sample as f64) * (sample as f64);
-                if e > threshold && is_local_energy_peak(rir, j, win_start, win_end) {
+                if e > threshold && is_local_energy_peak(rir, j, 0, rir.len()) {
                     detections.push((j, e));
                 }
             }

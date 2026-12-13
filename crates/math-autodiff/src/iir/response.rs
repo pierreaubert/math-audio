@@ -8,6 +8,21 @@ use crate::module::{Scalar, fconst};
 const SOS_BIN_CHUNK: usize = 8;
 type SosBasisKey = (usize, [u64; 3]);
 
+/// Scale-safe complex division `num / den` avoiding `den.norm_sqr()` overflow/underflow.
+#[inline]
+pub(crate) fn complex_div<T: Scalar>(num: Complex<T>, den: Complex<T>) -> Complex<T> {
+    let scale = den.re.abs().max(den.im.abs());
+    if scale == T::zero() || !scale.is_finite() {
+        return num / den;
+    }
+    let nr = num.re / scale;
+    let ni = num.im / scale;
+    let dr = den.re / scale;
+    let di = den.im / scale;
+    let denom = dr * dr + di * di;
+    Complex::new((nr * dr + ni * di) / denom, (ni * dr - nr * di) / denom)
+}
+
 /// Identity anti-aliasing envelope.
 fn default_gamma<T: Scalar>() -> [T; 3] {
     [T::one(), T::one(), T::one()]
@@ -165,7 +180,7 @@ where
                         let basis2 = basis2_chunk[i];
                         let numerator = b0 * basis0 + b1 * basis1 + b2 * basis2;
                         let denominator = a0 * basis0 + a1 * basis1 + a2 * basis2;
-                        h_chunk[i] *= numerator / denominator;
+                        h_chunk[i] *= complex_div(numerator, denominator);
                     }
                 }
                 for i in 0..SOS_BIN_CHUNK {
@@ -192,7 +207,7 @@ where
                     let a2 = a[[section, 2, out_ch, in_ch]];
                     let numerator = b0 * basis0 + b1 * basis1 + b2 * basis2;
                     let denominator = a0 * basis0 + a1 * basis1 + a2 * basis2;
-                    h_val *= numerator / denominator;
+                    h_val *= complex_div(numerator, denominator);
                 }
                 h[[bin, out_ch, in_ch]] = h_val;
             }
@@ -288,8 +303,9 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     }
 
     h.fill(Complex::from(T::one()));
-    let mut pair_has_zero_b = vec![false; n_out * n_in];
+    let mut pair_needs_safe_vjp = vec![false; n_out * n_in];
     let mut pair_nonzero_b_count = vec![0usize; n_out * n_in];
+    let tiny_b_floor = T::min_positive_value().sqrt();
 
     // Precompute raw pointers and strides for all arrays used in both passes.
     // `b` and `a` share the shape `(K, 3, N_out, N_in)`; `b_response` and
@@ -353,11 +369,11 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
         }
         for out_ch in 0..n_out {
             for in_ch in 0..n_in {
-                // Accumulate numerator and denominator products separately so
-                // only one complex division per bin is needed at the end.
-                let mut num_chunk = [Complex::from(T::one()); SOS_BIN_CHUNK];
-                let mut den_chunk = [Complex::from(T::one()); SOS_BIN_CHUNK];
+                // Accumulate H per section so unnormalized large/small
+                // section coefficients do not overflow or underflow num/den.
+                let mut h_chunk = [Complex::from(T::one()); SOS_BIN_CHUNK];
                 let h_base = out_ch * h_out_stride + in_ch * h_in_stride;
+                let pair_idx = out_ch * n_in + in_ch;
                 for section in 0..n_sections {
                     let coeff_base =
                         section * b_sec_stride + out_ch * b_out_stride + in_ch * b_in_stride;
@@ -394,21 +410,28 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                             *b_resp_ptr.add(resp_base + bin * resp_bin_stride) = numerator;
                             *a_resp_ptr.add(a_resp_base + bin * a_resp_bin_stride) = denominator;
                         }
-                        num_chunk[i] *= numerator;
-                        den_chunk[i] *= denominator;
-                        let pair_idx = out_ch * n_in + in_ch;
+                        h_chunk[i] *= complex_div(numerator, denominator);
                         if numerator == Complex::new(T::zero(), T::zero()) {
-                            pair_has_zero_b[pair_idx] = true;
+                            pair_needs_safe_vjp[pair_idx] = true;
                         } else {
                             pair_nonzero_b_count[pair_idx] += 1;
+                            if numerator.re.abs().max(numerator.im.abs()) <= tiny_b_floor {
+                                pair_needs_safe_vjp[pair_idx] = true;
+                            }
                         }
                     }
                 }
                 // SAFETY: h_base + (bin_start+i)*h_bin_stride stays inside h.
                 unsafe {
-                    for i in 0..SOS_BIN_CHUNK {
+                    for (i, &h_val) in h_chunk.iter().enumerate() {
                         let bin = bin_start + i;
-                        *h_ptr.add(h_base + bin * h_bin_stride) = num_chunk[i] / den_chunk[i];
+                        if h_val == Complex::new(T::zero(), T::zero())
+                            || !h_val.re.is_finite()
+                            || !h_val.im.is_finite()
+                        {
+                            pair_needs_safe_vjp[pair_idx] = true;
+                        }
+                        *h_ptr.add(h_base + bin * h_bin_stride) = h_val;
                     }
                 }
             }
@@ -425,9 +448,9 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
         };
         for out_ch in 0..n_out {
             for in_ch in 0..n_in {
-                let mut num_val = Complex::from(T::one());
-                let mut den_val = Complex::from(T::one());
+                let mut h_val = Complex::from(T::one());
                 let h_base = out_ch * h_out_stride + in_ch * h_in_stride;
+                let pair_idx = out_ch * n_in + in_ch;
                 for section in 0..n_sections {
                     let coeff_base =
                         section * b_sec_stride + out_ch * b_out_stride + in_ch * b_in_stride;
@@ -457,18 +480,25 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                         *b_resp_ptr.add(resp_base + bin * resp_bin_stride) = numerator;
                         *a_resp_ptr.add(a_resp_base + bin * a_resp_bin_stride) = denominator;
                     }
-                    num_val *= numerator;
-                    den_val *= denominator;
-                    let pair_idx = out_ch * n_in + in_ch;
+                    h_val *= complex_div(numerator, denominator);
                     if numerator == Complex::new(T::zero(), T::zero()) {
-                        pair_has_zero_b[pair_idx] = true;
+                        pair_needs_safe_vjp[pair_idx] = true;
                     } else {
                         pair_nonzero_b_count[pair_idx] += 1;
+                        if numerator.re.abs().max(numerator.im.abs()) <= tiny_b_floor {
+                            pair_needs_safe_vjp[pair_idx] = true;
+                        }
                     }
+                }
+                if h_val == Complex::new(T::zero(), T::zero())
+                    || !h_val.re.is_finite()
+                    || !h_val.im.is_finite()
+                {
+                    pair_needs_safe_vjp[pair_idx] = true;
                 }
                 // SAFETY: h_base + bin*h_bin_stride is in bounds.
                 unsafe {
-                    *h_ptr.add(h_base + bin * h_bin_stride) = num_val / den_val;
+                    *h_ptr.add(h_base + bin * h_bin_stride) = h_val;
                 }
             }
         }
@@ -476,6 +506,7 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
 
     let mut db = Array4::zeros((n_sections, 3, n_out, n_in));
     let mut da = Array4::zeros((n_sections, 3, n_out, n_in));
+    let mut prefix = Vec::new();
 
     for out_ch in 0..n_out {
         for in_ch in 0..n_in {
@@ -486,31 +517,41 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
             if n_sections >= 2 && pair_nonzero_b_count[pair_idx] == 0 {
                 continue;
             }
-            if pair_has_zero_b[pair_idx] {
-                for section in 0..n_sections {
-                    for tap in 0..3 {
-                        let mut numerator_gradient = T::zero();
-                        let mut denominator_gradient = T::zero();
-                        for bin in 0..n_bins {
-                            let b_bin = b_response[[section, bin, out_ch, in_ch]];
-                            let a_bin = a_response[[section, bin, out_ch, in_ch]];
-                            let mut other_sections = Complex::new(T::one(), T::zero());
-                            for other in 0..n_sections {
-                                if other != section {
-                                    other_sections *= b_response[[other, bin, out_ch, in_ch]]
-                                        / a_response[[other, bin, out_ch, in_ch]];
-                                }
-                            }
-                            let frequency_term = basis.response[[tap, bin]];
-                            let derivative_b = other_sections * frequency_term / a_bin;
-                            let derivative_a =
-                                -other_sections * b_bin * frequency_term / (a_bin * a_bin);
-                            let loss_gradient = dl_dh[[bin, out_ch, in_ch]].conj();
-                            numerator_gradient += (loss_gradient * derivative_b).re;
-                            denominator_gradient += (loss_gradient * derivative_a).re;
-                        }
-                        db[[section, tap, out_ch, in_ch]] = numerator_gradient;
-                        da[[section, tap, out_ch, in_ch]] = denominator_gradient;
+            if pair_needs_safe_vjp[pair_idx] {
+                if n_sections == 0 {
+                    continue;
+                }
+                prefix.resize(n_sections, Complex::new(T::one(), T::zero()));
+                let one = Complex::new(T::one(), T::zero());
+                for bin in 0..n_bins {
+                    prefix[0] = one;
+                    for section in 1..n_sections {
+                        let prev_ratio = complex_div(
+                            b_response[[section - 1, bin, out_ch, in_ch]],
+                            a_response[[section - 1, bin, out_ch, in_ch]],
+                        );
+                        prefix[section] = prefix[section - 1] * prev_ratio;
+                    }
+                    let loss_gradient = dl_dh[[bin, out_ch, in_ch]].conj();
+                    let freq0_re = basis.response[[0, bin]].re;
+                    let freq1 = basis.response[[1, bin]];
+                    let freq2 = basis.response[[2, bin]];
+                    let mut suffix = one;
+                    for section in (0..n_sections).rev() {
+                        let b_bin = b_response[[section, bin, out_ch, in_ch]];
+                        let a_bin = a_response[[section, bin, out_ch, in_ch]];
+                        let other_sections = prefix[section] * suffix;
+                        let section_ratio = complex_div(b_bin, a_bin);
+                        let cb = loss_gradient * complex_div(other_sections, a_bin);
+                        let ca =
+                            -loss_gradient * complex_div(other_sections * section_ratio, a_bin);
+                        db[[section, 0, out_ch, in_ch]] += cb.re * freq0_re;
+                        da[[section, 0, out_ch, in_ch]] += ca.re * freq0_re;
+                        db[[section, 1, out_ch, in_ch]] += (cb * freq1).re;
+                        da[[section, 1, out_ch, in_ch]] += (ca * freq1).re;
+                        db[[section, 2, out_ch, in_ch]] += (cb * freq2).re;
+                        da[[section, 2, out_ch, in_ch]] += (ca * freq2).re;
+                        suffix *= section_ratio;
                     }
                 }
             } else {
@@ -542,10 +583,8 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                             let h_bin = *h_ptr.add(h_base + bin * h_bin_stride);
                             let loss_gradient = (*dl_ptr.add(dl_base + bin * dl_bin_stride)).conj();
 
-                            let inv_b = Complex::from(T::one()) / b_bin;
-                            let inv_a = Complex::from(T::one()) / a_bin;
-                            let cb = loss_gradient * h_bin * inv_b;
-                            let ca = -loss_gradient * h_bin * inv_a;
+                            let cb = loss_gradient * complex_div(h_bin, b_bin);
+                            let ca = -loss_gradient * complex_div(h_bin, a_bin);
 
                             let freq0_re = (*basis_ptr.add(bin)).re;
                             g0_num += cb.re * freq0_re;
@@ -611,7 +650,7 @@ where
                     let denominator = a0 * basis0 + a1 * basis1 + a2 * basis2;
                     b_response[[section, bin, out_ch, in_ch]] = numerator;
                     a_response[[section, bin, out_ch, in_ch]] = denominator;
-                    h[[bin, out_ch, in_ch]] *= numerator / denominator;
+                    h[[bin, out_ch, in_ch]] *= complex_div(numerator, denominator);
                 }
             }
         }
@@ -628,8 +667,10 @@ where
                     let mut other_sections = one;
                     for other in 0..n_sections {
                         if other != section {
-                            other_sections *= b_response[[other, bin, out_ch, in_ch]]
-                                / a_response[[other, bin, out_ch, in_ch]];
+                            other_sections *= complex_div(
+                                b_response[[other, bin, out_ch, in_ch]],
+                                a_response[[other, bin, out_ch, in_ch]],
+                            );
                         }
                     }
                     other_response[[section, bin, out_ch, in_ch]] = other_sections;
@@ -653,9 +694,10 @@ where
                         let other_sections = other_response[[section, bin, out_ch, in_ch]];
 
                         jacobian_b[[bin, section, tap, out_ch, in_ch]] =
-                            other_sections * envelope_bin / a_bin;
-                        jacobian_a[[bin, section, tap, out_ch, in_ch]] =
-                            -other_sections * b_bin * envelope_bin / (a_bin * a_bin);
+                            other_sections * complex_div(envelope_bin, a_bin);
+                        jacobian_a[[bin, section, tap, out_ch, in_ch]] = -(other_sections
+                            * complex_div(b_bin, a_bin))
+                            * complex_div(envelope_bin, a_bin);
                     }
                 }
             }
@@ -771,8 +813,8 @@ pub fn sos_frequency_response_parallel<T: BasisCache>(
         .to_shape((n_sections, 3, n_channels, 1))
         .map_err(|e| AutodiffError::Message(e.to_string()))?;
     let basis = SosFrequencyBasis::<T>::new(nfft, &gamma);
-    let resp = sos_response_impl(&b4, &a4, &basis);
-    Ok(resp.h.index_axis(Axis(2), 0).to_owned())
+    let h = sos_frequency_response_impl(&b4, &a4, &basis);
+    Ok(h.index_axis(Axis(2), 0).to_owned())
 }
 
 /// Compute the analytical Jacobian of the SOS frequency response for a flat

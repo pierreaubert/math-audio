@@ -15,10 +15,19 @@ pub(crate) fn mutant_adaptive_into<R: Rng + ?Sized>(
     f: f64,
     rng: &mut R,
 ) {
+    let npop = pop.nrows();
+    if npop < 2 || sorted_indices.is_empty() {
+        if npop > 0 {
+            out.assign(&pop.row(i));
+        }
+        return;
+    }
+
     // Calculate w% of population size for adaptive selection
-    let w_size = ((w * pop.nrows() as f64) as usize)
+    let w_size = ((w.max(0.0) * npop as f64) as usize)
         .max(1)
-        .min(pop.nrows() - 1);
+        .min(npop - 1)
+        .min(sorted_indices.len());
 
     // Select gr_better from top w% individuals randomly
     let top_indices = &sorted_indices[0..w_size];
@@ -26,17 +35,16 @@ pub(crate) fn mutant_adaptive_into<R: Rng + ?Sized>(
 
     // Need two distinct random indices different from i and gr_better_idx
     let mut available = [0usize; 2];
-    let n_found = distinct_indices_with_excludes_into(
-        &[i, gr_better_idx],
-        2,
-        pop.nrows(),
-        rng,
-        &mut available,
-    );
+    let n_found =
+        distinct_indices_with_excludes_into(&[i, gr_better_idx], 2, npop, rng, &mut available);
 
     if n_found < 2 {
         // Fallback to standard rand1 if not enough individuals
-        mutant_rand1_into(out, i, pop, f, rng);
+        if npop >= 4 {
+            mutant_rand1_into(out, i, pop, f, rng);
+        } else {
+            out.assign(&pop.row(i));
+        }
         return;
     }
 
@@ -148,5 +156,33 @@ mod tests {
                 xi
             );
         }
+    }
+
+    #[test]
+    fn adaptive_into_handles_small_np_and_boundary_w() {
+        use ndarray::{Array1, Array2, array};
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        let mut rng = StdRng::seed_from_u64(99);
+
+        // npop = 1, dim = 2: does not underflow or panic
+        let pop1 = array![[1.5, -2.5]];
+        let mut out1 = Array1::zeros(2);
+        super::mutant_adaptive_into(&mut out1, 0, &pop1, &[0], 0.5, 0.8, &mut rng);
+        assert_eq!(out1, array![1.5, -2.5]);
+
+        // npop = 3 with i == gr_better_idx (sorted[0] == 0, w = 0.0 => w_size = 1):
+        // With duplicate-exclude fix, excludes &[0, 0] yields 2 distinct indices (1 and 2).
+        let pop3 = array![[0.0], [10.0], [10.0]];
+        let mut out3 = Array1::zeros(1);
+        super::mutant_adaptive_into(&mut out3, 0, &pop3, &[0, 1, 2], 0.0, 0.5, &mut rng);
+        assert_eq!(out3[0], 0.0);
+
+        // npop = 4, dim = 0, w = 1.0
+        let pop4_0 = Array2::zeros((4, 0));
+        let mut out0 = Array1::zeros(0);
+        super::mutant_adaptive_into(&mut out0, 0, &pop4_0, &[0, 1, 2, 3], 1.0, 0.8, &mut rng);
+        assert_eq!(out0.len(), 0);
     }
 }

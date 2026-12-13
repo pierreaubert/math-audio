@@ -20,7 +20,8 @@ use ndarray::Array1;
 /// # Errors
 ///
 /// Returns `DEError::InvalidBounds` if any bound pair has upper < lower.
-/// Returns `DEError::InvalidConfig` if the evaluation budget cannot fund a complete search unit.
+/// Returns `DEError::InvalidConfig` if any bound pair is non-finite, `x0` contains
+/// non-finite values, or the evaluation budget cannot fund a complete search unit.
 ///
 /// # Example
 ///
@@ -55,6 +56,11 @@ where
     for (i, (lo, hi)) in bounds.iter().enumerate() {
         lower[i] = *lo;
         upper[i] = *hi;
+        if !lo.is_finite() || !hi.is_finite() {
+            return Err(DEError::InvalidConfig {
+                message: format!("bounds at index {i} must be finite, got [{lo}, {hi}]"),
+            });
+        }
         if hi < lo {
             return Err(DEError::InvalidBounds {
                 index: i,

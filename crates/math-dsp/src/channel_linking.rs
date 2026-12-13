@@ -24,7 +24,11 @@ pub fn compute_linked_levels(per_channel_db: &[f32], link: f32, output: &mut [f3
         return;
     }
 
-    let link = link.clamp(0.0, 1.0);
+    let link = if link.is_nan() {
+        0.0
+    } else {
+        link.clamp(0.0, 1.0)
+    };
 
     if link <= 0.0 {
         output.copy_from_slice(per_channel_db);
@@ -52,7 +56,7 @@ pub fn compute_linked_levels(per_channel_db: &[f32], link: f32, output: &mut [f3
 /// Returns `(left_linked, right_linked)`.
 #[inline]
 pub fn link_stereo(left_db: f32, right_db: f32, link: f32) -> (f32, f32) {
-    if link <= 0.0 {
+    if link.is_nan() || link <= 0.0 {
         return (left_db, right_db);
     }
     let max_level = left_db.max(right_db);

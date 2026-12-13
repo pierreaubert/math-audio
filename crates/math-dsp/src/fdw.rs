@@ -103,11 +103,19 @@ pub fn analyze_impulse_response_fdw(
     if config.cycles <= 0.0 || !config.cycles.is_finite() {
         return Err("cycles must be positive and finite".to_string());
     }
-    if config.min_window_ms <= 0.0
+    if !config.min_window_ms.is_finite()
+        || !config.max_window_ms.is_finite()
+        || config.min_window_ms <= 0.0
         || config.max_window_ms <= 0.0
         || config.min_window_ms > config.max_window_ms
     {
-        return Err("window limits must be positive and ordered".to_string());
+        return Err("window limits must be positive, finite, and ordered".to_string());
+    }
+    if !config.hop_fraction.is_finite()
+        || !config.smoothing_octaves.is_finite()
+        || !config.direct_gate_width_windows.is_finite()
+    {
+        return Err("window scan parameters must be finite".to_string());
     }
 
     let nyquist = sample_rate * 0.5;
@@ -131,11 +139,13 @@ pub fn analyze_impulse_response_fdw(
             let sigma_samples = (window_samples as f32 / 6.0).max(1.0);
             let half_support = (sigma_samples * 3.0).ceil() as usize;
 
-            let kernel = MorletKernel::new(freq, sample_rate, sigma_samples, half_support);
+            let kernel_half_support = half_support.min(impulse_response.len().saturating_sub(1));
+            let kernel = MorletKernel::new(freq, sample_rate, sigma_samples, kernel_half_support);
             let (direct_power, direct_tf_energy, total_tf_energy) = time_frequency_energy(
                 impulse_response,
                 direct_sample,
                 &kernel,
+                half_support,
                 window_samples,
                 config,
             );
@@ -143,8 +153,10 @@ pub fn analyze_impulse_response_fdw(
             FdwFrequencyPoint {
                 magnitude_db: power_to_db(direct_power),
                 full_energy_db: power_to_db(total_tf_energy),
-                direct_energy_ratio: if total_tf_energy > MIN_POWER {
-                    (direct_tf_energy / total_tf_energy).clamp(0.0, 1.0)
+                direct_energy_ratio: if total_tf_energy > f64::from(MIN_POWER)
+                    && total_tf_energy.is_finite()
+                {
+                    (direct_tf_energy / total_tf_energy).clamp(0.0, 1.0) as f32
                 } else {
                     0.0
                 },
@@ -188,16 +200,18 @@ pub fn analyze_impulse_response_fdw(
 }
 
 fn find_direct_sound_sample(impulse_response: &[f32]) -> usize {
-    impulse_response
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| {
-            a.abs()
-                .partial_cmp(&b.abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(idx, _)| idx)
-        .unwrap_or(0)
+    let mut best_idx = 0usize;
+    let mut best_abs = -1.0_f32;
+    for (idx, &sample) in impulse_response.iter().enumerate() {
+        if sample.is_finite() {
+            let a = sample.abs();
+            if a > best_abs {
+                best_abs = a;
+                best_idx = idx;
+            }
+        }
+    }
+    best_idx
 }
 
 fn log_spaced_frequencies(num_points: usize, min_freq: f32, max_freq: f32) -> Vec<f32> {
@@ -205,10 +219,19 @@ fn log_spaced_frequencies(num_points: usize, min_freq: f32, max_freq: f32) -> Ve
         return vec![min_freq];
     }
 
-    let log_start = min_freq.ln();
-    let log_end = max_freq.ln();
+    let log_start = f64::from(min_freq).ln();
+    let log_end = f64::from(max_freq).ln();
     (0..num_points)
-        .map(|i| (log_start + (log_end - log_start) * i as f32 / (num_points - 1) as f32).exp())
+        .map(|i| {
+            if i == 0 {
+                min_freq
+            } else if i + 1 == num_points {
+                max_freq
+            } else {
+                let t = i as f64 / (num_points - 1) as f64;
+                ((log_start + (log_end - log_start) * t).exp() as f32).clamp(min_freq, max_freq)
+            }
+        })
         .collect()
 }
 
@@ -254,17 +277,20 @@ impl MorletKernel {
         }
     }
 
-    fn power_at(&self, impulse_response: &[f32], center: usize) -> f32 {
+    fn power_at(&self, impulse_response: &[f32], center: usize) -> f64 {
         let start = center.saturating_sub(self.half_support);
         let end = (center + self.half_support + 1).min(impulse_response.len());
         let table_base = (start as isize - center as isize + self.half_support as isize) as usize;
-        let mut re = 0.0_f32;
-        let mut im = 0.0_f32;
+        let mut re = 0.0_f64;
+        let mut im = 0.0_f64;
 
         for (offset, &sample) in impulse_response[start..end].iter().enumerate() {
-            let t = table_base + offset;
-            re += sample * self.re[t];
-            im += sample * self.im[t];
+            if sample.is_finite() {
+                let t = table_base + offset;
+                let s = f64::from(sample);
+                re += s * f64::from(self.re[t]);
+                im += s * f64::from(self.im[t]);
+            }
         }
 
         re * re + im * im
@@ -279,13 +305,14 @@ fn time_frequency_energy(
     impulse_response: &[f32],
     direct_sample: usize,
     kernel: &MorletKernel,
+    half_support: usize,
     window_samples: usize,
     config: &FdwConfig,
-) -> (f32, f32, f32) {
+) -> (f64, f64, f64) {
     let hop_fraction = config.hop_fraction.clamp(0.05, 1.0);
     let hop = ((window_samples as f32 * hop_fraction).round() as usize).max(1);
     let direct_radius =
-        ((kernel.half_support as f32) * config.direct_gate_width_windows.max(0.0)).round() as usize;
+        ((half_support as f32) * config.direct_gate_width_windows.max(0.0)).round() as usize;
 
     // Gate centers: multiples of hop below len, plus direct_sample and len-1,
     // in ascending order with duplicates removed (same set and order as the
@@ -299,9 +326,9 @@ fn time_frequency_energy(
     let mut extra_idx = 0usize;
     let mut prev_center: Option<usize> = None;
 
-    let mut direct_gate_power = 0.0_f32;
-    let mut direct_energy = 0.0_f32;
-    let mut total_energy = 0.0_f32;
+    let mut direct_gate_power = 0.0_f64;
+    let mut direct_energy = 0.0_f64;
+    let mut total_energy = 0.0_f64;
 
     loop {
         let next_extra = match extra_idx {
@@ -343,8 +370,8 @@ fn time_frequency_energy(
     (direct_gate_power, direct_energy, total_energy)
 }
 
-fn power_to_db(power: f32) -> f32 {
-    10.0 * power.max(MIN_POWER).log10()
+fn power_to_db(power: f64) -> f32 {
+    (10.0 * power.max(f64::from(MIN_POWER)).log10()) as f32
 }
 
 #[cfg(test)]
@@ -450,8 +477,8 @@ mod tests {
                 }
             }
 
-            let ref_mag_db = power_to_db(direct_power);
-            let ref_full_db = power_to_db(total_energy);
+            let ref_mag_db = power_to_db(f64::from(direct_power));
+            let ref_full_db = power_to_db(f64::from(total_energy));
             let ref_ratio = if total_energy > MIN_POWER {
                 (direct_energy / total_energy).clamp(0.0, 1.0)
             } else {
