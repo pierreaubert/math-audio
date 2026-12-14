@@ -70,6 +70,18 @@ fn mse_loss_f64(output: &DiffTensor<f64>, target: &DiffTensor<f64>) -> f64 {
         .sum()
 }
 
+fn mse_loss_channel_f64(output: &DiffTensor<f64>, target: &DiffTensor<f64>, ch: usize) -> f64 {
+    let shape = output.data.shape();
+    let (batch, n_bins) = (shape[0], shape[1]);
+    let mut sum = 0.0_f64;
+    for b in 0..batch {
+        for bin in 0..n_bins {
+            sum += (output.data[[b, bin, ch]] - target.data[[b, bin, ch]]).norm_sqr();
+        }
+    }
+    sum
+}
+
 fn mse_grad_f64(output: &DiffTensor<f64>, target: &DiffTensor<f64>) -> DiffTensor<f64> {
     let data: Vec<Complex64> = output
         .data
@@ -585,21 +597,24 @@ proptest! {
         let grad_in = peq.backward(&x1, &y1, &grad_out).unwrap();
         let param_grad = peq.param_grad.clone();
 
-        let eps = 1e-4;
+        let eps = 1e-6;
         for s in 0..n_sections {
             for p in 0..3 {
                 for ch in 0..n_channels {
                     let mut p_plus = peq.clone();
                     p_plus.param[[s, p, ch]] += eps;
-                    let l_plus = mse_loss_f64(&p_plus.forward(&x1).unwrap(), &target);
+                    let l_plus = mse_loss_channel_f64(&p_plus.forward(&x1).unwrap(), &target, ch);
                     let mut p_minus = peq.clone();
                     p_minus.param[[s, p, ch]] -= eps;
-                    let l_minus = mse_loss_f64(&p_minus.forward(&x1).unwrap(), &target);
+                    let l_minus = mse_loss_channel_f64(&p_minus.forward(&x1).unwrap(), &target, ch);
                     let fd = (l_plus - l_minus) / (2.0 * eps);
                     let an = param_grad[[s, p, ch]];
+                    let fd_roundoff =
+                        16.0 * l_plus.abs().max(l_minus.abs()) * f64::EPSILON / (2.0 * eps);
+                    let tol = (1e-4 * fd.abs().max(1.0)).max(fd_roundoff);
                     prop_assert!(
-                        (an - fd).abs() <= 1e-4 * fd.abs().max(1.0),
-                        "PEQ param_grad[{s},{p},{ch}]={an} != fd={fd}"
+                        (an - fd).abs() <= tol,
+                        "PEQ param_grad[{s},{p},{ch}]={an} != fd={fd} (tol={tol})"
                     );
                 }
             }
@@ -612,21 +627,35 @@ proptest! {
             let mut xm = x1.data.clone();
             xp[[b, bin, ch]].re += eps;
             xm[[b, bin, ch]].re -= eps;
-            let fd_re = (mse_loss_f64(&peq.forward(&DiffTensor::from_array(xp)).unwrap(), &target)
-                - mse_loss_f64(&peq.forward(&DiffTensor::from_array(xm)).unwrap(), &target))
-                / (2.0 * eps);
+            let lp_re =
+                mse_loss_channel_f64(&peq.forward(&DiffTensor::from_array(xp)).unwrap(), &target, ch);
+            let lm_re =
+                mse_loss_channel_f64(&peq.forward(&DiffTensor::from_array(xm)).unwrap(), &target, ch);
+            let fd_re = (lp_re - lm_re) / (2.0 * eps);
 
             let mut xpi = x1.data.clone();
             let mut xmi = x1.data.clone();
             xpi[[b, bin, ch]].im += eps;
             xmi[[b, bin, ch]].im -= eps;
-            let fd_im = (mse_loss_f64(&peq.forward(&DiffTensor::from_array(xpi)).unwrap(), &target)
-                - mse_loss_f64(&peq.forward(&DiffTensor::from_array(xmi)).unwrap(), &target))
-                / (2.0 * eps);
+            let lp_im = mse_loss_channel_f64(
+                &peq.forward(&DiffTensor::from_array(xpi)).unwrap(),
+                &target,
+                ch,
+            );
+            let lm_im = mse_loss_channel_f64(
+                &peq.forward(&DiffTensor::from_array(xmi)).unwrap(),
+                &target,
+                ch,
+            );
+            let fd_im = (lp_im - lm_im) / (2.0 * eps);
 
             let g = grad_in.data[[b, bin, ch]];
-            prop_assert!((g.re - fd_re).abs() <= 1e-4 * fd_re.abs().max(1.0));
-            prop_assert!((g.im - fd_im).abs() <= 1e-4 * fd_im.abs().max(1.0));
+            let tol_re = (1e-4 * fd_re.abs().max(1.0))
+                .max(16.0 * lp_re.abs().max(lm_re.abs()) * f64::EPSILON / (2.0 * eps));
+            let tol_im = (1e-4 * fd_im.abs().max(1.0))
+                .max(16.0 * lp_im.abs().max(lm_im.abs()) * f64::EPSILON / (2.0 * eps));
+            prop_assert!((g.re - fd_re).abs() <= tol_re);
+            prop_assert!((g.im - fd_im).abs() <= tol_im);
         }
     }
 
@@ -664,7 +693,7 @@ proptest! {
         // Gradients match finite differences
         let g_sm = peq_smoothness_penalty_backward(&param).unwrap();
         let g_sp = peq_sparsity_penalty_backward(&param).unwrap();
-        let eps = 1e-4;
+        let eps = 1e-6;
         for k in 0..n_sections {
             for p in 0..3 {
                 for ch in 0..n_channels {
@@ -735,7 +764,7 @@ proptest! {
         let grad_in = geq.backward(&x, &y, &grad_out).unwrap();
         let param_grad = geq.param_grad.clone();
 
-        let eps = 1e-4;
+        let eps = 1e-5;
         for b in 0..n_bands {
             for ch in 0..n_channels {
                 let mut gp = geq.clone();
@@ -1031,6 +1060,77 @@ fn nonfinite_params_and_scalars_are_rejected_consistently() {
                 assert!(svf.backward(&x, &valid_svf_out, &valid_svf_out).is_err());
                 assert!(svf.param_grad.iter().all(|&g| g == 0.0));
             }
+        }
+    }
+}
+
+#[test]
+fn gate2_peq_steep_lowshelf_backward_regression() {
+    let nfft = 64;
+    let fs = 8_000.0_f64;
+    // Scale amplitude to keep cascaded Q=18, +24 dB shelf MSE O(1) so eps=1e-6 FD avoids f64 cancellation.
+    let x = DiffTensor::from_array(make_spectrum_f64(2, nfft, 2, 193).data.mapv(|c| c * 1e-2));
+    let target =
+        DiffTensor::from_array(target_spectrum_f64(2, nfft, 2, 193).data.mapv(|c| c * 1e-2));
+
+    for &(fc_raw, q_raw, gain_raw) in &[(-0.5_f64, 2.0, -24.0), (1.2, 2.9, 24.0), (-2.5, 2.5, 18.0)]
+    {
+        let mut peq = ParametricEq::<f64>::new(nfft, fs, 2, 2, PeqBandType::Lowshelf, 0.0).unwrap();
+        for s in 0..2 {
+            for ch in 0..2 {
+                peq.param[[s, 0, ch]] = fc_raw + 0.15 * (s as f64) - 0.1 * (ch as f64);
+                peq.param[[s, 1, ch]] = q_raw - 0.1 * (ch as f64);
+                peq.param[[s, 2, ch]] = gain_raw * if ch == 0 { 1.0 } else { -0.75 };
+            }
+        }
+
+        let y = peq.forward(&x).unwrap();
+        let grad_out = mse_grad_f64(&y, &target);
+        peq.zero_grad();
+        let grad_in = peq.backward(&x, &y, &grad_out).unwrap();
+        let param_grad = peq.param_grad.clone();
+
+        let eps = 1e-6;
+        for s in 0..2 {
+            for p in 0..3 {
+                for ch in 0..2 {
+                    let mut p_plus = peq.clone();
+                    p_plus.param[[s, p, ch]] += eps;
+                    let l_plus = mse_loss_f64(&p_plus.forward(&x).unwrap(), &target);
+                    let mut p_minus = peq.clone();
+                    p_minus.param[[s, p, ch]] -= eps;
+                    let l_minus = mse_loss_f64(&p_minus.forward(&x).unwrap(), &target);
+                    let fd = (l_plus - l_minus) / (2.0 * eps);
+                    let an = param_grad[[s, p, ch]];
+                    assert!(
+                        (an - fd).abs() <= 1e-4 * fd.abs().max(1.0),
+                        "steep Lowshelf param_grad[{s},{p},{ch}]={an} != fd={fd}"
+                    );
+                }
+            }
+        }
+
+        for &(b, bin, ch) in &[(0, 0, 0), (1, 11, 1)] {
+            let mut xp = x.data.clone();
+            let mut xm = x.data.clone();
+            xp[[b, bin, ch]].re += eps;
+            xm[[b, bin, ch]].re -= eps;
+            let fd_re = (mse_loss_f64(&peq.forward(&DiffTensor::from_array(xp)).unwrap(), &target)
+                - mse_loss_f64(&peq.forward(&DiffTensor::from_array(xm)).unwrap(), &target))
+                / (2.0 * eps);
+
+            let mut xpi = x.data.clone();
+            let mut xmi = x.data.clone();
+            xpi[[b, bin, ch]].im += eps;
+            xmi[[b, bin, ch]].im -= eps;
+            let fd_im =
+                (mse_loss_f64(&peq.forward(&DiffTensor::from_array(xpi)).unwrap(), &target)
+                    - mse_loss_f64(&peq.forward(&DiffTensor::from_array(xmi)).unwrap(), &target))
+                    / (2.0 * eps);
+
+            let g = grad_in.data[[b, bin, ch]];
+            assert!((g.re - fd_re).abs() <= 1e-4 * fd_re.abs().max(1.0));
+            assert!((g.im - fd_im).abs() <= 1e-4 * fd_im.abs().max(1.0));
         }
     }
 }
