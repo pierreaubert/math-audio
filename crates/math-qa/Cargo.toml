@@ -21,10 +21,10 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-math-analog = { path = "../math-analog" }
-math-convex-hull = { path = "../math-convex-hull" }
-math-delaunay = { path = "../math-delaunay" }
-math-autodiff = { path = "../math-autodiff" }
+math-analog = { workspace = true }
+math-convex-hull = { workspace = true }
+math-delaunay = { workspace = true }
+math-autodiff = { workspace = true }
 math-dsp = { workspace = true }
 math-iir-fir = { workspace = true }
 math-optimisation = { workspace = true }

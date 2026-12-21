@@ -32,7 +32,7 @@ base64 = "0"
 byteorder = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
-log = "0.4"
+log = "0.4.28"
 thiserror = "2"
 criterion = "0.8"
 
@@ -71,6 +71,12 @@ hound = "3.5"
 proptest = "1.9"
 tempfile = "3.23"
 
+libc = { version = "=0.2.191" }
+math-analog = { path = "crates/math-analog" }
+math-autodiff = { path = "crates/math-autodiff" }
+math-convex-hull = { path = "crates/math-convex-hull" }
+math-delaunay = { path = "crates/math-delaunay" }
+stats_alloc = { version = "0.1.10" }
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"

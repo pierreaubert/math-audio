@@ -28,11 +28,11 @@ default = []
 fitting = ["dep:math-optimisation", "dep:ndarray", "dep:serde"]
 
 [dev-dependencies]
-libc = "=0.2.191"
+libc = { workspace = true }
 approx = { workspace = true }
 criterion = { workspace = true }
 proptest = { workspace = true }
-stats_alloc = "0.1.10"
+stats_alloc = { workspace = true }
 
 [[bench]]
 name = "harmonics"
