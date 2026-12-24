@@ -90,9 +90,12 @@ pub use fir::{
 
 // Re-export FIR design types and functions (frequency response matching)
 pub use fir_design::{
-    FirDesignConfig, FirDesignContext, FirPhase, PreRingingAnalysis, PreRingingConfig,
-    analyze_pre_ringing, generate_fir_from_response, generate_kirkeby_correction, save_fir_to_wav,
-    suppress_pre_ringing,
+    AnticausalPole, FirDesignConfig, FirDesignContext, FirPhase, PreRingingAnalysis,
+    PreRingingConfig, PreRingingMethod, SelectiveAllpassPlan, SelectiveAllpassWorkspace,
+    analyze_pre_ringing, apply_selective_allpass_to_spectrum, compute_anticausal_energy_ratio,
+    evaluate_regularized_rational_with_allpass, extract_anticausal_poles_from_spectrum,
+    extract_anticausal_poles_rational, generate_fir_from_response, generate_kirkeby_correction,
+    save_fir_to_wav, select_poles_within_budget, suppress_pre_ringing,
 };
 
 // Re-export phase smoothing functions

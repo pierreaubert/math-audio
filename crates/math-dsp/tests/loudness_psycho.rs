@@ -20,11 +20,16 @@ use math_audio_dsp::binaural_loudness::{
     measure_binaural_from_surround,
 };
 use math_audio_dsp::ebur128::Mode;
+#[allow(
+    deprecated,
+    reason = "verify legacy spectral_roughness parity against roughness_from_spectrum"
+)]
+use math_audio_dsp::psychoacoustics::spectral_roughness;
 use math_audio_dsp::psychoacoustics::{
     BARK_CENTER_FREQUENCIES, PsychoacousticFeatures, bark_spectrum, convolve_stereo_hrtf,
     convolve_time_domain, critical_bandwidth, excitation_pattern, iso226_hearing_threshold_db,
     ltass_program_weight_db, roughness_from_spectrum, specific_loudness, specific_loudness_ltass,
-    spectral_roughness, total_loudness,
+    total_loudness,
 };
 use math_audio_dsp::replaygain::{
     ReplayGainAnalyzer, compute_album_gain, compute_album_gain_pooled,
@@ -318,6 +323,10 @@ proptest! {
 
         // Roughness consistency & uniform dB shift invariance
         let r1 = roughness_from_spectrum(&freqs, &spl);
+        #[allow(
+            deprecated,
+            reason = "verify legacy spectral_roughness parity against roughness_from_spectrum"
+        )]
         let r1_spec = spectral_roughness(&freqs, &spl);
         let r2 = roughness_from_spectrum(&freqs, &spl_shifted);
         prop_assert_eq!(r1.to_bits(), r1_spec.to_bits());

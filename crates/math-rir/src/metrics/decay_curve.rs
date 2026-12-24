@@ -136,8 +136,27 @@ impl DecayCurve {
     /// or the truncated tail lacks 10 dB of energy headroom below the fit.
     /// A high fit r² alone does not establish sufficient decay dynamic range.
     pub fn fit_db_range(&self, upper_db: f64, lower_db: f64) -> Option<(f64, f64, f64)> {
+        self.fit_db_range_with_buffer(upper_db, lower_db, 10.0, 0.95)
+    }
+
+    /// Least-squares fit of the decay between two dB thresholds with configurable
+    /// noise-floor headroom buffer (`min_headroom_db`) and minimum `r²` (`min_r2`).
+    ///
+    /// ISO 3382-2 requires `min_headroom_db = 10.0` and `min_r2 = 0.95`.
+    /// Distance-adapted `T_d` estimation (Karsai et al., FA2026 `000951`) relaxes
+    /// the noise-floor buffer to `min_headroom_db = 3.0`.
+    pub fn fit_db_range_with_buffer(
+        &self,
+        upper_db: f64,
+        lower_db: f64,
+        min_headroom_db: f64,
+        min_r2: f64,
+    ) -> Option<(f64, f64, f64)> {
         if !upper_db.is_finite()
             || !lower_db.is_finite()
+            || !min_headroom_db.is_finite()
+            || min_headroom_db < 0.0
+            || !min_r2.is_finite()
             || upper_db <= lower_db
             || !self.sample_rate.is_finite()
             || self.sample_rate <= 0.0
@@ -157,14 +176,7 @@ impl DecayCurve {
         if fit.0 >= 0.0 {
             return None;
         }
-        // A single-slope reverberation time requires the fitted window to
-        // actually follow one slope. 0.95 is the ISO 3382-1 acceptance
-        // threshold already used by `Iso3382Metrics::fit_is_valid`; a late
-        // reflection or double-slope tail inside the window lowers r² and
-        // must fail here rather than return a biased slope with the
-        // quality verdict left to each caller.
-        const MIN_FIT_R2: f64 = 0.95;
-        if !fit.2.is_finite() || fit.2 < MIN_FIT_R2 {
+        if !fit.2.is_finite() || fit.2 < min_r2 {
             return None;
         }
 
@@ -189,15 +201,45 @@ impl DecayCurve {
         }
         let omitted_fraction =
             tail_energy_fraction * self.sample_rate / (tail_len as f64 * energy_decay_rate);
-        // At least 10 dB headroom limits the estimated unobserved tail to
-        // one tenth of the energy at the lowest fitting ordinate. Reject
-        // insufficient records rather than treating their forced final drop
-        // as an observed decay. This is a quality gate, not tail compensation.
-        if !omitted_fraction.is_finite() || 10.0_f64.powf(lower_db / 10.0) < 10.0 * omitted_fraction
+        let headroom_factor = 10.0_f64.powf(min_headroom_db / 10.0);
+        if !omitted_fraction.is_finite()
+            || 10.0_f64.powf(lower_db / 10.0) < headroom_factor * omitted_fraction
         {
             return None;
         }
         Some(fit)
+    }
+
+    /// Estimate the effective dynamic-range ceiling (in negative dB relative to
+    /// the start of the Schroeder curve) above which a `buffer_db` safety margin
+    /// holds relative to the unobserved tail / noise floor.
+    pub(crate) fn safe_lower_bound_db(&self, buffer_db: f64) -> Option<f64> {
+        if self.samples.len() < 4 || !self.sample_rate.is_finite() || self.sample_rate <= 0.0 {
+            return None;
+        }
+        let tail_len = ((0.005 * self.sample_rate).ceil() as usize).clamp(1, self.samples.len());
+        let tail_energy_fraction =
+            10.0_f64.powf(self.samples[self.samples.len() - tail_len] / 10.0);
+        // Use a conservative provisional decay rate from [-5, -15] or [0, -10].
+        let dt = 1.0 / self.sample_rate;
+        let mut energy_decay_rate = None;
+        for &(hi, lo) in &[(-5.0, -25.0), (-5.0, -15.0), (0.0, -10.0)] {
+            if let Some(i_u) = self.first_crossing(hi)
+                && let Some(i_l) = self.first_crossing(lo)
+                && i_l > i_u + 1
+                && let Some(f) = linear_fit_indexed(&self.samples[i_u..=i_l], i_u, dt)
+                && f.0 < 0.0
+            {
+                energy_decay_rate = Some(-f.0 * std::f64::consts::LN_10 / 10.0);
+                break;
+            }
+        }
+        let rate = energy_decay_rate?;
+        let omitted_fraction = tail_energy_fraction * self.sample_rate / (tail_len as f64 * rate);
+        if !omitted_fraction.is_finite() || omitted_fraction <= 0.0 {
+            return Some(-300.0);
+        }
+        Some(10.0 * omitted_fraction.log10() + buffer_db.max(0.0))
     }
 }
 

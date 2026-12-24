@@ -15,13 +15,15 @@ path = "src/lib.rs"
 
 [dependencies]
 math-iir-fir = { workspace = true }
+nalgebra = { workspace = true }
+num-complex = { workspace = true }
 rayon = { workspace = true }
+rustfft = { workspace = true }
 
 [dev-dependencies]
 stats_alloc = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
-rustfft = { workspace = true }
 
 [[bench]]
 name = "iso3382"

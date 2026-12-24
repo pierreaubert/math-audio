@@ -16,12 +16,13 @@ Foundational papers, cookbooks, and standards behind the filter designs in `math
 | `iir/kautz.rs` | [Kautz filters](#kautz-filters-generalized-orthonormal-iir) |
 | `svf.rs` | [ZDF / TPT SVF](#state-variable-filter--zero-delay-feedback--topology-preserving-transform) |
 | `fir.rs` (windows) | [Harris / Kaiser / Rabiner & Gold](#fir-design--windowed-sinc-and-frequency-sampling) |
-| `fir_design.rs` (Kirkeby + pre-ringing) | [Kirkeby inverse filtering](#kirkeby-inverse-filter-correction-regularized-inversion), [Brännmark & Sternad pre-ringing](#pre-ringing-suppression) |
+| `fir_design.rs`, `fir_design/{context,fir_phase,pre_ringing_config,selective_allpass}.rs` (Kirkeby + pre-ringing) | [Kirkeby inverse filtering](#kirkeby-inverse-filter-correction-regularized-inversion), [Brännmark & Sternad pre-ringing](#pre-ringing-suppression), [Hahn & Fazi selective all-pass pre-ringing (`000617`)](#pre-ringing-suppression) |
 | `fir_crossover.rs` | [Harris / Kaiser](#fir-design--windowed-sinc-and-frequency-sampling) |
 | `filtfilt.rs` | [Gustafsson zero-phase filtering](#zero-phase-forwardbackward-filtering-filtfilt) |
 | `phase_smooth.rs` | [Phase unwrapping & group delay](#phase-unwrapping-and-group-delay) |
 | `iir.rs::loudness_compensation` | [ITU-R BS.1770 / IEC 61672](#loudness-weighting-peq-loudness-compensation) |
 | `denormals.rs` | [Bencina / Intel optimization manual](#denormal-handling) |
+| Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Schultz et al. pole-radius-constrained Gauss-Newton IIR](#pole-radius-constrained-gauss-newton-iir-design-fa2026-000204), [Pelling & Sarradj projected ERA state-space](#loss-free-projected-era-state-space-realization-fa2026-000662) (implemented in `math-dsp::state_space_hrtf`), [Gölles et al. cepstral minimum-phase array EQ](#cepstral-minimum-phase-array-equalization-fa2026-000098) |
 
 ## Biquad cookbook (RBJ)
 
@@ -383,7 +384,7 @@ Generalization of FIR (Laguerre, Kautz) basis filters: an orthonormal expansion 
 
 ## Pre-ringing suppression
 
-Used by `fir_design.rs::PreRingingConfig` and `suppress_pre_ringing`.
+Used by `fir_design.rs::PreRingingConfig`, `suppress_pre_ringing`, and `fir_design/selective_allpass.rs` (`hahn2026nonlinear` magnitude-preserving selective pole reflection).
 
 ```bibtex
 @article{brannmark2008compensation,
@@ -395,6 +396,18 @@ Used by `fir_design.rs::PreRingingConfig` and `suppress_pre_ringing`.
   pages   = {1201--1216},
   year    = {2009},
   doi     = {10.1109/TASL.2009.2020413}
+}
+
+@inproceedings{hahn2026nonlinear,
+  author    = {Hahn, Nara and Fazi, Filippo Maria},
+  title     = {Nonlinear-Phase Regularisation for Reducing Non-Causal Components in Radial Filters for Spherical Microphone Arrays},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {2604--2608},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0617},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000617.html},
+  note      = {Implemented in fir\_design/selective\_allpass.rs and fir\_design/pre\_ringing\_config.rs: reflects only the J slowest-decaying anticausal regularization poles via explicit pole-cancelling all-pass sections, suppressing pre-ringing without altering the target magnitude.}
 }
 ```
 
@@ -489,3 +502,54 @@ The `bw2q` / `q2bw` helpers follow the standard relation given in the RBJ cookbo
 > Q = 1 / (2 · sinh(ln(2)/2 · BW · ω₀ / sin(ω₀)))
 
 See the RBJ cookbook entry above.
+
+## Pole-radius-constrained Gauss-Newton IIR design (FA2026 000204)
+
+Candidate reference for `iir/` steep-slope and near-Nyquist recursive filter fitting where band-limited impulse invariance becomes ill-conditioned. Uses complex frequency-domain Gauss-Newton least squares subject to `|z_p| <= rho_max < 1` with asymmetric orders (`N_z >> N_p`), small integer pre-delay `m`, and stopband weighting.
+
+```bibtex
+@inproceedings{schultz2026radial,
+  author    = {Schultz, Frank and Hahn, Nara and Spors, Sascha},
+  title     = {Discrete-time {IIR} filter design for radial filters by numerically optimised pole/zero placement},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {985--990},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0204},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000204.html}
+}
+```
+
+## Loss-free projected ERA state-space realization (FA2026 000662)
+
+Candidate reference for shared common-pole MIMO IIR / state-space modeling of dense HRIR/HRTF sets (`sofa-reader` and `math-dsp::binaural_matrix`). Bounds the exact McMillan degree and loss-free virtual-input dimension of length-`s` 2-ear FIRs by `2s` independent of direction count `m`.
+
+```bibtex
+@inproceedings{pelling2026statespace,
+  author    = {Pelling, Art J. R. and Sarradj, Ennes},
+  title     = {State-space modelling of head-related transfer functions},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1954--1959},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0662},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000662.html}
+}
+```
+
+## Cepstral minimum-phase array equalization (FA2026 000098)
+
+Candidate reference for `fir_design/` minimum-phase target extraction via third-octave stabilization, real-cepstrum liftering, band-limited spectral inversion, and RMS level-decay preservation.
+
+```bibtex
+@inproceedings{golles2026linearray,
+  author    = {G{\"o}lles, Lukas and Frank, Matthias and Zotter, Franz},
+  title     = {Element-wise Equalization of Line Arrays},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {433--438},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0098},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000098.html}
+}
+```

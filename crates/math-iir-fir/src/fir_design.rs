@@ -10,6 +10,7 @@ mod fir_phase;
 mod generate;
 mod misc;
 mod pre_ringing_config;
+pub mod selective_allpass;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -21,4 +22,5 @@ pub use fir_phase::*;
 pub use generate::*;
 pub use misc::*;
 pub use pre_ringing_config::*;
+pub use selective_allpass::*;
 pub use types::*;

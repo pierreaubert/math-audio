@@ -473,6 +473,7 @@ proptest! {
         let cfg = PreRingingConfig {
             threshold_db,
             max_time_s: max_time_ms / 1000.0,
+            ..Default::default()
         };
         suppress_pre_ringing(&mut ir, &cfg, sr);
 

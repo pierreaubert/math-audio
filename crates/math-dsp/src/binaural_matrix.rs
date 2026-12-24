@@ -14,6 +14,9 @@ mod types;
 
 pub use direct::*;
 pub use misc::*;
-pub use solve::*;
+pub use solve::{
+    expected_ctc_separation_db, optimal_ctc_beta, solve_minimax_regularized_inverse_bin,
+    solve_regularized_inverse_bin, solve_weighted_regularized_inverse_bin,
+};
 pub use transfer_matrix_bin::*;
 pub use types::*;

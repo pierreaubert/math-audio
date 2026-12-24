@@ -10,6 +10,10 @@
 //! Reference: Jot, J.M. & Chaigne, A. (1991). "Digital Delay Networks for
 //! Designing Artificial Reverberators."
 
+use crate::velvet::{DEFAULT_VELVET_PULSES, SpatializedVelvetNoise, VelvetScratch};
+
+const DEFAULT_FDN_VELVET_SEED: u64 = 0x517C_C1B7_2722_0A95;
+
 /// Unitary scattering matrix family used by [`Fdn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FeedbackMatrixKind {
@@ -56,6 +60,16 @@ pub struct Fdn {
     saturated: bool,
     /// Number of `process_stereo` calls in which the clamp engaged.
     saturated_count: u64,
+    /// Configured sample rate in Hz (used to design/refresh optional velvet decorrelator).
+    sample_rate: f64,
+    /// Opt-in spatialized velvet-noise late-diffusion/output-decorrelation (`000513`).
+    use_spatialized_velvet: bool,
+    /// Seed for the opt-in stereo `SpatializedVelvetNoise` output decorrelator.
+    velvet_seed: u64,
+    /// Stereo 32-pulse `SpatializedVelvetNoise` decorrelator (lazily built when enabled).
+    spatialized_velvet: Option<SpatializedVelvetNoise>,
+    /// Pre-allocated circular scratch buffer for zero-allocation `process_stereo`.
+    velvet_scratch: Option<VelvetScratch>,
 }
 
 /// Map a non-finite mono mix to 0.0 before it enters the feedback network.
@@ -69,14 +83,19 @@ impl Fdn {
     ///
     /// `num_lines` must be a power of 2 (for Hadamard matrix). Typical: 8 or 16.
     pub fn new<S: Into<f64>>(num_lines: usize, sample_rate: S) -> Self {
-        let sample_rate = sample_rate.into();
+        let sample_rate_f64 = sample_rate.into();
+        let safe_sr = if sample_rate_f64.is_finite() && sample_rate_f64 > 0.0 {
+            sample_rate_f64
+        } else {
+            48_000.0
+        };
         let num_lines = num_lines
             .checked_next_power_of_two()
             .unwrap_or(1 << 16)
             .max(2);
 
         // Mutually-prime delay lengths based on room size ~medium room
-        let base_delays = prime_delays(num_lines, sample_rate);
+        let base_delays = prime_delays(num_lines, sample_rate_f64);
         let delay_lines: Vec<Vec<f32>> = base_delays.iter().map(|&len| vec![0.0; len]).collect();
 
         let feedback_matrix = hadamard_flat(num_lines);
@@ -108,7 +127,57 @@ impl Fdn {
             mixed: vec![0.0; num_lines],
             saturated: false,
             saturated_count: 0,
+            sample_rate: safe_sr,
+            use_spatialized_velvet: false,
+            velvet_seed: DEFAULT_FDN_VELVET_SEED,
+            spatialized_velvet: None,
+            velvet_scratch: None,
         }
+    }
+
+    /// Enable or disable opt-in [`SpatializedVelvetNoise`] stereo output
+    /// decorrelation (builder pattern, defaults to `false`).
+    #[must_use]
+    pub fn with_spatialized_velvet(mut self, enabled: bool) -> Self {
+        self.set_spatialized_velvet(enabled);
+        self
+    }
+
+    /// Enable or disable opt-in [`SpatializedVelvetNoise`] stereo output
+    /// decorrelation with an explicit deterministic seed.
+    #[must_use]
+    pub fn with_spatialized_velvet_seeded(mut self, enabled: bool, seed: u64) -> Self {
+        self.velvet_seed = seed;
+        self.spatialized_velvet = None;
+        self.velvet_scratch = None;
+        self.set_spatialized_velvet(enabled);
+        self
+    }
+
+    /// Enable or disable opt-in [`SpatializedVelvetNoise`] stereo output
+    /// decorrelation at runtime.
+    pub fn set_spatialized_velvet(&mut self, enabled: bool) {
+        if enabled && !self.use_spatialized_velvet {
+            if self.spatialized_velvet.is_none() {
+                let svn = SpatializedVelvetNoise::design(
+                    2,
+                    DEFAULT_VELVET_PULSES,
+                    self.sample_rate,
+                    self.velvet_seed,
+                );
+                self.velvet_scratch = Some(svn.new_scratch());
+                self.spatialized_velvet = Some(svn);
+            } else if let Some(scratch) = &mut self.velvet_scratch {
+                scratch.reset();
+            }
+        }
+        self.use_spatialized_velvet = enabled;
+    }
+
+    /// Whether opt-in [`SpatializedVelvetNoise`] output decorrelation is enabled.
+    #[must_use]
+    pub const fn use_spatialized_velvet(&self) -> bool {
+        self.use_spatialized_velvet
     }
 
     /// Select the unitary feedback scattering matrix (`Hadamard` FWHT or `Householder`).
@@ -146,6 +215,22 @@ impl Fdn {
         };
 
         if sample_rate.is_finite() && sample_rate > 0.0 {
+            if (sample_rate - self.sample_rate).abs() > 1e-6 {
+                self.sample_rate = sample_rate;
+                if self.use_spatialized_velvet {
+                    let svn = SpatializedVelvetNoise::design(
+                        2,
+                        DEFAULT_VELVET_PULSES,
+                        self.sample_rate,
+                        self.velvet_seed,
+                    );
+                    self.velvet_scratch = Some(svn.new_scratch());
+                    self.spatialized_velvet = Some(svn);
+                } else {
+                    self.spatialized_velvet = None;
+                    self.velvet_scratch = None;
+                }
+            }
             // Scale delay lengths by room size
             let base_delays = prime_delays(self.num_lines, sample_rate);
             for (i, &base) in base_delays.iter().enumerate() {
@@ -257,6 +342,14 @@ impl Fdn {
             out_r += self.scratch[i] * self.output_gains[i][1];
         }
 
+        if self.use_spatialized_velvet
+            && let (Some(svn), Some(v_scratch)) =
+                (&self.spatialized_velvet, &mut self.velvet_scratch)
+        {
+            out_l = svn.process_sample(0, out_l, v_scratch);
+            out_r = svn.process_sample(1, out_r, v_scratch);
+        }
+
         // Safety clamp: ±4 gives ~24 dB of headroom above unity, which is
         // enough for dense late reverb while preventing runaway feedback from
         // producing non-finite output if the FDN matrix becomes unstable.
@@ -332,6 +425,9 @@ impl Fdn {
         self.absorption_state.fill(0.0);
         self.saturated = false;
         self.saturated_count = 0;
+        if let Some(scratch) = &mut self.velvet_scratch {
+            scratch.reset();
+        }
     }
 }
 
@@ -760,5 +856,42 @@ mod tests {
                 assert!(a.0.is_finite() && a.1.is_finite());
             }
         }
+    }
+
+    #[test]
+    fn test_fdn_spatialized_velvet_default_disabled_and_opt_in_decorrelation() {
+        let mut baseline = Fdn::new(8, 48_000);
+        assert!(!baseline.use_spatialized_velvet());
+        baseline.set_room_params(1.2, 0.25, 1.0, 48_000);
+
+        let mut velvet_fdn = Fdn::new(8, 48_000).with_spatialized_velvet(true);
+        assert!(velvet_fdn.use_spatialized_velvet());
+        velvet_fdn.set_room_params(1.2, 0.25, 1.0, 48_000);
+
+        let mut sum_ll = 0.0_f64;
+        let mut sum_rr = 0.0_f64;
+        let mut sum_lr = 0.0_f64;
+        for i in 0..48_000 {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let (bl, br) = baseline.process_stereo(x, x);
+            let (vl, vr) = velvet_fdn.process_stereo(x, x);
+            assert!(bl.is_finite() && br.is_finite());
+            assert!(vl.is_finite() && vr.is_finite());
+            sum_ll += (vl * vl) as f64;
+            sum_rr += (vr * vr) as f64;
+            sum_lr += (vl * vr) as f64;
+        }
+        assert!(sum_ll > 0.01 && sum_rr > 0.01);
+        let lr_corr = sum_lr.abs() / (sum_ll * sum_rr).sqrt();
+        assert!(
+            lr_corr < 0.35,
+            "FDN+SVN L/R zero-lag correlation {lr_corr:.4} unexpectedly high"
+        );
+        assert!(!velvet_fdn.saturated());
+
+        // Reset clears velvet scratch state cleanly
+        velvet_fdn.reset();
+        let (zl, zr) = velvet_fdn.process_stereo(0.0, 0.0);
+        assert!(zl.abs() < 1e-10 && zr.abs() < 1e-10);
     }
 }

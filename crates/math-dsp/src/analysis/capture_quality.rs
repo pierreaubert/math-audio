@@ -3,8 +3,15 @@
 // Rust guideline compliant 2026-02-21
 use rustfft::{FftPlanner, num_complex::Complex};
 
+/// Standard 24 Zwicker critical-band (Bark) edge frequencies in Hz (25 edges).
+pub const ZWICKER_BARK_BAND_EDGES_HZ: [f64; 25] = [
+    0.0, 100.0, 200.0, 300.0, 400.0, 510.0, 630.0, 770.0, 920.0, 1080.0, 1270.0, 1480.0, 1720.0,
+    2000.0, 2320.0, 2700.0, 3150.0, 3700.0, 4400.0, 5300.0, 6400.0, 7700.0, 9500.0, 12000.0,
+    15500.0,
+];
+
 /// Evidence for one frequency band in a recorded sweep.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaptureBandSnr {
     /// Lower integration boundary in Hz.
     pub low_hz: f64,
@@ -12,6 +19,48 @@ pub struct CaptureBandSnr {
     pub high_hz: f64,
     /// Signal-minus-noise to noise ratio, or unavailable evidence.
     pub snr_db: Option<f64>,
+}
+
+/// Return the 24 standard Zwicker Bark band `(low_hz, high_hz)` intervals.
+#[must_use]
+pub fn zwicker_bark_band_ranges() -> [(f64, f64); 24] {
+    std::array::from_fn(|band| {
+        (
+            ZWICKER_BARK_BAND_EDGES_HZ[band],
+            ZWICKER_BARK_BAND_EDGES_HZ[band + 1],
+        )
+    })
+}
+
+/// Return Zwicker Bark band intervals bounded within Nyquist for `sample_rate_hz`.
+#[must_use]
+pub fn zwicker_bark_bands_below_nyquist(sample_rate_hz: u32) -> Vec<(f64, f64)> {
+    let nyquist = f64::from(sample_rate_hz) * 0.5;
+    if nyquist <= 0.0 {
+        return Vec::new();
+    }
+    ZWICKER_BARK_BAND_EDGES_HZ
+        .windows(2)
+        .filter_map(|edges| {
+            let low = edges[0];
+            let high = edges[1].min(nyquist);
+            (low < high).then_some((low, high))
+        })
+        .collect()
+}
+
+/// Convert a 24-band deconvolved Bark SNR array into [`CaptureBandSnr`] entries.
+#[must_use]
+pub fn bark_snr_to_capture_bands(bark_snr_db: &[Option<f64>; 24]) -> Vec<CaptureBandSnr> {
+    bark_snr_db
+        .iter()
+        .enumerate()
+        .map(|(band, &snr_db)| CaptureBandSnr {
+            low_hz: ZWICKER_BARK_BAND_EDGES_HZ[band],
+            high_hz: ZWICKER_BARK_BAND_EDGES_HZ[band + 1],
+            snr_db,
+        })
+        .collect()
 }
 
 /// Estimate band SNR from a sweep window and a separate quiet window.
@@ -163,5 +212,25 @@ mod tests {
         assert!(capture_band_snr(&signal, &signal, 0, &[]).is_err());
         assert!(capture_band_snr(&signal, &signal, 48000, &[(2000.0, 1000.0)]).is_err());
         assert!(capture_band_snr(&[f32::NAN; 512], &signal, 48000, &[]).is_err());
+    }
+
+    #[test]
+    fn zwicker_bark_helpers_preserve_24_bands() {
+        let ranges = zwicker_bark_band_ranges();
+        assert_eq!(ranges.len(), 24);
+        assert!((ranges[0].0 - 0.0).abs() < f64::EPSILON);
+        assert!((ranges[23].1 - 15500.0).abs() < f64::EPSILON);
+        assert!(ranges.windows(2).all(|w| w[0].1 <= w[1].0));
+
+        let bands_16k = zwicker_bark_bands_below_nyquist(16000);
+        assert!(bands_16k.last().unwrap().1 <= 8000.0);
+
+        let mut snrs = [None; 24];
+        snrs[8] = Some(42.5);
+        let converted = bark_snr_to_capture_bands(&snrs);
+        assert_eq!(converted.len(), 24);
+        assert_eq!(converted[8].snr_db, Some(42.5));
+        assert!((converted[8].low_hz - 920.0).abs() < f64::EPSILON);
+        assert!((converted[8].high_hz - 1080.0).abs() < f64::EPSILON);
     }
 }

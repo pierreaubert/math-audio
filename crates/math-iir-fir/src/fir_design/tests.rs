@@ -5,8 +5,7 @@ use super::generate::generate_fir_from_response;
 use super::generate::generate_kirkeby_correction;
 use super::misc::interpolate_log_space;
 use super::misc::save_fir_to_wav;
-use super::pre_ringing_config::PreRingingConfig;
-use super::pre_ringing_config::suppress_pre_ringing;
+use super::pre_ringing_config::{PreRingingConfig, PreRingingMethod, suppress_pre_ringing};
 use super::types::analyze_pre_ringing;
 
 use crate::fir::Fir;
@@ -275,6 +274,7 @@ fn test_suppress_pre_ringing_basic() {
     let config = PreRingingConfig {
         threshold_db: -30.0,
         max_time_s: 0.01,
+        ..Default::default()
     };
 
     suppress_pre_ringing(&mut ir, &config, 48000.0);
@@ -301,6 +301,7 @@ fn test_suppress_pre_ringing_uses_smooth_time_envelope() {
     let config = PreRingingConfig {
         threshold_db: -20.0,
         max_time_s: 0.01,
+        ..Default::default()
     };
 
     suppress_pre_ringing(&mut ir, &config, 1_000.0);
@@ -321,6 +322,7 @@ fn test_suppress_pre_ringing_time_limit() {
     let config = PreRingingConfig {
         threshold_db: -30.0,
         max_time_s: 0.005, // 5 ms = 240 samples at 48 kHz
+        ..Default::default()
     };
 
     suppress_pre_ringing(&mut ir, &config, 48000.0);
@@ -373,6 +375,7 @@ fn test_suppress_pre_ringing_zero_max_time() {
     let config = PreRingingConfig {
         threshold_db: -30.0,
         max_time_s: 0.0, // zero time limit
+        ..Default::default()
     };
 
     suppress_pre_ringing(&mut ir, &config, 48000.0);
@@ -494,6 +497,7 @@ fn test_kirkeby_with_pre_ringing_config() {
         pre_ringing: Some(PreRingingConfig {
             threshold_db: -30.0,
             max_time_s: 0.003,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -540,6 +544,7 @@ fn test_suppress_pre_ringing_sign_preservation() {
     let config = PreRingingConfig {
         threshold_db: -30.0,
         max_time_s: 0.01,
+        ..Default::default()
     };
     suppress_pre_ringing(&mut ir, &config, 48000.0);
     let threshold_linear = 10.0_f64.powf(config.threshold_db / 20.0);
@@ -555,6 +560,7 @@ fn test_suppress_pre_ringing_equal_peaks() {
     let config = PreRingingConfig {
         threshold_db: -30.0,
         max_time_s: 0.01,
+        ..Default::default()
     };
     suppress_pre_ringing(&mut ir, &config, 48000.0);
     // Main tap should be the later occurrence
@@ -626,5 +632,178 @@ fn log_interpolation_binary_search_matches_scan_on_dense_and_boundary_queries() 
     assert_eq!(
         interpolate_log_space(&duplicates, &levels, &queries),
         reference(&duplicates, &levels, &queries)
+    );
+}
+
+#[test]
+fn test_pre_ringing_config_serde_backwards_compatibility() {
+    let legacy_json = r#"{"threshold_db": -30.0, "max_time_s": 0.005}"#;
+    let decoded: PreRingingConfig = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(decoded.threshold_db, -30.0);
+    assert_eq!(decoded.max_time_s, 0.005);
+    assert_eq!(decoded.method, PreRingingMethod::TimeEnvelopeClip);
+
+    let allpass_default_json =
+        r#"{"threshold_db": -28.0, "max_time_s": 0.004, "method": {"SelectiveAllpass": {}}}"#;
+    let decoded_ap: PreRingingConfig = serde_json::from_str(allpass_default_json).unwrap();
+    assert_eq!(
+        decoded_ap.method,
+        PreRingingMethod::SelectiveAllpass {
+            max_poles: 5,
+            max_group_delay_ms: None,
+        }
+    );
+
+    let allpass_budget_json = r#"{
+        "threshold_db": -30.0,
+        "max_time_s": 0.005,
+        "method": {
+            "SelectiveAllpass": {
+                "max_poles": 7,
+                "max_group_delay_ms": [[20.0, 12.0], [1000.0, 2.5]]
+            }
+        }
+    }"#;
+    let decoded_budget: PreRingingConfig = serde_json::from_str(allpass_budget_json).unwrap();
+    assert_eq!(
+        decoded_budget.method,
+        PreRingingMethod::SelectiveAllpass {
+            max_poles: 7,
+            max_group_delay_ms: Some(vec![(20.0, 12.0), (1000.0, 2.5)]),
+        }
+    );
+}
+
+#[test]
+fn test_kirkeby_selective_allpass_preserves_magnitude_and_reduces_preringing() {
+    // Measurement with a low-frequency high-pass roll-off at 120 Hz and a room mode dip at 90 Hz.
+    let freqs: Vec<f64> = (0..120)
+        .map(|i| 20.0 * (1000.0_f64).powf(i as f64 / 119.0))
+        .collect();
+    let meas_db: Vec<f64> = freqs
+        .iter()
+        .map(|&f| {
+            let hp = -20.0 * (1.0 + (120.0 / f).powi(4)).log10();
+            let dip = -10.0 * (-((f - 90.0) / 30.0).powi(2)).exp();
+            hp + dip
+        })
+        .collect();
+    let target_db = vec![0.0; freqs.len()];
+
+    let base_cfg = FirDesignConfig {
+        n_taps: 16_384,
+        sample_rate: 48_000.0,
+        phase: FirPhase::Kirkeby,
+        min_freq: 30.0,
+        max_freq: 10_000.0,
+        window: crate::fir::WindowType::Rectangular,
+        pre_ringing: None,
+        ..Default::default()
+    };
+
+    // Room group-delay JND budget: sqrt(1.5^2 + (1800 / f)^2) ms
+    let gd_budget: Vec<(f64, f64)> = [
+        30.0_f64, 60.0, 120.0, 250.0, 500.0, 1000.0, 5000.0, 10_000.0,
+    ]
+    .iter()
+    .map(|&f| (f, (1.5_f64 * 1.5 + (1800.0 / f).powi(2)).sqrt()))
+    .collect();
+
+    let apf_cfg = FirDesignConfig {
+        pre_ringing: Some(PreRingingConfig {
+            method: PreRingingMethod::SelectiveAllpass {
+                max_poles: 5,
+                max_group_delay_ms: Some(gd_budget),
+            },
+            ..Default::default()
+        }),
+        ..base_cfg.clone()
+    };
+
+    let zp_taps = generate_kirkeby_correction(&freqs, &meas_db, None, &target_db, &base_cfg);
+    let apf_taps = generate_kirkeby_correction(&freqs, &meas_db, None, &target_db, &apf_cfg);
+
+    let fir_zp = Fir::new_custom(zp_taps.clone(), base_cfg.sample_rate);
+    let fir_apf = Fir::new_custom(apf_taps.clone(), apf_cfg.sample_rate);
+
+    let mut max_dev_db = 0.0_f64;
+    for k in 0..80 {
+        let f = 35.0 * (9000.0_f64 / 35.0).powf(k as f64 / 79.0);
+        let diff = (fir_zp.log_result(f) - fir_apf.log_result(f)).abs();
+        max_dev_db = max_dev_db.max(diff);
+    }
+    assert!(
+        max_dev_db <= 0.05,
+        "Kirkeby SelectiveAllpass magnitude deviation {max_dev_db:.4} dB > 0.05 dB"
+    );
+
+    let aer_zp =
+        super::selective_allpass::compute_anticausal_energy_ratio(&zp_taps, zp_taps.len() / 2);
+    let aer_apf =
+        super::selective_allpass::compute_anticausal_energy_ratio(&apf_taps, apf_taps.len() / 2);
+    assert!(
+        aer_apf < aer_zp,
+        "SelectiveAllpass AER ({:.2}%) should be strictly below zero-phase AER ({:.2}%)",
+        aer_apf * 100.0,
+        aer_zp * 100.0
+    );
+}
+
+#[test]
+fn test_generate_fir_from_response_with_selective_allpass() {
+    let freqs: Vec<f64> = (0..100)
+        .map(|i| 20.0 * (1000.0_f64).powf(i as f64 / 99.0))
+        .collect();
+    let mag_db: Vec<f64> = freqs
+        .iter()
+        .map(|&f| -20.0 * (1.0 + (150.0 / f).powi(4)).log10())
+        .collect();
+
+    let cfg_zp = FirDesignConfig {
+        n_taps: 16_384,
+        sample_rate: 48_000.0,
+        phase: FirPhase::Linear,
+        min_freq: 30.0,
+        max_freq: 15_000.0,
+        window: crate::fir::WindowType::Rectangular,
+        pre_ringing: None,
+        ..Default::default()
+    };
+    let cfg_apf = FirDesignConfig {
+        window: crate::fir::WindowType::Hann,
+        pre_ringing: Some(PreRingingConfig {
+            method: PreRingingMethod::SelectiveAllpass {
+                max_poles: 5,
+                max_group_delay_ms: None,
+            },
+            ..Default::default()
+        }),
+        ..cfg_zp.clone()
+    };
+
+    let taps_zp = generate_fir_from_response(&freqs, &mag_db, &cfg_zp);
+    let taps_apf = generate_fir_from_response(&freqs, &mag_db, &cfg_apf);
+    let fir_zp = Fir::new_custom(taps_zp.clone(), cfg_zp.sample_rate);
+    let fir_apf = Fir::new_custom(taps_apf.clone(), cfg_apf.sample_rate);
+
+    let mut max_dev_db = 0.0_f64;
+    for k in 0..60 {
+        let f = 40.0 * (12_000.0_f64 / 40.0).powf(k as f64 / 59.0);
+        max_dev_db = max_dev_db.max((fir_zp.log_result(f) - fir_apf.log_result(f)).abs());
+    }
+    assert!(
+        max_dev_db <= 0.05,
+        "FIR SelectiveAllpass magnitude deviation {max_dev_db:.4} dB > 0.05 dB"
+    );
+
+    let aer_zp =
+        super::selective_allpass::compute_anticausal_energy_ratio(&taps_zp, taps_zp.len() / 2);
+    let aer_apf =
+        super::selective_allpass::compute_anticausal_energy_ratio(&taps_apf, taps_apf.len() / 2);
+    assert!(
+        aer_apf < aer_zp,
+        "SelectiveAllpass AER ({:.2}%) should be strictly below zero-phase AER ({:.2}%)",
+        aer_apf * 100.0,
+        aer_zp * 100.0
     );
 }

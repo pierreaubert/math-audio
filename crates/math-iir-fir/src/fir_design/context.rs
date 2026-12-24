@@ -13,7 +13,8 @@ use super::super::fir::generate_window;
 use super::fir_design_config::FirDesignConfig;
 use super::fir_phase::{FirPhase, finalize_impulse_response};
 use super::misc::interpolate_log_space;
-use super::pre_ringing_config::suppress_pre_ringing;
+use super::pre_ringing_config::{PreRingingConfig, PreRingingMethod, suppress_pre_ringing};
+use super::selective_allpass::{SelectiveAllpassWorkspace, apply_selective_allpass_to_spectrum};
 
 pub(super) fn kirkeby_transition_width(
     sample_rate: f64,
@@ -37,6 +38,8 @@ pub struct FirDesignContext {
     complex_buf: Vec<Complex64>,
     real_buf: Vec<f64>,
     window_buf: Vec<f64>,
+    mag_buf: Vec<f64>,
+    selective_allpass_ws: SelectiveAllpassWorkspace,
 }
 
 impl std::fmt::Debug for FirDesignContext {
@@ -66,6 +69,8 @@ impl FirDesignContext {
             complex_buf: Vec::new(),
             real_buf: Vec::new(),
             window_buf: Vec::new(),
+            mag_buf: Vec::new(),
+            selective_allpass_ws: SelectiveAllpassWorkspace::new(),
         }
     }
 
@@ -128,25 +133,49 @@ impl FirDesignContext {
         self.ensure_capacity(fft_size, n_bins.max(n_taps), n_taps);
 
         let freq_step = sample_rate / fft_size as f64;
-        for (i, v) in self.real_buf[..n_bins].iter_mut().enumerate() {
+        self.mag_buf.resize(n_bins, 0.0);
+        for (i, v) in self.mag_buf[..n_bins].iter_mut().enumerate() {
             *v = i as f64 * freq_step;
         }
-        let linear_freqs = &self.real_buf[..n_bins];
 
-        let interpolated_db = interpolate_log_space(freqs, magnitude_db, linear_freqs);
+        let interpolated_db = interpolate_log_space(freqs, magnitude_db, &self.mag_buf[..n_bins]);
 
         for (i, &db) in interpolated_db.iter().enumerate().take(n_bins) {
             self.real_buf[i] = 10.0_f64.powf(db / 20.0);
         }
         let magnitude: Vec<f64> = self.real_buf[..n_bins].to_vec();
 
-        let spectrum = match config.phase {
+        let mut spectrum = match config.phase {
             FirPhase::Linear => magnitude.iter().map(|&m| Complex64::new(m, 0.0)).collect(),
             FirPhase::Minimum => self.generate_minimum_phase_spectrum(&magnitude, fft_size),
             FirPhase::Kirkeby => {
                 unreachable!("Kirkeby correction must be generated with measurement data")
             }
         };
+
+        if config.phase == FirPhase::Linear
+            && let Some(PreRingingConfig {
+                method:
+                    PreRingingMethod::SelectiveAllpass {
+                        max_poles,
+                        max_group_delay_ms,
+                    },
+                ..
+            }) = &config.pre_ringing
+        {
+            let min_f = config.min_freq.max(freq_step);
+            let max_f = config.max_freq.min(sample_rate * 0.5).max(min_f * 1.1);
+            apply_selective_allpass_to_spectrum(
+                &self.mag_buf[..n_bins],
+                &magnitude,
+                &mut spectrum,
+                min_f,
+                max_f,
+                *max_poles,
+                max_group_delay_ms.as_deref(),
+                &mut self.selective_allpass_ws,
+            );
+        }
 
         let ir = self.spectrum_to_impulse_response(&spectrum, fft_size);
         finalize_impulse_response(
@@ -378,6 +407,33 @@ impl FirDesignContext {
             }
         }
 
+        let mut selective_allpass_applied = false;
+        if let Some(PreRingingConfig {
+            method:
+                PreRingingMethod::SelectiveAllpass {
+                    max_poles,
+                    max_group_delay_ms,
+                },
+            ..
+        }) = &config.pre_ringing
+        {
+            self.mag_buf.resize(num_bins, 0.0);
+            for i in 0..num_bins {
+                self.mag_buf[i] = self.complex_buf[i].norm();
+            }
+            let plan = apply_selective_allpass_to_spectrum(
+                &linear_freqs,
+                &self.mag_buf[..num_bins],
+                &mut self.complex_buf[..num_bins],
+                min_freq,
+                max_freq,
+                *max_poles,
+                max_group_delay_ms.as_deref(),
+                &mut self.selective_allpass_ws,
+            );
+            selective_allpass_applied = plan.reflected_order > 0;
+        }
+
         self.complex_buf[num_bins..fft_len].fill(Complex64::zero());
         self.complex_buf[fft_len / 2] = self.complex_buf[num_bins - 1];
         for i in 1..fft_len / 2 {
@@ -395,11 +451,25 @@ impl FirDesignContext {
         self.real_buf[..fft_len].rotate_right(shift);
 
         let start_idx = shift - n_taps / 2;
-        // Kaiser beta 5.0 matches fir_phase.rs; beta is ignored by
-        // the other window types, and 0.0 would silently turn Kaiser
-        // into a rectangular window.
-        let window = generate_window(n_taps, config.window, 5.0);
-        self.window_buf[..n_taps].copy_from_slice(&window[..n_taps]);
+        if selective_allpass_applied && config.window != super::super::fir::WindowType::Rectangular
+        {
+            // Preserve the causal tail produced by selective all-pass pole reflection by
+            // keeping the interior flat at 1.0 and applying the configured window only
+            // on the outer 15% edges.
+            let edge = (n_taps / 7).max(1);
+            let taper = generate_window(2 * edge, config.window, 5.0);
+            self.window_buf[..n_taps].fill(1.0);
+            for i in 0..edge {
+                self.window_buf[i] = taper[i];
+                self.window_buf[n_taps - 1 - i] = taper[i];
+            }
+        } else {
+            // Kaiser beta 5.0 matches fir_phase.rs; beta is ignored by
+            // the other window types, and 0.0 would silently turn Kaiser
+            // into a rectangular window.
+            let window = generate_window(n_taps, config.window, 5.0);
+            self.window_buf[..n_taps].copy_from_slice(&window[..n_taps]);
+        }
         let mut coeffs = vec![0.0; n_taps];
         for (i, coeff) in coeffs.iter_mut().enumerate() {
             let src_idx = start_idx + i;
@@ -408,7 +478,9 @@ impl FirDesignContext {
             }
         }
 
-        if let Some(pr_config) = &config.pre_ringing {
+        if let Some(pr_config) = &config.pre_ringing
+            && matches!(pr_config.method, PreRingingMethod::TimeEnvelopeClip)
+        {
             suppress_pre_ringing(&mut coeffs, pr_config, sample_rate);
         }
 

@@ -41,8 +41,10 @@ pub mod rir_wavelet;
 pub mod rtpghi;
 pub mod signals;
 pub mod simd;
+pub mod state_space_hrtf;
 pub mod stft;
 pub mod tonal_transient;
+pub mod velvet;
 pub mod waveform;
 
 // DSP building blocks (moved from sotf-host)
@@ -62,20 +64,26 @@ pub mod true_peak;
 // Re-export commonly used types
 pub use analysis::{
     AnalysisResult, AveragedEssResponse, AveragedResponse, ClockDriftEstimate,
-    CompensationOutOfRange, CrossCorrelationEnvelopeResult, EssAnalysisResult, LagEstimate,
-    MeasurementQualityConfig, MeasurementQualityReport, MicrophoneCompensation, WavAnalysisConfig,
-    WavAnalysisOutput, WindowedFrequencyResponse, analyze_ess_recording,
-    analyze_log_sweep_recording, analyze_recording, analyze_wav_buffer, analyze_wav_file,
-    assess_measurement_quality, assess_measurement_quality_from_silence, average_complex_responses,
-    average_deconvolved_sweeps, average_ess_recordings, compute_average_response,
-    compute_clarity_spectrum, compute_group_delay, compute_h1_transfer_response,
-    compute_impulse_response_from_fr, compute_rt60_broadband, compute_rt60_spectrum,
+    CompensationOutOfRange, CrossCorrelationEnvelopeResult, DEFAULT_MAX_HARMONIC_ORDER,
+    EssAnalysisResult, EssDecomposedIr, EssDecompositionConfig, EssDecompositionWorkspace,
+    EssOverlapCollision, EssOverlapMatrices, EssScheduleChannel, EssSweepParams, EssWindowExtent,
+    LagEstimate, MeasurementQualityConfig, MeasurementQualityReport, MicrophoneCompensation,
+    NUM_ZWICKER_BARK_BANDS, WavAnalysisConfig, WavAnalysisOutput, WindowedFrequencyResponse,
+    analyze_ess_recording, analyze_log_sweep_recording, analyze_recording, analyze_wav_buffer,
+    analyze_wav_file, assess_measurement_quality, assess_measurement_quality_from_silence,
+    average_complex_responses, average_deconvolved_sweeps, average_ess_recordings,
+    check_overlap_non_collision, compute_average_response, compute_clarity_spectrum,
+    compute_group_delay, compute_h1_transfer_response, compute_impulse_response_from_fr,
+    compute_overlap_incidence_matrices, compute_rt60_broadband, compute_rt60_spectrum,
     compute_spectrogram, compute_windowed_fr, correct_clock_drift, cross_correlate_envelope,
-    deconvolve_mls, deconvolve_mls_to_ir, deconvolve_sweep, detect_clipping,
-    effective_sweep_duration_seconds, estimate_clock_drift, estimate_lag_with_confidence,
+    decompose_overlapping_ess, decompose_overlapping_ess_recording,
+    decompose_overlapping_ess_with_workspace, deconvolve_mls, deconvolve_mls_to_ir,
+    deconvolve_sweep, detect_clipping, effective_sweep_duration_seconds,
+    ess_harmonic_offset_samples, ess_harmonic_offset_seconds, ess_harmonic_offsets_samples,
+    estimate_clock_drift, estimate_lag_with_confidence,
     extract_log_sweep_harmonic_impulse_responses, find_db_point, fit_linear_phase_delay_seconds,
-    read_analysis_csv, smooth_response_f32, smooth_response_f64, write_analysis_csv,
-    write_wav_analysis_csv,
+    max_collision_free_overlap_ratio, read_analysis_csv, smooth_response_f32, smooth_response_f64,
+    write_analysis_csv, write_wav_analysis_csv,
 };
 
 pub use fdw::{FdwAnalysis, FdwConfig, analyze_impulse_response_fdw};
@@ -88,9 +96,10 @@ pub use binaural_loudness::{
 pub use binaural_matrix::{
     MatrixInverseBin, TransferMatrixBin, align_ir_to_reference_peak, condition_number,
     deconvolve_sweep_to_ir, direct_peak_sample, direct_peak_windowed_half_spectrum,
-    direct_windowed_half_spectrum, fdw_complex_half_spectrum, half_spectrum_to_fir,
-    position_errors, solve_minimax_regularized_inverse_bin, solve_regularized_inverse_bin,
-    solve_weighted_regularized_inverse_bin, suppress_log_sweep_harmonic_residues,
+    direct_windowed_half_spectrum, expected_ctc_separation_db, fdw_complex_half_spectrum,
+    half_spectrum_to_fir, optimal_ctc_beta, position_errors, solve_minimax_regularized_inverse_bin,
+    solve_regularized_inverse_bin, solve_weighted_regularized_inverse_bin,
+    suppress_log_sweep_harmonic_residues,
 };
 
 pub use signals::{
@@ -115,9 +124,30 @@ pub use capture_tdoa::{
     TIMING_CHIRP_LO_HZ, TdoaConfig, TdoaEstimate, TdoaWeighting, estimate_chirp_tdoa,
     estimate_clock_skew, post_correction_uncertainty_us, validate_drift_series,
 };
+#[allow(
+    deprecated,
+    reason = "preserve legacy spectral_roughness re-export at crate root"
+)]
+pub use psychoacoustics::spectral_roughness;
+pub use psychoacoustics::{
+    CalibrationRef, ECMA_ALPHA, ECMA_BAND_COUNT, ECMA_DELTA_F0_HZ, ECMA_SAMPLE_RATE_HZ,
+    EarFieldMode, Ecma418Analyzer, Ecma418Result, GammatoneBankState, MAX_SAMPLE_RATE_HZ,
+    MIN_SAMPLE_RATE_HZ, OuterMiddleEarFilter, P0_PA, PsychoacousticFeatures, Resampler48k,
+    RoughnessAudibilityVerdict, RoughnessStimulusClass, RoughnessVerdict, TonalLoudnessOutput,
+    TonalLoudnessWorkspace, analyze_ecma418, din45692_weight, ecma_band_center_freqs_hz,
+    ecma_bark_to_hz, ecma_critical_bandwidth_hz, ecma_hz_to_bark, evaluate_roughness_audibility,
+    noise_sharpness_acum, pascal_scale_factor, roughness_audibility_floor_asper,
+    roughness_from_spectrum, roughness_jnd_ecma_asper, sharpness, time_domain_roughness,
+    tonal_sharpness_acum, total_loudness, total_sharpness_acum, validate_sample_rate,
+};
 pub use replaygain::{
     ReplayGainAnalyzer, ReplayGainInfo, ReplayGainTrackData, compute_album_gain,
     compute_album_gain_pooled,
 };
 pub use response::{biquad_complex_response, fir_complex_response, lr4_crossover_response};
+pub use state_space_hrtf::ProjectedEraHrtf;
+pub use velvet::{
+    DEFAULT_VELVET_DURATION_S, DEFAULT_VELVET_PULSES, MAX_NVN_SPECTRAL_DEVIATION_DB,
+    MAX_PAIRWISE_CORRELATION, SpatializedVelvetNoise, VelvetScratch, VelvetTap,
+};
 pub use waveform::{WAVEFORM_SAMPLES, compute_waveform};

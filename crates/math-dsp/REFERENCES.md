@@ -2,7 +2,27 @@
 
 # References
 
-Foundational papers and standards behind the algorithms in `math-dsp`.
+Foundational papers and standards behind the algorithms in `math-dsp`. The "Source-file index" below maps each `src/` module to the references it implements.
+
+## Source-file index
+
+| Source file | References used |
+|---|---|
+| `analysis.rs`, `analysis/compute.rs`, `analysis/estimate.rs` | [Welch's method](#welchs-method-fft-based-psd), [Schroeder / ISO 3382](#acoustic-metrics-rt60-c50c80-edt), [Farina / Novák swept-sine](#log-sweep--exponential-sine-sweep) |
+| `analysis/ess_decomposition.rs`, `analysis/capture_quality.rs` | [Azaripasand & Seeber overlapping ESS harmonic subtraction & Bark SNR (`000867`)](#log-sweep--exponential-sine-sweep) |
+| `ebur128.rs`, `replaygain.rs` | [EBU R128 / Tech 3341 / ITU-R BS.1770-4 / Replay Gain](#ebu-r128-loudness-lufs-and-replay-gain) |
+| `binaural_loudness.rs` | [ITU-R BS.775-4 / BS.2051-3 / BS.2127-1](#binaural-loudness-and-surroundstereo-downmix) |
+| `esprit.rs` | [Roy & Kailath ESPRIT](#esprit-frequency-estimation) |
+| `rtpghi.rs` | [Průša et al. RTPGHI / Griffin-Lim / Portnoff](#stft--phase-reconstruction-rtpghi) |
+| `instantaneous_frequency.rs` | [Boashash instantaneous frequency](#instantaneous-frequency) |
+| `tonal_transient.rs` | [Fitzgerald / Driedger et al. HPSS](#tonal--transient-separation) |
+| `velvet.rs`, `fdn.rs` | [Jot & Chaigne / Stautner & Puckette FDN](#feedback-delay-network-fdn-reverb), [Kaiser et al. spatialized velvet-noise (`000513`)](#feedback-delay-network-fdn-reverb) |
+| `audio_features.rs` | [Müller / Ellis MIR features](#audio-features-chroma-tempo-mir) |
+| `signals.rs` | [McCartney & Voss pink noise](#pink-noise-voss-mccartney) |
+| `psychoacoustics.rs`, `psychoacoustics/{outer_middle_ear,gammatone_bark,modulation_roughness,tonal_loudness,sharpness,jnd,legacy}.rs` | [ISO 226:2023](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [ECMA-418-2:2025](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Hochbaum & Fiebig roughness JNDs (`000235`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Li & Parizet / Fiebig et al. tonality (`000797`, `000242`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Bugl et al. masking (`000150`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Torjussen et al. tonal/noise sharpness (`000754`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness) |
+| `state_space_hrtf.rs` | [Pelling & Sarradj projected ERA state-space HRTF (`000662`)](#binaural-matrix-ctc-perturbation-bounds-and-state-space-hrtf-reduction) |
+| `binaural_matrix/solve.rs` | [Veronesi, Fazi & Hollebon CTC SVD bounds (`000545`)](#binaural-matrix-ctc-perturbation-bounds-and-state-space-hrtf-reduction) |
+| Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Blayney & Coleman active regeneration (`000231`)](#feedback-delay-network-fdn-reverb) (`roomeq-engine`), [Röck & Zotter AMDDM (`000761`) / Tschavoll & Sarradj cepstral DOA (`000406`)](#array-direction-finding-cepstral-directivity-and-amddm) |
 
 ## Welch's method (FFT-based PSD)
 
@@ -51,6 +71,30 @@ Foundational papers and standards behind the algorithms in `math-dsp`.
   year      = {2000},
   month     = {February},
   url       = {https://www.aes.org/e-lib/browse.cfm?elib=10211}
+}
+
+@article{novak2015synchronized,
+  author  = {Nov{\'a}k, Anton{\'\i}n and Simon, Laurent and Lotton, Pierrick},
+  title   = {Synchronized Swept-Sine: Theory, Application, and Implementation},
+  journal = {Journal of the Audio Engineering Society},
+  volume  = {63},
+  number  = {10},
+  pages   = {786--798},
+  year    = {2015},
+  doi     = {10.17743/jaes.2015.0071},
+  note    = {Analytical harmonic deconvolution used in math-analog::swept\_sine and parallel\_hammerstein.}
+}
+
+@inproceedings{azaripasand2026nonlinear,
+  author    = {Azaripasand, Payman and Seeber, Bernhard U.},
+  title     = {Nonlinear Harmonic Prediction and Compensation in {HRTF} Measurements},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1750--1755},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0867},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000867.html},
+  note      = {Implemented in analysis/ess\_decomposition.rs and analysis/capture\_quality.rs: deterministic harmonic and neighbor-sweep subtraction yielding deconvolved-IR wideband and Bark-band SNR without a separate quiet window.}
 }
 ```
 
@@ -227,6 +271,30 @@ Foundational papers and standards behind the algorithms in `math-dsp`.
   year      = {1982},
   doi       = {10.2307/3680358}
 }
+
+@inproceedings{kaiser2026velvet,
+  author    = {Kaiser, Leon and Frank, Matthias and G{\"o}lles, Lukas and Zotter, Franz},
+  title     = {Efficient Diffuse Field Decorrelation: Spatialized Velvet-Noise},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {2336--2341},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0513},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000513.html},
+  note      = {Implemented in velvet.rs and fdn.rs: distributing one non-decaying optimized 32-pulse velvet-noise sequence across N channels cuts convolution cost by Nx while preserving envelopment and timbre.}
+}
+
+@inproceedings{blayney2026regeneration,
+  author    = {Blayney, William and Coleman, Philip},
+  title     = {On Regeneration and Colouration in Active Acoustics Systems},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {533--538},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0231},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000231.html},
+  note      = {Candidate reference for fdn.rs and active regeneration loops: closed-loop operator SVD and quarter-octave spectral selectivity metric predicting subcritical coloration.}
+}
 ```
 
 ## Audio features (chroma, tempo, MIR)
@@ -260,5 +328,149 @@ Foundational papers and standards behind the algorithms in `math-dsp`.
   title        = {{A New Shade of Pink — algorithm for pink noise generation by summing octave-band white noise}},
   howpublished = {\url{https://www.firstpr.com.au/dsp/pink-noise/}},
   note         = {Voss-McCartney algorithm}
+}
+```
+
+## Psychoacoustics — ECMA-418-2 (Sottek Hearing Model), roughness JNDs, tonality, and sharpness
+
+Implemented and candidate references for `psychoacoustics.rs` and `psychoacoustics/` (ISO 226:2023 equal-loudness contours, Zwicker ISO 532-1 specific loudness, DIN 45692 sharpness, and ECMA-418-2 Sottek Hearing Model `R_90` roughness in `asper`, `tu_HMS` tonal loudness, tonal/noise sharpness split, and `000235` JND evaluator).
+
+```bibtex
+@techreport{iso226_2023,
+  author      = {{International Organization for Standardization}},
+  title       = {{ISO 226:2023 — Acoustics — Normal equal-loudness-level contours}},
+  institution = {ISO},
+  year        = {2023}
+}
+
+@techreport{ecma418-2,
+  author      = {{Ecma International}},
+  title       = {{ECMA-418-2:2025 — Psychoacoustic metrics for ITT equipment — Part 2: Models based on human perception (Sottek Hearing Model)}},
+  institution = {Ecma International},
+  edition     = {4},
+  year        = {2025},
+  month       = {June},
+  url         = {https://ecma-international.org/publications-and-standards/standards/ecma-418-2/},
+  note        = {Implemented in psychoacoustics/: standardized critical-band loudness, R90 roughness (asper), and tonal loudness (tuHMS).}
+}
+
+@inproceedings{hochbaum2026roughness,
+  author    = {Hochbaum, Felix and Fiebig, Andr{\'e}},
+  title     = {Just noticeable difference and absolute thresholds of psychoacoustic roughness for simple reference and complex drone signals},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {37--42},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0235},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000235.html},
+  note      = {Implemented in psychoacoustics/jnd.rs: empirical absolute thresholds (0.045 asper tonal, 0.073 asper on pink noise above a 0.024 asper stochastic baseline in ECMA-418-2) and level-dependent roughness JNDs.}
+}
+
+@inproceedings{li2026tonality,
+  author    = {Li, Zhenxian and Parizet, Etienne},
+  title     = {Evaluation of Psychoacoustic Tonality Models for Cabin Noise Across Vehicle Powertrains},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1282--1287},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0797},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000797.html},
+  note      = {Validates Sottek ECMA-418-2 tonality (r = 0.77 controlled, r = 0.59 unprocessed) over Aures tonality.}
+}
+
+@inproceedings{fiebig2026tonality,
+  author    = {Fiebig, Andr{\'e} and Hochbaum, Felix and Doleschal, Florian and Verhey, Jesko and Treichel, Julia},
+  title     = {Magnitude of tonal content as function of level},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {785--790},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0242},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000242.html},
+  note      = {Shows perceived tonal magnitude increases with overall SPL at constant tone-to-noise ratio, motivating partial/tonal loudness models (ECMA-418-2).}
+}
+
+@inproceedings{bugl2026dissonance,
+  author    = {Bugl, Benedikt and Rabl, Hans-Peter and Freisleben, Sabrina and T{\"o}pken, Stephan and Claa{\ss}en, Eike and van de Par, Steven and Rieger, Anna},
+  title     = {Perception of Dissonance in Time-Varying Technical Sounds},
+  booktitle = {Proceedings of the 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {779--784},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0150},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000150.html},
+  note      = {Establishes background-masking clearance requirement and 70th--80th percentile temporal aggregation for time-varying dissonance/roughness.}
+}
+
+@inproceedings{torjussen2026sharpness,
+  author    = {Torjussen, Matt and Sottek, Roland and Podwinska, Zuzanna and Torija Martinez, Antonio},
+  title     = {Tonal vs. Noise-Like Sharpness: An Individual Vocabulary Profiling Study},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1193--1198},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0754},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000754.html},
+  note      = {Implemented in psychoacoustics/sharpness.rs: splits DIN 45692 sharpness into tonal vs. broadband noise-like sharpness components.}
+}
+```
+
+## Binaural matrix, CTC perturbation bounds, and state-space HRTF reduction
+
+Implemented in `state_space_hrtf.rs` (`000662`) and `binaural_matrix/solve.rs` (`000545`).
+
+```bibtex
+@inproceedings{pelling2026statespace,
+  author    = {Pelling, Art J. R. and Sarradj, Ennes},
+  title     = {State-space modelling of head-related transfer functions},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1954--1959},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0662},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000662.html},
+  note      = {Loss-free projected Eigensystem Realization Algorithm (ERA) bounding MIMO HRIR virtual inputs by 2s independent of direction count, with ITD removal and a priori Frobenius error bounds.}
+}
+
+@inproceedings{veronesi2026ctc,
+  author    = {Veronesi, Francesco and Fazi, Filippo Maria and Hollebon, Jacob},
+  title     = {Analysis of Plant Matrix Perturbations on Crosstalk Cancellation Performance Based on Singular Value Decomposition},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {2494--2499},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0545},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000545.html},
+  note      = {Closed-form SVD prediction of expected crosstalk cancellation separation under Tikhonov regularization beta and diffuse plant perturbation variance s^2.}
+}
+```
+
+## Array direction finding (cepstral directivity and AMDDM)
+
+Candidate references for `capture_array.rs` and `sotf-capture`.
+
+```bibtex
+@inproceedings{roeck2026amddm,
+  author    = {R{\"o}ck, Thomas and Zotter, Franz},
+  title     = {Ambisonic Multi-Direction Decomposition Method for Resolving Coincident Acoustic Reflections},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {2609--2614},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0761},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000761.html},
+  note      = {Analytic Wigner-D rotation of maximum-determinant grids minimizing negative-kurtosis sparsity to resolve coincident correlated reflections.}
+}
+
+@inproceedings{tschavoll2026cepstral,
+  author    = {Tschavoll, Jakob and Sarradj, Ennes},
+  title     = {Cepstral Decomposition of Microphone Directivity in Arrays for Acoustic Direction Finding},
+  booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
+  address   = {Graz, Austria},
+  pages     = {1444--1449},
+  year      = {2026},
+  doi       = {10.61782/fa.2026.0406},
+  url       = {https://dael.euracoustics.org/confs/fa2026/paper/000406.html},
+  note      = {Phaseless 3D direction-of-arrival estimation (~2 deg single-source RMSE) from endfire/cardioid comb-notch cepstra when inter-channel phase coherence is unavailable.}
 }
 ```

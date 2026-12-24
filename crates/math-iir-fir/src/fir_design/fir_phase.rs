@@ -1,6 +1,5 @@
 use super::super::fir::{WindowType, generate_window};
-use super::pre_ringing_config::PreRingingConfig;
-use super::pre_ringing_config::suppress_pre_ringing;
+use super::pre_ringing_config::{PreRingingConfig, PreRingingMethod, suppress_pre_ringing};
 
 /// Phase type for FIR generation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -70,9 +69,24 @@ pub(super) fn finalize_impulse_response(
     // starting at 1.0 so the main impulse is not zeroed out.
     let kaiser_beta = 5.0;
     if phase == FirPhase::Linear {
-        let window = generate_window(n_taps, *window_type, kaiser_beta);
-        for (x, w) in final_ir.iter_mut().zip(window.iter()) {
-            *x *= w;
+        if let Some(config) = pre_ringing
+            && matches!(config.method, PreRingingMethod::SelectiveAllpass { .. })
+            && *window_type != WindowType::Rectangular
+            && n_taps > 0
+        {
+            // Keep the interior flat at 1.0 to preserve the shifted causal tail
+            // produced by selective all-pass pole reflection.
+            let edge = (n_taps / 7).max(1);
+            let taper = generate_window(2 * edge, *window_type, kaiser_beta);
+            for i in 0..edge {
+                final_ir[i] *= taper[i];
+                final_ir[n_taps - 1 - i] *= taper[i];
+            }
+        } else {
+            let window = generate_window(n_taps, *window_type, kaiser_beta);
+            for (x, w) in final_ir.iter_mut().zip(window.iter()) {
+                *x *= w;
+            }
         }
     } else if n_taps > 0 {
         let full_window = generate_window(2 * n_taps - 1, *window_type, kaiser_beta);
@@ -81,8 +95,11 @@ pub(super) fn finalize_impulse_response(
         }
     }
 
-    // Apply pre-ringing suppression if configured
-    if let Some(config) = pre_ringing {
+    // Apply pre-ringing time-envelope suppression if configured.
+    // SelectiveAllpass is applied in the frequency domain prior to IFFT/windowing.
+    if let Some(config) = pre_ringing
+        && matches!(config.method, PreRingingMethod::TimeEnvelopeClip)
+    {
         suppress_pre_ringing(&mut final_ir, config, sample_rate);
     }
 

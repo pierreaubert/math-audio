@@ -22,6 +22,7 @@ mod apply;
 mod capture_quality;
 mod common_clock;
 mod compute;
+pub mod ess_decomposition;
 mod estimate;
 mod interpolate;
 mod load;
@@ -47,6 +48,14 @@ pub use apply::apply_tukey_window;
 pub use capture_quality::*;
 pub use common_clock::*;
 pub use compute::*;
+pub use ess_decomposition::{
+    DEFAULT_MAX_HARMONIC_ORDER, EssDecomposedIr, EssDecompositionConfig, EssDecompositionWorkspace,
+    EssOverlapCollision, EssOverlapMatrices, EssScheduleChannel, EssSweepParams, EssWindowExtent,
+    NUM_ZWICKER_BARK_BANDS, check_overlap_non_collision, compute_overlap_incidence_matrices,
+    decompose_overlapping_ess, decompose_overlapping_ess_recording,
+    decompose_overlapping_ess_with_workspace, ess_harmonic_offset_samples,
+    ess_harmonic_offset_seconds, ess_harmonic_offsets_samples, max_collision_free_overlap_ratio,
+};
 pub use estimate::*;
 pub use measurement::*;
 pub use microphone_compensation::*;

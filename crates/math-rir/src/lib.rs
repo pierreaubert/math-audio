@@ -55,20 +55,31 @@ pub use bands::{
     analyze_iso3382_third_octaves, bandpass,
 };
 pub use config::SsirConfig;
+pub use continuous_krr::{
+    ContinuousWaveKrr, FallbackStrategy, KrrConfig, MovingMicData, SolverStrategyUsed,
+    StationaryRirObservation, sine_integral_si, spacetime_kernel,
+};
 pub use math_audio_iir_fir::filtfilt;
 pub use metrics::{
-    DecayCurve, DecayWorkspace, Iso3382Metrics, Iso3382QualityVerdict, analyze_iso3382,
-    analyze_iso3382_bands_with_contexts, analyze_iso3382_with_workspace, estimate_noise_cutoff,
-    schroeder_curve,
+    AdaptiveRtConfig, AdaptiveRtEstimate, DecayCurve, DecayWorkspace, Iso3382Metrics,
+    Iso3382QualityVerdict, analyze_iso3382, analyze_iso3382_bands_with_contexts,
+    analyze_iso3382_with_workspace, compute_adaptive_t20_td, compute_adaptive_t20_td_from_curve,
+    compute_adaptive_t20_td_octaves, estimate_noise_cutoff, schroeder_curve,
+};
+pub use modal_lscf::{
+    LscfConfig, LscfWorkspace, MimoModalBasis, ModalPole, extract_mimo_modal_basis,
+    extract_mimo_modal_basis_with_workspace,
 };
 pub use multi_slope::{DecaySlope, MultiSlopeConfig, MultiSlopeResult, estimate_multi_slope_decay};
 pub use types::{RirSegment, SsirResult};
 
 pub mod bands;
 mod config;
+pub mod continuous_krr;
 mod detection;
 pub mod metrics;
 mod mixing_time;
+pub mod modal_lscf;
 pub mod multi_slope;
 pub mod report;
 mod segmentation;
