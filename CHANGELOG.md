@@ -3,6 +3,14 @@
 Notable changes across the math-audio workspace, newest first.
 Per-crate details live in `crates/<name>/CHANGELOG.md`.
 
+## [0.7.0] - 2026-12-24
+
+Forum Acusticum 2026 and ECMA-418-2 psychoacoustic, FIR, RIR, and spatial-audio upgrades:
+
+- `math-dsp` 0.7.0: modular ECMA-418-2 psychoacoustics (`psychoacoustics/` submodules with Pascal `20 uPa` outer/middle-ear & 53 half-Bark gammatone filterbank, zero-alloc `process_with_scratch`, `R_90` roughness in `asper`, `tu_HMS`, tonal/noise sharpness in `acum`, Table 1 roughness JND & audibility evaluation, deprecated `spectral_roughness`), overlapping ESS decomposition & 24-Bark SNR / harmonic energy ratio (`analysis::{ess_decomposition,capture_quality}`), 32-pulse `SpatializedVelvetNoise` and `Fdn::with_spatialized_velvet`, state-space HRTF ERA compression (`state_space_hrtf`), and CTC separation / optimal regularization (`expected_ctc_separation_db`, `optimal_ctc_beta`).
+- `math-iir-fir` 0.7.0: selective all-pass pre-ringing suppression (`PreRingingMethod::SelectiveAllpass`, retaining `TimeEnvelopeClip` as default).
+- `math-rir` 0.7.0: adaptive `T20` decay evaluation (`compute_adaptive_t20_td`), `25 Hz` sub-band MIMO LSCF modal estimator (`modal_lscf`), and continuous spatial kernel ridge regression (`continuous_krr`, `Cs-KRR` with RFF/block fallback for `N > 12,000`).
+
 ## [0.5.6] - 2026-12-06
 
 Workspace-wide audit remediation, performance upgrades, and next-generation analog/autodiff engines:

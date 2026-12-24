@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-24
+
+### Added
+- Adaptive `T20` reverberation decay metric (`compute_adaptive_t20_td`) in `metrics::{decay_curve,iso3382_metrics}`.
+- `25 Hz` sub-band MIMO LSCF modal estimator (`modal_lscf`) with `0.5 Hz` voting and `50 Hz` Tikhonov + MAD outlier rejection.
+- Continuous spatial kernel ridge regression (`continuous_krr`, `Cs-KRR`) with `Si(x)` kernel and RFF/block fallback for `N > 12,000`.
+
 ## [0.6.17] - 2026-12-13
 
 ### Fixed

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-24
+
+### Added
+- Full ECMA-418-2 psychoacoustic pipeline split across `psychoacoustics/` submodules: Pascal (`20 uPa`) outer/middle-ear filtering, 53 half-Bark gammatone bank, zero-allocation `process_with_scratch` FFT evaluation, `R_90` roughness in `asper`, `tu_HMS` tonality, `tonal_sharpness_acum` & `noise_sharpness_acum`, and Forum Acusticum 2026 (`000235`) Table 1 `roughness_jnd_ecma_asper` / `evaluate_roughness_audibility`.
+- Overlapping exponential sine sweep (ESS) decomposition and capture quality diagnostics (`analysis::{ess_decomposition,capture_quality}`): non-colliding overlap scheduling (`Delta t_k`), regularized LS template subtraction, wideband + 24 Zwicker Bark SNR, and `harmonic_energy_ratio`.
+- 32-pulse `SpatializedVelvetNoise` (`velvet.rs`) and opt-in `Fdn::with_spatialized_velvet`.
+- State-space HRTF balanced Hankel ERA compression (`state_space_hrtf.rs`) with `-20 dB` ITD extraction, rank `q <= 2s` projection, and `(r + q + 2) * sigma_{r+1}^2` error bound.
+- Crosstalk cancellation diagnostics `expected_ctc_separation_db` and `optimal_ctc_beta` in `binaural_matrix::solve`.
+
+### Deprecated
+- Deprecated legacy `spectral_roughness` in favor of the ECMA-418-2 roughness analyzer.
+
 ## [0.5.38] - 2026-12-06
 
 ### Fixed
