@@ -7,15 +7,21 @@
 //!
 //! # Example
 //!
+//! Generate a 1 kHz tone and measure its integrated loudness with the
+//! BS.1770 meter:
+//!
 //! ```rust
-//! use math_audio_dsp::{signals, analysis};
+//! use math_audio_dsp::ebur128::{EbuR128, Mode};
+//! use math_audio_dsp::signals;
 //!
-//! // Generate a 1 kHz tone
-//! let signal = signals::gen_tone(1000.0, 0.5, 48000, 1.0);
+//! let tone = signals::gen_tone(1000.0, 0.5, 48_000, 2.0);
+//! assert_eq!(tone.len(), 96_000);
 //!
-//! // Analyze a WAV file
-//! let config = analysis::WavAnalysisConfig::default();
-//! // let result = analysis::analyze_wav_buffer(&signal, 48000, &config);
+//! let mut meter = EbuR128::new(1, 48_000, Mode::all()).expect("meter config");
+//! meter.add_frames_f32(&tone).expect("feed tone");
+//! let integrated = meter.loudness_global().expect("integrated loudness");
+//! assert!(integrated.is_finite());
+//! println!("1 kHz tone at 0.5 amplitude: {integrated:.2} LUFS");
 //! ```
 
 pub mod analysis;

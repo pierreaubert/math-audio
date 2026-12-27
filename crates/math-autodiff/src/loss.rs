@@ -35,6 +35,21 @@ fn validate_loss_inputs<T: Scalar>(
 ///
 /// `L = (1/N) * sum_i |pred_i - target_i|^2`.
 ///
+/// # Example
+///
+/// ```rust
+/// use math_audio_autodiff::loss::mse_loss;
+/// use math_audio_autodiff::tensor::DiffTensor;
+/// use ndarray::array;
+/// use num_complex::Complex;
+///
+/// let pred = DiffTensor::from_array(array![[Complex::new(1.0, 0.0), Complex::new(2.0, 0.0)]]);
+/// let target = DiffTensor::from_array(array![[Complex::new(1.0, 0.0), Complex::new(1.0, 0.0)]]);
+///
+/// // Only the second bin differs, by 1.0, so the mean error is 0.5.
+/// assert!((mse_loss::<f64>(&pred, &target).unwrap() - 0.5).abs() < 1e-12);
+/// ```
+///
 /// # Errors
 ///
 /// Returns an error if the tensors have different shapes or are empty.

@@ -98,6 +98,32 @@ pub struct LMReport {
 /// * `config` — solver configuration (must include `x0`). Set
 ///   [`LMConfig::jacobian`] to supply an analytic Jacobian instead of the
 ///   default central finite differences.
+///
+/// # Example: fit a linear model to data
+///
+/// ```rust
+/// use math_audio_optimisation::{LMConfigBuilder, levenberg_marquardt};
+/// use ndarray::Array1;
+///
+/// // Data from y = 2.5 * x - 1.0, sampled at x = 0, 1, 2, 3.
+/// let xs = [0.0, 1.0, 2.0, 3.0];
+/// let ys = [-1.0, 1.5, 4.0, 6.5];
+/// let residuals = |p: &Array1<f64>| {
+///     xs.iter()
+///         .zip(ys.iter())
+///         .map(|(&x, &y)| p[0] * x + p[1] - y)
+///         .collect::<Vec<_>>()
+///         .into()
+/// };
+/// let config = LMConfigBuilder::new()
+///     .x0(Array1::from_vec(vec![0.0, 0.0]))
+///     .maxiter(50)
+///     .build();
+/// let report = levenberg_marquardt(&residuals, &[(0.0, 10.0), (-10.0, 10.0)], config)
+///     .expect("levenberg_marquardt");
+/// assert!((report.x[0] - 2.5).abs() < 1e-6);
+/// assert!((report.x[1] + 1.0).abs() < 1e-6);
+/// ```
 pub fn levenberg_marquardt<F>(
     residual_fn: &F,
     bounds: &[(f64, f64)],

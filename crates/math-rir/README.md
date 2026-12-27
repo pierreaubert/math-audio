@@ -34,16 +34,17 @@ println!("{} events, mixing time {:.1}ms",
 
 ## Modules
 
-- `detection` — Direct sound and reflection detection algorithms
-- `segmentation` — SSIR segmentation and event building
-- `mixing_time` — Echo density and mixing time estimation
-- `metrics` — ISO 3382 room-acoustic metrics (EDT, T20, T30, C50, C80, D50, Ts)
-- `bands` — Octave-band and third-octave-band filtering (ISO/IEC 61260)
+- `detection`: direct sound and reflection detection algorithms.
+- `segmentation`: SSIR segmentation and event building.
+- `mixing_time`: echo density and mixing time estimation.
+- `metrics`: ISO 3382 room-acoustic metrics (EDT, T20, T30, C50, C80,
+  D50, Ts).
+- `bands`: octave-band and third-octave-band filtering (ISO/IEC 61260).
 
 ## Dependencies
 
-- `math-iir-fir` — Butterworth bandpass filters for octave-band analysis
-- `rayon` — Parallel processing
+- `math-iir-fir`: Butterworth bandpass filters for octave-band analysis.
+- `rayon`: parallel processing.
 
 ## Testing
 
@@ -54,8 +55,10 @@ cargo check -p math-rir && cargo clippy -p math-rir
 
 ## Used by
 
-- `sotf-plugin-binaural`: SSIR-analyzed measured room reflections with per-reflection HRTF
-- `autoeq/roomeq`: SSIR-informed correction weights for room EQ optimization
+- `sotf-plugin-binaural`: SSIR-analyzed measured room reflections with
+  per-reflection HRTF.
+- `autoeq/roomeq`: SSIR-informed correction weights for room EQ
+  optimization.
 
 ## License
 

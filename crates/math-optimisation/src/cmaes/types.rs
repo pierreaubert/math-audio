@@ -87,6 +87,24 @@ pub(super) enum CmaStopReason {
 /// can hug a bound even when the unconstrained optimum lies beyond it. Treat
 /// boundary-hugging results as a hint to widen the bounds rather than as proof
 /// that the optimum is on the bound.
+///
+/// # Example: minimize the sphere function in 3D
+///
+/// ```rust
+/// use math_audio_optimisation::{CmaEsConfig, cma_es};
+/// use ndarray::Array1;
+///
+/// let sphere = |x: &Array1<f64>| x.iter().map(|v| v * v).sum();
+/// let config = CmaEsConfig {
+///     bounds: vec![(-5.0, 5.0); 3],
+///     maxeval: 2_000,
+///     seed: Some(42),
+///     ..Default::default()
+/// };
+/// let report = cma_es(&sphere, config).expect("cma_es");
+/// assert!(report.fun < 1e-6);
+/// assert!(report.x.iter().all(|v| v.abs() < 1e-3));
+/// ```
 pub fn cma_es<F>(f: &F, mut config: CmaEsConfig) -> Result<CmaEsReport>
 where
     F: Fn(&Array1<f64>) -> f64 + Sync,

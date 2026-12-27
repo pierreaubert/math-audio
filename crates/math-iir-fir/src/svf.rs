@@ -81,6 +81,26 @@ impl<T: FilterFloat> SvfFilter<T> {
     /// * `sample_rate` - Sample rate in Hz
     /// * `q` - Q factor (resonance). Higher = narrower bandwidth.
     /// * `gain_db` - Gain in dB (only used for Peak, Lowshelf, Highshelf)
+    ///
+    /// # Example: low-pass a step with a 1 kHz SVF
+    ///
+    /// ```rust
+    /// use math_audio_iir_fir::{SvfFilter, SvfFilterType};
+    ///
+    /// let mut lp = SvfFilter::<f64>::new(
+    ///     SvfFilterType::Lowpass,
+    ///     1_000.0,
+    ///     48_000.0,
+    ///     0.707,
+    ///     0.0,
+    /// );
+    /// // The first output of a step stays small, then settles to 1.0.
+    /// assert!(lp.process(1.0) < 0.1);
+    /// for _ in 0..10_000 {
+    ///     lp.process(1.0);
+    /// }
+    /// assert!((lp.process(1.0) - 1.0).abs() < 1e-6);
+    /// ```
     pub fn new(filter_type: SvfFilterType, freq: T, sample_rate: T, q: T, gain_db: T) -> Self {
         let zero = T::zero();
         let mut filter = Self {

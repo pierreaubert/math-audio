@@ -19,6 +19,11 @@
 //!
 //! let hull = ConvexHull3D::build(&vertices).unwrap();
 //! println!("Number of faces: {}", hull.num_faces());
+//! assert_eq!(hull.num_faces(), 4);
+//! assert_eq!(hull.num_vertices(), 4);
+//! // Unit right tetrahedron: volume 1/6, surface area 3 + sqrt(3).
+//! assert!((hull.volume() - 1.0 / 6.0).abs() < 1e-12);
+//! assert!((hull.surface_area() - (1.5 + 3.0f64.sqrt() / 2.0)).abs() < 1e-12);
 //! ```
 
 mod export;

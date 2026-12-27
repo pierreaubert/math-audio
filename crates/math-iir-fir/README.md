@@ -50,7 +50,7 @@ let filter = Biquad::new(
 );
 let response_db = filter.log_result(1000.0);
 
-// f32 — same API, less precision, higher throughput
+// f32: same API, less precision, higher throughput
 let mut filter_f32 = Biquad::<f32>::new(BiquadFilterType::Peak, 1000.0, 48000.0, 1.0, 3.0);
 let output = filter_f32.process(0.5f32);
 ```
@@ -88,19 +88,21 @@ let lp_filter = peq_butterworth_lowpass(4, 2000.0, 48000.0);
 let hp_filter = peq_linkwitzriley_highpass(4, 2000.0, 48000.0);
 ```
 
-## Key Types
+## Key types
 
-- `Peq<T>` — `Vec<(T, Biquad<T>)>` where the first element is the weight/amplitude multiplier
-- `BiquadBank<T>` — Pack 2 or 4 biquad operations per clock depending on hardware
-- `SvfFilter<T>` — Zero-delay feedback state variable filter
-- `Fir<T>` / `FirCrossover` — Linear-phase FIR filtering
+- `Peq<T>`: `Vec<(T, Biquad<T>)>` where the first element is the
+  weight/amplitude multiplier.
+- `BiquadBank<T>`: packs 2 or 4 biquad operations per clock, depending
+  on hardware.
+- `SvfFilter<T>`: zero-delay feedback state variable filter.
+- `Fir<T>` and `FirCrossover`: linear-phase FIR filtering.
 
 ## Dependencies
 
-- `ndarray`, `num-traits` — Numerical arrays
-- `rustfft`, `num-complex` — FFT for FIR design
-- `serde` — Serialization
-- `hound` — WAV I/O for filter testing
+- `ndarray` and `num-traits`: numerical arrays.
+- `rustfft` and `num-complex`: FFT for FIR design.
+- `serde`: serialization.
+- `hound`: WAV I/O for filter testing.
 
 ## Testing
 
@@ -113,14 +115,16 @@ cargo check -p math-iir-fir && cargo clippy -p math-iir-fir
 
 See the root workspace `LICENSE` file.
 
+## SVF shelf correction
 
 SVF shelves retain their requested corner frequency and Q through gain-aware
-prewarping. Low shelf uses `g / sqrt(A)` and high shelf `g * sqrt(A)`, with
-`A = 10^(gain_db/40)`. The analytic response follows the same state-variable
-identity as processing: `input = HP + k*BP + LP`. Raw SVF bandpass has center
-gain Q; standard biquad bandpass uses a unity-peak convention. Parameter updates
-preserve integrator history, while abrupt modulation can still cause transients.
-The independent analog-reference regression covers f64/f32 impulse prefixes and
-complex responses at frequency, Q and gain endpoints. This correction changes
-previously incorrect shelf audio and response plots without adding allocation
-or changing the API.
+prewarping. The low shelf uses `g / sqrt(A)` and the high shelf uses
+`g * sqrt(A)`, with `A = 10^(gain_db/40)`. The analytic response follows the
+same state-variable identity as processing: `input = HP + k*BP + LP`.
+Raw SVF bandpass has center gain Q. Standard biquad bandpass uses a
+unity-peak convention instead. Parameter updates preserve integrator
+history, and abrupt modulation can still cause transients. An independent
+analog-reference regression covers f64 and f32 impulse prefixes and complex
+responses at frequency, Q, and gain endpoints. This correction changes
+previously incorrect shelf audio and response plots. It adds no allocation
+and does not change the API.

@@ -7,8 +7,34 @@
 //!
 //! The public processing contract is deliberately small: prepare a model for
 //! a fixed interleaved layout, reset it deterministically, and process blocks
-//! in place.  Preparation is the allocation boundary; steady-state processing
-//! does not allocate or change topology.
+//! in place. Preparation is the allocation boundary, and steady-state
+//! processing does not allocate or change topology.
+//!
+//! # Example: a memoryless soft-clipping model
+//!
+//! ```rust
+//! use math_audio_analog::{
+//!     AnalogProcessor, ProcessSpec, StaticColorModel, StaticCurve,
+//!     normalized_soft_clip,
+//! };
+//!
+//! // The curve helper normalizes unit input to 1.0 at the given drive and
+//! // saturates large inputs just above that asymptote, 1 / tanh(drive).
+//! assert!((normalized_soft_clip(0.0, 4.0)).abs() < 1e-12);
+//! assert!((normalized_soft_clip(1.0, 4.0) - 1.0).abs() < 1e-6);
+//! assert!((normalized_soft_clip(10.0, 4.0) - 1.0 / 4.0f32.tanh()).abs() < 1e-6);
+//! assert!(normalized_soft_clip(0.5, 4.0) > 0.5);
+//!
+//! // The same curve, as a stateful processor over interleaved buffers.
+//! let mut model = StaticColorModel::new(StaticCurve::SoftClipStyle);
+//! model
+//!     .prepare(ProcessSpec::new(48_000.0, 1, 1024))
+//!     .expect("valid process spec");
+//! let mut buffer = vec![0.5_f32; 512];
+//! model.process_interleaved(&mut buffer, 512).expect("process");
+//! assert!(buffer.iter().all(|s| s.is_finite()));
+//! assert!(buffer.iter().all(|s| *s < 1.0));
+//! ```
 
 mod chain;
 mod console_preamp;

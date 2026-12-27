@@ -58,6 +58,18 @@ pub fn complex_rel_error(a: num_complex::Complex64, b: num_complex::Complex64) -
 }
 
 /// Assert `rel_error(actual, expected) <= tol` with a diagnostic message.
+///
+/// # Example
+///
+/// ```rust
+/// use math_qa::{assert_close, rel_error};
+///
+/// assert_eq!(rel_error(1.0, 1.0), 0.0);
+/// assert!((rel_error(1.01, 1.0) - 0.01).abs() < 1e-12);
+/// assert!(rel_error(1.0, 0.0).is_infinite());
+///
+/// assert_close(1.0000001, 1.0, 1e-5, "unit check");
+/// ```
 pub fn assert_close(actual: f64, expected: f64, tol: f64, what: &str) {
     let err = rel_error(actual, expected);
     assert!(

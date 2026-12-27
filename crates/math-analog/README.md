@@ -1,7 +1,7 @@
 # math-analog
 
 `math-analog` contains host-independent analog-style coloration models for
-realtime audio. It owns model mathematics and per-channel state; it does not
+realtime audio. It owns model mathematics and per-channel state. It does not
 own SOTF parameter metadata, plugin schemas, graph topology, or oversampling
 wrappers.
 
@@ -18,11 +18,11 @@ The crate currently provides nine truthful model families:
 - `HammersteinModel`: at most five user-supplied Chebyshev branches followed
   by first-order output filters or bounded biquad/SOS sections. It is a generic model until fitted
   coefficients and measurement provenance are supplied. `AnalogModel::from_id(2)`
-  selects a documented synthetic generic coloration preset; it is not fitted
+  selects a documented synthetic generic coloration preset. It is not fitted
   hardware and has no measurement provenance, while `HammersteinModel::new()`
   remains the unity identity-branch constructor.
 - Public memoryless curve helpers preserve the legacy normalized soft-clip,
-  tube-style, tape-style, and asymmetric equations; the SOTF Saturation
+  tube-style, tape-style, and asymmetric equations. The SOTF Saturation
   wrapper delegates to these helpers rather than duplicating the equations.
 - `TapeModel` and `TransformerModel`: bounded stateful stylized targets with
   explicit slow memory/flux equations. Their names describe the target
@@ -37,7 +37,7 @@ The crate currently provides nine truthful model families:
 - `TriodeStageModel`: a Koren-12AX7A common-cathode stage component model
   (append-only model ID 7) with an implicit plate solve at the documented
   350 V / 150 kΩ operating point, normalized to unity small-signal gain.
-  No grid current is modeled; fixed bias only.
+  No grid current is modeled. Fixed bias only.
 - `ToneStackModel`: the Yeh (DAFx-06) FMV/TMB passive network component
   model (append-only model ID 8) as an exact state-space discretization
   with schematic ('59, default) or production value sets. Bass sweeps
@@ -45,14 +45,14 @@ The crate currently provides nine truthful model families:
 
 The common `character` macro is neutral at `0.5`. For the memoryless and
 Hammerstein families it applies a bounded pre-curve bias, making the mapping
-explicit and continuously controllable; the stateful families map it to their
+explicit and continuously controllable. The stateful families map it to their
 documented memory/flux equations.
 
 Memoryless tanh and clipping branches reuse `math-dsp` ADAA1/ADAA2 processors where
 available. Every model has checked preparation, deterministic reset, in-place
 interleaved processing, sample-rate-aware control smoothing, finite-input
 sanitization, a final DC blocker, and zero reported latency. Preparation is
-the allocation boundary; processing does not grow buffers or change channel
+the allocation boundary. Processing does not grow buffers or change channel
 topology.
 
 The stateful targets do not include an internal resampler. A host integration
@@ -65,7 +65,7 @@ and two-tone intermodulation reports. They report out-of-band components at
 their folded bins and mark them as aliases. A transient helper reports peak,
 RMS, peak position, and DC. `downsample_reference` and
 `compare_alias_reference` provide a separate 127-tap Blackman-windowed sinc
-reference path for comparing base-rate renders with 2x/4x high-rate renders;
+reference path for comparing base-rate renders with 2x/4x high-rate renders.
 their result is an aliasing proxy and includes the declared reconstruction
 filter transition band. None of these helpers uses zero-padding as evidence
 of increased resolution.
@@ -81,19 +81,19 @@ Tape has optional prepared record/replay EQ shelves, head-bump, level-dependent
 HF loss, bounded-loop or normalized Jiles–Atherton hysteresis, and
 sample-rate-aware envelope/memory time constants. Tape, Transformer, and
 Console/Preamp expose individually gated
-wow/flutter, noise, hum, and crosstalk defects; every defect defaults to zero
+wow/flutter, noise, hum, and crosstalk defects. Every defect defaults to zero
 and is excluded from the serialized model defaults. `PowerSupplySag`,
 `SlewRateLimiter`, and the capped nonlinear solver are reusable component
 primitives for future measured models.
 
 Settled Off-mode Hammerstein and SoftClip/HardClip static blocks use the
-runtime-dispatched `math-dsp::simd` helpers with scalar fallbacks; exact tanh,
+runtime-dispatched `math-dsp::simd` helpers with scalar fallbacks. Exact tanh,
 ADAA, and changing-control paths retain their scalar/stateful semantics.
 
 `level_match_candidate` is an offline listening-test helper. It uses the
 existing BS.1770/EBU R128 integrated loudness meter to compute a candidate gain
 relative to a reference, then limits that gain by an explicit sample-peak
-ceiling. It creates no preference or discrimination result; human listening
+ceiling. It creates no preference or discrimination result. Human listening
 must still be blinded, randomized, and recorded separately.
 
 The `model_matrix_report` example applies one declared synthetic fixture to
@@ -110,7 +110,7 @@ The verification surface includes a 44.1/48/96/192 kHz harmonic matrix at
 H2-H10 in-band checks, direct-versus-ADAA alias reports, 1/2/6/12-channel
 benchmarks, callback-partition tests, a worst-callback timing report, and an
 allocation counter around warmed steady-state processing. The benchmark and
-allocation setup are outside the processing contract; they never run on the
+allocation setup are outside the processing contract. They never run on the
 audio callback.
 
 SOTF plugin integration is deliberately outside this crate. Hardware-specific
