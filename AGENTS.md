@@ -176,3 +176,8 @@ there are no workspace `parallel`, `cli`, or `wasm` feature flags at this time.
 - Edition: 2024
 - Toolchain: 1.92.0 (pinned in `rust-toolchain.toml`)
 - Strict clippy lints enabled at workspace level
+
+<!-- SPECKIT START -->
+For additional context about technologies to be used, project structure,
+shell commands, and other important information, read the current plan
+<!-- SPECKIT END -->
