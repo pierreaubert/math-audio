@@ -1,0 +1,8 @@
+# Panic-path lints apply to production code only. The root guardrail
+# (scripts/guardrails/panic_ratchet.py in all_of_sotf) counts
+# unwrap/expect/indexing/panic hits per crate against
+# guardrails/panic-baseline.json; tests may use them freely.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true

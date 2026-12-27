@@ -9,7 +9,11 @@ fn main() {
     assert!(sweep.iter().all(|s| s.is_finite()));
     let mid_before = sweep[2400].abs();
     apply_fade_in(&mut sweep, 4800);
-    println!("mid-fade sample: {:.6} before, {:.6} after", mid_before, sweep[2400].abs());
+    println!(
+        "mid-fade sample: {:.6} before, {:.6} after",
+        mid_before,
+        sweep[2400].abs()
+    );
     assert!(sweep[2400].abs() < mid_before);
 
     let bad = try_gen_log_sweep(0.0, 20_000.0, 0.5, 48_000, 1.0);

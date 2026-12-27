@@ -4,7 +4,11 @@ use math_audio_dsp::{frames_for, gen_dirac, gen_tone};
 
 fn main() {
     let tone = gen_tone(1000.0, 0.5, 48_000, 0.1);
-    println!("tone: {} samples, max abs {:.4}", tone.len(), tone.iter().map(|s| s.abs()).fold(0.0f32, f32::max));
+    println!(
+        "tone: {} samples, max abs {:.4}",
+        tone.len(),
+        tone.iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+    );
     assert_eq!(tone.len(), frames_for(0.1, 48_000));
     assert!(tone.iter().all(|s| s.is_finite() && s.abs() <= 0.5));
     assert!(tone.iter().map(|s| s.abs()).fold(0.0f32, f32::max) > 0.49);

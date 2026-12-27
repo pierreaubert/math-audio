@@ -46,14 +46,55 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Manifest and script guardrails
+        run: |
+          python3 scripts/guardrails/manifest_check.py .
+          python3 scripts/guardrails/script_ci_check.py .
+
+      - name: Format check
+        run: python3 scripts/guardrails/fmt_check.py .
+
+      # All target kinds and feature extremes: examples/benches/tests
+      # historically rotted (fmt/clippy drift) because no lane compiled
+      # them. See scripts/guardrails/README.md.
       - name: cargo check
-        run: cargo check --lib --bins --tests
+        run: cargo check --workspace --all-targets
+
+      - name: cargo check (all features)
+        run: cargo check --workspace --all-targets --all-features
+
+      - name: cargo check (no default features)
+        run: cargo check --workspace --all-targets --no-default-features
 
       - name: cargo clippy
-        run: cargo clippy --no-deps -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: cargo test (library)
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
         run: cargo test --lib --release
+
+      # nextest never runs doctests; keep an explicit lane.
+      - name: cargo test (doctests)
+        run: cargo test --workspace --doc
+
+      - name: Panic-path ratchet
+        run: python3 scripts/guardrails/panic_ratchet.py .
+
+      - name: Dependency audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources advisories
+
+      - name: Fix ships a regression test
+        if: github.event_name == 'pull_request'
+        env:
+          GUARDRAIL_NO_TEST: ${{ contains(github.event.pull_request.title, '[no-test]') && '1' || '' }}
+        run: >-
+          python3 scripts/guardrails/check_fix_has_test.py
+          "${{ github.event.pull_request.base.sha }}"
+          "${{ github.event.pull_request.head.sha }}"
 
   avx2-tests:
     name: SIMD Tests (DSP/FIR, x86_64, ${{ matrix.label }})

@@ -4,7 +4,7 @@ use math_qa::verify_result_records;
 use sha2::{Digest, Sha256};
 
 fn main() {
-    let digest = hex(&Sha256::digest(b"example"));
+    let digest = hex(Sha256::digest(b"example"));
     let manifest = format!(
         "[[case]]\nid = \"example.v1\"\nmetric = \"max_error\"\nunit = \"ratio\"\nlimit = 1.0\nallowance_sha256 = \"{digest}\"\n"
     );

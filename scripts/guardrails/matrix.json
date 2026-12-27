@@ -1,0 +1,9 @@
+{
+  "sotf-daw": {
+    "exclude": ["plugins-ffi"],
+    "exclude_all_features": ["plugins-nih"],
+    "exclude_ratchet": ["plugins-gpui", "plugins-nih"],
+    "each_feature_packages": ["plugins-nih"],
+    "reason": "plugins-ffi build script shells out to nested cargo metadata; covered by its own qa-ffi lane in sotf-daw (see sotf-daw/Justfile). plugins-nih features are mutually exclusive by design (one plugin binary per build), so it leaves --all-features and is checked feature by feature instead. plugins-gpui and plugins-nih pull gpui_apple (requiring Apple MetalToolchain on macOS), so panic_ratchet excludes them to keep the 59-crate baseline identical across Linux CI and macOS."
+  }
+}

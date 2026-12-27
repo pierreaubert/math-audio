@@ -34,3 +34,4 @@ ndarray = { workspace = true }
 rustfft = { workspace = true }
 
 [lints]
+workspace = true

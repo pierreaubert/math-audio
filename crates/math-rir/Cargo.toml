@@ -30,3 +30,4 @@ name = "iso3382"
 harness = false
 
 [lints]
+workspace = true

@@ -39,3 +39,4 @@ name = "eval"
 harness = false
 
 [lints]
+workspace = true

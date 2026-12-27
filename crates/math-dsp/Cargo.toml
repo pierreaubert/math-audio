@@ -72,3 +72,4 @@ name = "audit_hot_paths"
 harness = false
 
 [lints]
+workspace = true

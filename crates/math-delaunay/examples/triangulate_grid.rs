@@ -11,9 +11,14 @@ fn main() {
     }
     let d = Delaunay::from_points(&points);
     let triangles = d.triangles();
-    println!("points: {}, triangles: {}, hull: {:?}", d.len(), triangles.len() / 3, d.hull());
+    println!(
+        "points: {}, triangles: {}, hull: {:?}",
+        d.len(),
+        triangles.len() / 3,
+        d.hull()
+    );
     assert_eq!(d.len(), 9);
-    assert!(triangles.len() % 3 == 0);
+    assert!(triangles.len().is_multiple_of(3));
     assert_eq!(triangles.len() / 3, 8);
     assert_eq!(d.hull().len(), 8);
     assert!(triangles.iter().all(|&i| i < 9));

@@ -79,50 +79,24 @@ math-delaunay = { path = "crates/math-delaunay" }
 stats_alloc = { version = "0.1.10" }
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
-missing_debug_implementations = "warn"
-redundant_imports = "warn"
-redundant_lifetimes = "warn"
-trivial_numeric_casts = "warn"
 unsafe_op_in_unsafe_fn = "warn"
-unused_lifetimes = "warn"
 
 [workspace.lints.clippy]
-cargo = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
-correctness = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
+correctness = { level = "deny", priority = -1 }
 perf = { level = "warn", priority = -1 }
-style = { level = "warn", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
-# nursery = { level = "warn", priority = -1 }  # optional, might cause more false positives
-
-# These lints are from the `restriction` lint group and prevent specific
-# constructs being used in source code in order to drive up consistency,
-# quality, and brevity
-allow_attributes_without_reason = "warn"
-as_pointer_underscore = "warn"
-assertions_on_result_states = "warn"
-clone_on_ref_ptr = "warn"
-deref_by_slicing = "warn"
-disallowed_script_idents = "warn"
-empty_drop = "warn"
-empty_enum_variants_with_brackets = "warn"
-empty_structs_with_brackets = "warn"
-fn_to_numeric_cast_any = "warn"
-if_then_some_else_none = "warn"
-map_err_ignore = "warn"
-redundant_type_annotations = "warn"
-renamed_function_params = "warn"
-semicolon_outside_block = "warn"
-string_to_string = "warn"
-undocumented_unsafe_blocks = "warn"
-unnecessary_safety_comment = "warn"
-unnecessary_safety_doc = "warn"
-unneeded_field_pattern = "warn"
-unused_result_ok = "warn"
-
-# May cause issues with structured logging otherwise.
-literal_string_with_formatting_args = "allow"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+await_holding_lock = "deny"
+mutex_atomic = "warn"
+rc_mutex = "warn"
+lossy_float_literal = "warn"
+manual_clamp = "warn"
+neg_cmp_op_on_partial_ord = "warn"
+float_equality_without_abs = "warn"
+mem_forget = "warn"
 
 # Match GPUI compatibility forks: workspace patches are not inherited.
 
@@ -136,3 +110,11 @@ codegen-units = 1
 # builds fail with E0463 "can't find crate". Re-enable stripping once the
 # pinned toolchain produces loadable binaries again.
 strip = "none"
+
+# Tests must see release-mode arithmetic failures: integer overflow and
+# debug assertions stay on in the test profile. Shipped release/dist
+# profiles are unchanged. CI release-profile test lanes set the matching
+# CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS env var.
+[profile.test]
+overflow-checks = true
+debug-assertions = true

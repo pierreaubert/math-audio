@@ -8,7 +8,13 @@ fn main() {
         .map(|n| (-(n as f32) / (0.3 * sr as f32)).exp())
         .collect();
     let m = analyze_iso3382(&rir, sr);
-    println!("T30 = {:.3} s, EDT = {:.3} s, C80 = {:.2} dB, Ts = {:.1} ms", m.t30_s, m.edt_s, m.c80_db, m.ts_s * 1000.0);
+    println!(
+        "T30 = {:.3} s, EDT = {:.3} s, C80 = {:.2} dB, Ts = {:.1} ms",
+        m.t30_s,
+        m.edt_s,
+        m.c80_db,
+        m.ts_s * 1000.0
+    );
     assert!(m.t30_s.is_finite() && m.t30_s > 0.0);
     assert!(m.edt_s.is_finite() && m.edt_s > 0.0);
     assert!(m.c80_db.is_finite());

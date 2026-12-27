@@ -14,11 +14,17 @@ fn main() {
     assert_eq!((cross.x, cross.y, cross.z), (0.0, 0.0, 1.0));
 
     let unit = Vertex::from_spherical_deg(0.0, 0.0, 1.0);
-    println!("from_spherical_deg(0, 0, 1): ({:.6}, {:.6}, {:.6})", unit.x, unit.y, unit.z);
+    println!(
+        "from_spherical_deg(0, 0, 1): ({:.6}, {:.6}, {:.6})",
+        unit.x, unit.y, unit.z
+    );
     assert!((unit.magnitude() - 1.0).abs() < 1e-12);
 
     let too_few = vec![a, b, Vertex::new(0.0, 0.0, 1.0)];
     let err = ConvexHull3D::build(&too_few).unwrap_err();
     println!("error with 3 vertices: {err}");
-    assert!(matches!(err, math_convex_hull::ConvexHullError::InsufficientVertices));
+    assert!(matches!(
+        err,
+        math_convex_hull::ConvexHullError::InsufficientVertices
+    ));
 }

@@ -10,7 +10,11 @@ fn main() {
         Vertex::new(0.0, 0.0, 1.0),
     ];
     let hull = math_convex_hull::ConvexHull3D::build(&vertices).unwrap();
-    println!("faces: {}, vertices: {}", hull.num_faces(), hull.num_vertices());
+    println!(
+        "faces: {}, vertices: {}",
+        hull.num_faces(),
+        hull.num_vertices()
+    );
     println!("volume: {:.6}", hull.volume());
     println!("surface area: {:.6}", hull.surface_area());
     assert_eq!(hull.num_faces(), 4);

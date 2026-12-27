@@ -1,0 +1,52 @@
+{
+  "math-analog": {
+    "expect_used": 120,
+    "indexing_slicing": 677,
+    "unwrap_used": 53
+  },
+  "math-autodiff": {
+    "expect_used": 49,
+    "indexing_slicing": 1871,
+    "unwrap_used": 107
+  },
+  "math-convex-hull": {
+    "expect_used": 3,
+    "indexing_slicing": 213,
+    "unwrap_used": 5
+  },
+  "math-delaunay": {
+    "expect_used": 1,
+    "indexing_slicing": 280,
+    "unwrap_used": 20
+  },
+  "math-dsp": {
+    "expect_used": 30,
+    "indexing_slicing": 3200,
+    "unwrap_used": 35
+  },
+  "math-iir-fir": {
+    "expect_used": 14,
+    "indexing_slicing": 1050,
+    "unwrap_used": 186
+  },
+  "math-optimisation": {
+    "expect_used": 177,
+    "indexing_slicing": 1839,
+    "panic": 2,
+    "unwrap_used": 56
+  },
+  "math-qa": {
+    "expect_used": 10,
+    "indexing_slicing": 44,
+    "panic": 13,
+    "unwrap_used": 10
+  },
+  "math-rir": {
+    "expect_used": 4,
+    "indexing_slicing": 507,
+    "unwrap_used": 6
+  },
+  "math-test-functions": {
+    "indexing_slicing": 113
+  }
+}
