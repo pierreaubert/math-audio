@@ -96,12 +96,9 @@ dependencies = [
 
 [[package]]
 name = "approx"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
-dependencies = [
- "paste",
-]
+checksum = "28ac12ddbd5e72509982e9f80db596a54bbf212bf464cfffd33a91c19f210c49"
 
 [[package]]
 name = "askama"
@@ -1036,7 +1033,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "math-analog"
 version = "0.6.9"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "criterion",
  "libc",
  "math-dsp",
@@ -1054,7 +1051,7 @@ dependencies = [
 name = "math-autodiff"
 version = "0.6.1"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "criterion",
  "math-dsp",
  "math-iir-fir",
@@ -1096,7 +1093,7 @@ dependencies = [
 name = "math-dsp"
 version = "0.7.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "clap",
  "criterion",
  "hound",
@@ -1417,12 +1414,6 @@ dependencies = [
  "libc",
  "winapi",
 ]
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "percent-encoding"
