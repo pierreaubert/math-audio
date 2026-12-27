@@ -1,20 +1,12 @@
-# math-convex-hull (lib: `math_convex_hull`)
+# math-convex-hull
 
-A Rust implementation of the **Quickhull algorithm** for computing 3D convex hulls.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.6
 
-```
-    Input Points                          Convex Hull
-    ════════════                          ═══════════
-         •                                    ╱╲
-        •••                                  ╱  ╲
-       • • •           ────────►           ╱────╲
-        •••                               ╱      ╲
-         •                               ╱________╲
-```
+A Rust implementation of the Quickhull algorithm for computing 3D convex hulls, based on the [convhull_3d C library](https://github.com/leomccormack/convhull_3d) by Leo McCormack. Library name: `math_convex_hull`.
 
-Based on the [convhull_3d C library](https://github.com/leomccormack/convhull_3d) by Leo McCormack.
-
-## Quick Start
+## Quick start
 
 ```rust
 use math_convex_hull::{ConvexHull3D, Vertex};
@@ -32,7 +24,55 @@ println!("Faces: {}", hull.num_faces());      // 4
 println!("Volume: {:.4}", hull.volume());     // 0.1667
 ```
 
-## Visual Examples
+## Geometric properties
+
+Calculate volume and surface area from the hull:
+
+```rust
+use math_convex_hull::{ConvexHull3D, Vertex};
+
+// Unit tetrahedron
+let vertices = vec![
+    Vertex::new(0.0, 0.0, 0.0),
+    Vertex::new(1.0, 0.0, 0.0),
+    Vertex::new(0.5, 0.866, 0.0),
+    Vertex::new(0.5, 0.289, 0.816),
+];
+
+let hull = ConvexHull3D::build(&vertices).unwrap();
+
+println!("Volume: {:.6}", hull.volume());           // ≈ 0.117851
+println!("Surface Area: {:.6}", hull.surface_area()); // ≈ 1.732051
+```
+
+## Export and visualization
+
+`export_obj` writes the hull in OBJ format for 3D software such as Blender or MeshLab. `export_html` writes an interactive side-by-side visualization with synchronized point-cloud and mesh views, red point cloud, blue mesh, wireframe overlay, and rotate, zoom, and pan controls. The annex gives the call examples and the performance table.
+
+## Algorithm
+
+The Quickhull algorithm (Barber et al., 1996) initializes from extreme points and an initial tetrahedron, assigns each point to its nearest visible face, then iterates: select the face with the furthest outside point, find all faces visible from that point, determine horizon edges, and create new faces from the point to the horizon. The annex holds the step diagram.
+
+## Running tests
+
+```bash
+# All tests
+cargo test -p math-convex-hull
+
+# With timing info
+cargo test -p math-convex-hull -- --nocapture
+
+# Generate visualizations (requires AUTOEQ_DIR)
+AUTOEQ_DIR=/path/to/output cargo test -p math-convex-hull
+```
+
+## License
+
+GPL-3.0-or-later
+
+## Annex A: Visual examples and export details
+
+### Visual Examples
 
 ### Platonic Solids
 
@@ -70,7 +110,7 @@ for (name, vertices) in shapes {
 }
 ```
 
-**Output:**
+Output:
 ```
 Tetrahedron: 4 vertices → 4 faces
 Cube: 8 vertices → 12 faces
@@ -150,28 +190,7 @@ let hull = ConvexHull3D::build(&vertices).unwrap();
 println!("Hull: {} faces", hull.num_faces());    // 12 (just the cube!)
 ```
 
-## Geometric Properties
-
-Calculate volume and surface area:
-
-```rust
-use math_convex_hull::{ConvexHull3D, Vertex};
-
-// Unit tetrahedron
-let vertices = vec![
-    Vertex::new(0.0, 0.0, 0.0),
-    Vertex::new(1.0, 0.0, 0.0),
-    Vertex::new(0.5, 0.866, 0.0),
-    Vertex::new(0.5, 0.289, 0.816),
-];
-
-let hull = ConvexHull3D::build(&vertices).unwrap();
-
-println!("Volume: {:.6}", hull.volume());           // ≈ 0.117851
-println!("Surface Area: {:.6}", hull.surface_area()); // ≈ 1.732051
-```
-
-## Export & Visualization
+### Export & Visualization
 
 ### OBJ Export (for 3D software)
 
@@ -197,7 +216,7 @@ let hull = ConvexHull3D::build(&vertices).unwrap();
 export_html(&hull, "sphere_hull.html", "Fibonacci Sphere").unwrap();
 ```
 
-The HTML export creates an **interactive side-by-side visualization**:
+The HTML export creates an interactive side-by-side visualization:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -226,7 +245,7 @@ Features:
 - **Wireframe overlay**: see the triangulation
 - **Interactive controls**: rotate, zoom, pan
 
-## Performance
+### Performance
 
 | Input | Vertices | Faces | Time |
 |-------|----------|-------|------|
@@ -239,7 +258,7 @@ Features:
 
 **Complexity**: O(n log n) expected, O(n²) worst case
 
-## Algorithm
+### Algorithm steps
 
 The **Quickhull algorithm** (Barber et al., 1996):
 
@@ -261,7 +280,7 @@ The **Quickhull algorithm** (Barber et al., 1996):
    └── Return vertices + triangular faces
 ```
 
-## API Reference
+## Annex B: API reference
 
 ### Types
 
@@ -310,25 +329,8 @@ testdata::cube_with_interior_points(size, n)
 testdata::load_obj_vertices(path)
 ```
 
-## Running Tests
-
-```bash
-# All tests
-cargo test -p math-convex-hull
-
-# With timing info
-cargo test -p math-convex-hull -- --nocapture
-
-# Generate visualizations (requires AUTOEQ_DIR)
-AUTOEQ_DIR=/path/to/output cargo test -p math-convex-hull
-```
-
-## References
+## Annex C: References
 
 1. Barber, C.B., Dobkin, D.P., Huhdanpaa, H.T. (1996). *The Quickhull algorithm for convex hulls*. ACM Trans. Mathematical Software, 22(4):469-483.
 2. [convhull_3d C Library](https://github.com/leomccormack/convhull_3d) - Leo McCormack
 3. [Qhull](http://www.qhull.org/) - Reference implementation
-
-## License
-
-GPL-3.0-or-later

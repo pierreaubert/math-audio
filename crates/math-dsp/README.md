@@ -1,60 +1,14 @@
-# math-dsp (lib: `math_audio_dsp`)
+# math-dsp
 
-DSP utilities for audio signal generation and FFT-based analysis.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
 
-**Version:** 0.6.40
+DSP utilities for audio signal generation and FFT-based analysis. Library name: `math_audio_dsp`.
 
-## Overview
+## Signal generation
 
-This crate provides signal generation, FFT-based analysis, and audio feature extraction:
-
-| Module | Description |
-|---|---|
-| **`signals`** | Test signal generation (tones, sweeps, noise) with fade, padding, and channel utilities |
-| **`analysis`** | FFT-based frequency analysis (Welch/single-FFT), acoustic metrics (RT60, C50/C80, THD), microphone compensation, CSV I/O |
-| **`simd`** | SIMD-optimized DSP operations |
-| **`stft`** | Short-Time Fourier Transform |
-| **`rtpghi`** | Real-Time Phase Gradient Heap Integration (phase reconstruction from magnitude STFT) |
-| **`ebur128`** | EBU R128 / ITU-R BS.1770-4 loudness implementation |
-| **`binaural_loudness`** | ITU-R BS.1770-4 loudness meter for binaural (2-channel headphone) signals; ITU-R BS.775 surround→binaural downmix presets (5.0 / 5.1 / 7.1) and custom-matrix path |
-| **`esprit`** | ESPRIT algorithm for sinusoidal frequency estimation |
-| **`instantaneous_frequency`** | Instantaneous frequency extraction from analytic signal |
-| **`tonal_transient`** | Tonal vs transient signal separation |
-| **`fdn`** | Feedback Delay Network for artificial reverberation |
-| **`fast_math`** | Fast math approximations (exp, log, pow) |
-| **`audio_features`** | Audio feature extraction: chroma, spectral features, tempo, loudness, zero-crossing rate |
-| **`replaygain`** | Replay Gain analysis based on EBU R128 (`ReplayGainAnalyzer`, `compute_album_gain`) |
-| **`waveform`** | Waveform visualization data (`compute_waveform`) |
-
-## Signal Generation
-
-Generate common test signals as `Vec<f32>`:
-
-| Function | Description |
-|---|---|
-| `gen_tone(freq, amp, sample_rate, duration)` | Pure sine wave |
-| `gen_two_tone(f1, a1, f2, a2, sample_rate, duration)` | Sum of two sines (IMD testing), auto-normalized to prevent clipping |
-| `gen_log_sweep(f_start, f_end, amp, sample_rate, duration)` | Logarithmic frequency sweep for frequency response measurements |
-| `gen_white_noise(amp, sample_rate, duration)` | Flat spectrum noise (deterministic LCG) |
-| `gen_pink_noise(amp, sample_rate, duration)` | 1/f spectrum noise (Voss-McCartney / Paul Kellett) |
-| `gen_m_noise(amp, sample_rate, duration)` | ITU-R 468 weighted noise (emphasis around 6.3 kHz) |
-
-### Signal Utilities
-
-| Function | Description |
-|---|---|
-| `apply_fade_in(signal, fade_samples)` | Hann window fade-in (in-place) |
-| `apply_fade_out(signal, fade_samples)` | Hann window fade-out (in-place) |
-| `add_silence_padding(signal, pre, post)` | Silence padding before/after |
-| `prepare_signal_for_playback(signal, sr, fade_ms, pad_ms)` | Fade + padding in one call |
-| `prepare_signal_for_playback_channels(...)` | Same with optional mono-to-stereo |
-| `mono_to_stereo(signal)` | Duplicate mono to both channels |
-| `interleave_per_channel(channels)` | Interleave per-channel buffers into one |
-| `replicate_mono(signal, channels)` | Copy mono to N channels (interleaved) |
-| `clip(x)` | Clamp to +/- 0.999999 |
-| `frames_for(duration, sample_rate)` | Sample count for a given duration |
-
-### Example
+Generate common test signals as `Vec<f32>`, including tones, two-tone sums, logarithmic sweeps, white, pink, and M-noise. Utilities add fades, silence padding, channel conversion, and clipping to +/- 0.999999:
 
 ```rust
 use math_audio_dsp::signals;
@@ -70,6 +24,79 @@ let ready = signals::prepare_signal_for_playback(tone, 48000, 20.0, 250.0);
 ```
 
 ## Analysis
+
+Analyze a WAV file or sample buffer and get frequency response (magnitude and phase) on a log-spaced frequency grid, using Welch's method or a single FFT. Recording analysis compares a recorded WAV against a known reference to extract the transfer function, including latency, impulse response, group delay, harmonic distortion, RT60, clarity, and spectrogram fields. Standalone acoustic metric functions compute broadband and frequency-dependent RT60 and clarity, spectrograms, and group delay. Microphone compensation loads CSV or TXT calibration data and applies inverse compensation. Smoothing and CSV I/O round out the analysis surface.
+
+## Binaries
+
+- `generate-audio-tests` generates WAV test files in multiple channel counts, sample rates, and bit depths, each with a JSON sidecar and a `manifest.json` index.
+- `simd-fuzzer` validates SIMD implementations against scalar reference code.
+- `wav2csv` analyzes a WAV file and outputs frequency, SPL, and phase as CSV, with Welch or single-FFT log sweep modes and an optional room-slope tilt.
+
+## Testing
+
+```bash
+cargo test -p math-dsp --lib
+cargo check -p math-dsp && cargo clippy -p math-dsp
+```
+
+## License
+
+See the root workspace `LICENSE` file.
+
+## Annex A: Modules and signal functions
+
+### Modules
+
+This crate provides signal generation, FFT-based analysis, and audio feature extraction:
+
+| Module | Description |
+|---|---|
+| **`signals`** | Test signal generation (tones, sweeps, noise) with fade, padding, and channel utilities |
+| **`analysis`** | FFT-based frequency analysis (Welch/single-FFT), acoustic metrics (RT60, C50/C80, THD), microphone compensation, CSV I/O |
+| **`simd`** | SIMD-optimized DSP operations |
+| **`stft`** | Short-Time Fourier Transform |
+| **`rtpghi`** | Real-Time Phase Gradient Heap Integration (phase reconstruction from magnitude STFT) |
+| **`ebur128`** | EBU R128 / ITU-R BS.1770-4 loudness implementation |
+| **`binaural_loudness`** | ITU-R BS.1770-4 loudness meter for binaural (2-channel headphone) signals. ITU-R BS.775 surround->binaural downmix presets (5.0 / 5.1 / 7.1) and custom-matrix path |
+| **`esprit`** | ESPRIT algorithm for sinusoidal frequency estimation |
+| **`instantaneous_frequency`** | Instantaneous frequency extraction from analytic signal |
+| **`tonal_transient`** | Tonal vs transient signal separation |
+| **`fdn`** | Feedback Delay Network for artificial reverberation |
+| **`fast_math`** | Fast math approximations (exp, log, pow) |
+| **`audio_features`** | Audio feature extraction: chroma, spectral features, tempo, loudness, zero-crossing rate |
+| **`replaygain`** | Replay Gain analysis based on EBU R128 (`ReplayGainAnalyzer`, `compute_album_gain`) |
+| **`waveform`** | Waveform visualization data (`compute_waveform`) |
+
+### Signal generation functions
+
+Generate common test signals as `Vec<f32>`:
+
+| Function | Description |
+|---|---|
+| `gen_tone(freq, amp, sample_rate, duration)` | Pure sine wave |
+| `gen_two_tone(f1, a1, f2, a2, sample_rate, duration)` | Sum of two sines (IMD testing), auto-normalized to prevent clipping |
+| `gen_log_sweep(f_start, f_end, amp, sample_rate, duration)` | Logarithmic frequency sweep for frequency response measurements |
+| `gen_white_noise(amp, sample_rate, duration)` | Flat spectrum noise (deterministic LCG) |
+| `gen_pink_noise(amp, sample_rate, duration)` | 1/f spectrum noise (Voss-McCartney / Paul Kellett) |
+| `gen_m_noise(amp, sample_rate, duration)` | ITU-R 468 weighted noise (emphasis around 6.3 kHz) |
+
+### Signal utilities
+
+| Function | Description |
+|---|---|
+| `apply_fade_in(signal, fade_samples)` | Hann window fade-in (in-place) |
+| `apply_fade_out(signal, fade_samples)` | Hann window fade-out (in-place) |
+| `add_silence_padding(signal, pre, post)` | Silence padding before/after |
+| `prepare_signal_for_playback(signal, sr, fade_ms, pad_ms)` | Fade + padding in one call |
+| `prepare_signal_for_playback_channels(...)` | Same with optional mono-to-stereo |
+| `mono_to_stereo(signal)` | Duplicate mono to both channels |
+| `interleave_per_channel(channels)` | Interleave per-channel buffers into one |
+| `replicate_mono(signal, channels)` | Copy mono to N channels (interleaved) |
+| `clip(x)` | Clamp to +/- 0.999999 |
+| `frames_for(duration, sample_rate)` | Sample count for a given duration |
+
+## Annex B: Analysis details
 
 ### Standalone WAV Analysis
 
@@ -181,7 +208,7 @@ write_analysis_csv(&recording_result, Path::new("output.csv"), Some(&mic_compens
 let loaded = read_analysis_csv(Path::new("output.csv"))?;
 ```
 
-## Binaries
+## Annex C: Binaries and dependencies
 
 ### `generate-audio-tests`
 
@@ -232,7 +259,7 @@ Options: `--num-points`, `--min-freq`, `--max-freq`, `--fft-size`, `--overlap`, 
 `min-freq` and -10 dB at `max-freq`. It is optional and is never applied when
 `--subwoofer` is selected.
 
-## Dependencies
+### Dependencies
 
 | Crate | Purpose |
 |---|---|
@@ -246,13 +273,15 @@ Options: `--num-points`, `--min-freq`, `--max-freq`, `--fft-size`, `--overlap`, 
 | `log` | Logging |
 | `clap` | CLI argument parsing (for `wav2csv`, `simd-fuzzer`) |
 
-## Testing
+## Annex D: Glossary and acronyms
 
-```bash
-cargo test -p math-dsp --lib
-cargo check -p math-dsp && cargo clippy -p math-dsp
-```
-
-## License
-
-See the root workspace `LICENSE` file.
+- CSV. Comma-separated values, a plain-text tabular file format.
+- EBU R128. European Broadcasting Union loudness recommendation.
+- FFT. Fast Fourier transform.
+- IMD. Intermodulation distortion.
+- ITU-R. International Telecommunication Union Radiocommunication Sector.
+- RT60. Reverberation time, the time for sound energy to decay by 60 dB.
+- SIMD. Single instruction, multiple data, parallel vector processing.
+- SPL. Sound pressure level.
+- STFT. Short-time Fourier transform.
+- THD. Total harmonic distortion.

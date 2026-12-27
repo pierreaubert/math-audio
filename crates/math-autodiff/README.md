@@ -1,13 +1,48 @@
 # math-autodiff
 
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.6
+
 Frequency-domain differentiable audio DSP.
 
-`math-autodiff` provides LTI audio modules whose complex frequency response is
-differentiable with respect to their parameters. Optimization is performed in
-the frequency domain using analytical gradients, so no time-domain automatic
-differentiation framework is required.
+`math-autodiff` provides linear time-invariant audio modules whose complex frequency response is differentiable with respect to their parameters. Optimization runs in the frequency domain using analytical gradients, so no time-domain automatic differentiation framework is required.
 
-## Modules
+All modules implement `DiffModule<f64>` and expose `forward`, `backward`, `parameters`, `parameters_mut`, `gradients`, and `zero_grad`.
+
+## Example: FDN magnitude-response matching
+
+The `fdn_match` example learns an FDN core that matches a target magnitude response. The model is a `Shell` composed as `Fft -> FDN -> Magnitude`:
+
+```bash
+cargo run --release -p math-autodiff --example fdn_match
+```
+
+The example builds a 4-channel FDN from `ParallelDelay` delay lines, an orthogonal feedback matrix, and a scalar feedback gain wrapped in `Recursion`. It optimizes the delay values and feedback matrix to minimize the mean squared error (MSE) between the predicted and target magnitude responses.
+
+Five further examples fit single units to target magnitude responses: `biquad_match` fits a single biquad section, `peq_match` fits a parametric EQ cascade, `svf_match` fits a State Variable Filter, `geq_match` fits a graphic EQ, and `fdn_direct_match` matches an FDN core plus a separate direct path using the `Parallel` combiner.
+
+```bash
+cargo run --release -p math-autodiff --example biquad_match
+cargo run --release -p math-autodiff --example peq_match
+cargo run --release -p math-autodiff --example svf_match
+cargo run --release -p math-autodiff --example geq_match
+cargo run --release -p math-autodiff --example fdn_direct_match
+```
+
+## Benchmarks
+
+```bash
+cargo bench -p math-autodiff --bench biquad_bench
+```
+
+## Tests
+
+```bash
+cargo test -p math-autodiff --release
+```
+
+## Annex A: Modules
 
 | Module | Description |
 |--------|-------------|
@@ -26,64 +61,16 @@ differentiation framework is required.
 | `loss` | MSE loss and backward helper. |
 | `optim` | Simple SGD optimizer. |
 
-All modules implement `DiffModule<f64>` and expose `forward`, `backward`,
-`parameters`, `parameters_mut`, `gradients`, and `zero_grad`.
+## Annex B: Glossary and acronyms
 
-## Example: FDN magnitude-response matching
-
-The `fdn_match` example learns an FDN core that matches a target magnitude
-response. The model is a `Shell` composed as `Fft -> FDN -> Magnitude`:
-
-```bash
-cargo run --release -p math-autodiff --example fdn_match
-```
-
-The example builds a 4-channel FDN from `ParallelDelay` delay lines, an
-orthogonal feedback matrix, and a scalar feedback gain wrapped in `Recursion`.
-It optimizes the delay values and feedback matrix to minimize the MSE between
-the predicted and target magnitude responses.
-
-A second example, `biquad_match`, fits a single biquad section:
-
-```bash
-cargo run --release -p math-autodiff --example biquad_match
-```
-
-A third example, `peq_match`, fits a parametric EQ cascade to a target
-magnitude response:
-
-```bash
-cargo run --release -p math-autodiff --example peq_match
-```
-
-A fourth example, `svf_match`, fits a State Variable Filter to a target
-magnitude response:
-
-```bash
-cargo run --release -p math-autodiff --example svf_match
-```
-
-A fifth example, `geq_match`, fits a graphic EQ to a target magnitude response:
-
-```bash
-cargo run --release -p math-autodiff --example geq_match
-```
-
-A sixth example, `fdn_direct_match`, matches an FDN core plus a separate
-direct path using the `Parallel` combiner:
-
-```bash
-cargo run --release -p math-autodiff --example fdn_direct_match
-```
-
-## Benchmarks
-
-```bash
-cargo bench -p math-autodiff --bench biquad_bench
-```
-
-## Tests
-
-```bash
-cargo test -p math-autodiff --release
-```
+- EQ. Equalizer.
+- FDN. Feedback Delay Network, a reverberation structure built from delay lines and a feedback matrix.
+- FFT. Fast Fourier transform.
+- IIR. Infinite impulse response filter.
+- ISO. International Organization for Standardization.
+- LTI. Linear time-invariant.
+- MIMO. Multiple-input, multiple-output.
+- MSE. Mean squared error.
+- RBJ. Robert Bristow-Johnson biquad filter cookbook.
+- SGD. Stochastic gradient descent.
+- SVF. State variable filter.

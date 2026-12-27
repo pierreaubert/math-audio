@@ -1,27 +1,33 @@
-<!-- markdownlint-disable-file MD013 -->
-
 # References
 
-- <https://en.wikipedia.org/wiki/Differential_evolution>
-- <https://www.sfu.ca/~ssurjano/optimization.html>
-- <https://ch.mathworks.com/matlabcentral/fileexchange/23147-test-functions-for-global-optimization-algorithms>
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.6
 
-## Scipy
+Papers and software references sit behind the optimization algorithms in `math-optimisation`, including differential evolution, Levenberg-Marquardt, COBYLA, ISRES, and surrogate assisted constrained optimization. Each annex section states what the source establishes and gives the full citation in BibTeX form.
+
+## Purpose
+
+The annex below holds one section per source area. Each section keeps the original implementation note and citation, so the mapping from algorithm to source stays checkable.
+
+## Annex A: Reference sections
+
+### Scipy
 
 ```bibtex
 @ARTICLE{2020SciPy-NMeth,
-  author  = {Virtanen, Pauli and Gommers, Ralf and Oliphant, Travis E. and
+  author  = {Virtanen, Pauli and Gommers, Ralf and Oliphant, Travis E. And
             Haberland, Matt and Reddy, Tyler and Cournapeau, David and
             Burovski, Evgeni and Peterson, Pearu and Weckesser, Warren and
-            Bright, Jonathan and {van der Walt}, St{\'e}fan J. and
+            Bright, Jonathan and {van der Walt}, St{\'e}fan J. And
             Brett, Matthew and Wilson, Joshua and Millman, K. Jarrod and
-            Mayorov, Nikolay and Nelson, Andrew R. J. and Jones, Eric and
+            Mayorov, Nikolay and Nelson, Andrew R. J. And Jones, Eric and
             Kern, Robert and Larson, Eric and Carey, C J and
-            Polat, {\.I}lhan and Feng, Yu and Moore, Eric W. and
+            Polat, {\.I}lhan and Feng, Yu and Moore, Eric W. And
             {VanderPlays}, Jake and Laxalde, Denis and Perktold, Josef and
-            Cimrman, Robert and Henriksen, Ian and Quintero, E. A. and
-            Harris, Charles R. and Archibald, Anne M. and
-            Ribeiro, Ant{\^o}nio H. and Pedregosa, Fabian and
+            Cimrman, Robert and Henriksen, Ian and Quintero, E. A. And
+            Harris, Charles R. And Archibald, Anne M. And
+            Ribeiro, Ant{\^o}nio H. And Pedregosa, Fabian and
             {van Mulbregt}, Paul and {SciPy 1.0 Contributors}},
   title   = {{{SciPy} 1.0: Fundamental Algorithms for Scientific Computing in Python}},
   journal = {Nature Methods},
@@ -33,7 +39,7 @@
 }
 ```
 
-## A large review in 2020 of the DE space
+### A large review in 2020 of the DE space
 
 ```bibtex
 @article{BILAL2020103479,
@@ -51,7 +57,7 @@
 }
 ```
 
-## JADE
+### JADE
 
 ```bibtex
 @ARTICLE{5208221,
@@ -66,9 +72,9 @@
   doi={10.1109/TEVC.2009.2014613}}
 ```
 
-## Levenberg-Marquardt
+### Levenberg-Marquardt
 
-Damped least-squares method for nonlinear least-squares problems. Levenberg's 1944 formulation and Marquardt's 1963 algorithmic refinement; Moré's 1978 paper documents the trust-region implementation that became the basis for MINPACK and most modern solvers.
+Damped least-squares method for nonlinear least-squares problems. Levenberg's 1944 formulation and Marquardt's 1963 algorithmic refinement. Moré's 1978 paper documents the trust-region implementation that became the basis for MINPACK and most modern solvers.
 
 ```bibtex
 @article{levenberg1944method,
@@ -107,9 +113,9 @@ Damped least-squares method for nonlinear least-squares problems. Levenberg's 19
 }
 ```
 
-## COBYLA
+### COBYLA
 
-Constrained Optimization BY Linear Approximation — derivative-free trust-region method by M. J. D. Powell.
+Constrained Optimization BY Linear Approximation, derivative-free trust-region method by M. J. D. Powell.
 
 ```bibtex
 @incollection{powell1994cobyla,
@@ -137,13 +143,13 @@ Constrained Optimization BY Linear Approximation — derivative-free trust-regio
 }
 ```
 
-## ISRES
+### ISRES
 
-Improved Stochastic Ranking Evolution Strategy — constrained nonlinear optimization via stochastic ranking by Runarsson and Yao.
+Improved Stochastic Ranking Evolution Strategy, constrained nonlinear optimization via stochastic ranking by Runarsson and Yao.
 
 ```bibtex
 @ARTICLE{1255569,
-  author  = {Runarsson, Thomas P. and Yao, Xin},
+  author  = {Runarsson, Thomas P. And Yao, Xin},
   journal = {IEEE Transactions on Systems, Man, and Cybernetics, Part C (Applications and Reviews)},
   title   = {Search Biases in Constrained Evolutionary Optimization},
   year    = {2005},
@@ -154,7 +160,7 @@ Improved Stochastic Ranking Evolution Strategy — constrained nonlinear optimiz
 }
 
 @ARTICLE{873238,
-  author  = {Runarsson, Thomas P. and Yao, Xin},
+  author  = {Runarsson, Thomas P. And Yao, Xin},
   journal = {IEEE Transactions on Evolutionary Computation},
   title   = {Stochastic ranking for constrained evolutionary optimization},
   year    = {2000},
@@ -165,7 +171,7 @@ Improved Stochastic Ranking Evolution Strategy — constrained nonlinear optimiz
 }
 ```
 
-## Surrogate-assisted constrained optimization (COBRA/SACOBRA, SCBO, DTS-CMA-ES)
+### Surrogate-assisted constrained optimization (COBRA/SACOBRA, SCBO, DTS-CMA-ES)
 
 Implemented in `src/surrogate.rs` (RBF models with holdout selection),
 `src/cobra.rs` (COBRA-style constrained RBF optimization with
@@ -175,13 +181,13 @@ constrained BO with constrained EI), and the native adaptive-penalty
 constraints plus IPOP restarts in `src/cmaes.rs`.
 
 - SACOBRA package: self-adjusting constrained optimization of expensive
-  black-box functions under severely limited budgets; RBF surrogates with
+  black-box functions under severely limited budgets. RBF surrogates with
   online model selection, repair of infeasible points, distance-requirement
   cycle, and logarithmic output transform.
   <https://rdrr.io/cran/SACOBRA/man/SACOBRA-package.html>
   <https://github.com/wolfgangkonen/sacobra>
 - SCBO (Eriksson and Poloczek, 2021): scalable constrained Bayesian
-  optimization combining Thompson sampling with trust regions; handles
+  optimization combining Thompson sampling with trust regions. Handles
   high-dimensional problems with non-convex black-box constraints.
   <https://proceedings.mlr.press/v130/eriksson21a.html>
 - TuRBO (Eriksson et al., 2019): local Bayesian optimization with a bandit
@@ -192,6 +198,17 @@ constraints plus IPOP restarts in `src/cmaes.rs`.
   method of Regis and Shoemaker.
   <https://arxiv.org/abs/1908.00420>
 - DTS-CMA-ES (Bajer, Pitra, and Holeňa): surrogate-assisted CMA-ES with
-  model-error control (restart and evolution control); earlier lmm-CMA
+  model-error control (restart and evolution control). Earlier lmm-CMA
   variant uses local quadratic models with ranking response control.
   <https://ceur-ws.org/Vol-1885/120.pdf>
+
+## Annex B: Glossary and acronyms
+
+- COBYLA. Constrained Optimization BY Linear Approximations.
+- COBRA. Constrained Optimization with Building and Reuse of Archives, a surrogate assisted method.
+- CMA-ES. Covariance Matrix Adaptation Evolution Strategy.
+- DE. Differential Evolution.
+- ISRES. Improved Stochastic Ranking Evolution Strategy.
+- LM. Levenberg-Marquardt algorithm for nonlinear least squares.
+- SCBO. Surrogate-assisted Constrained Bayesian Optimization.
+- SACOBRA. Surrogate-assisted Constrained Optimization with Building and Reuse of Archives.

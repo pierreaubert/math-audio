@@ -1,5 +1,9 @@
 # Math Audio
 
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
+
 Mathematical and DSP libraries for the SOTF audio processing project.
 
 ## Crates
@@ -13,8 +17,39 @@ Mathematical and DSP libraries for the SOTF audio processing project.
 | [math-delaunay](math-delaunay/) | `math_delaunay` | Delaunay triangulation and Voronoi diagrams (port of d3-delaunay) |
 | [math-rir](math-rir/) | `math_rir` | Room Impulse Response analysis: SSIR reflection detection, segmentation, mixing time |
 | [math-autodiff](math-autodiff/) | `math_audio_autodiff` | Frequency-domain differentiable audio DSP |
+| [math-analog](math-analog/) | `math_audio_analog` | Analog-style coloration models for realtime audio |
+| [math-convex-hull](math-convex-hull/) | `math_convex_hull` | 3D convex hull via the Quickhull algorithm |
+| [math-qa](math-qa/) | `math_qa` | Wolfram Engine cross-validation harness |
 
-## Dependency Graph
+## Build and test
+
+```bash
+# Build all binaries
+just prod-math
+
+# Run all tests
+cargo test -p math-iir-fir -p math-dsp -p math-optimisation -p math-test-functions -p math-delaunay -p math-rir -p math-autodiff --lib
+
+# Run benchmarks
+just bench-math
+
+# Run examples
+just examples-math
+```
+
+## Publish order
+
+Due to dependency ordering, publish in this sequence:
+
+1. `math-test-functions`
+2. `math-optimisation`
+3. `math-iir-fir`
+4. `math-dsp`
+5. `math-rir`
+6. `math-delaunay`
+7. `math-autodiff`
+
+## Annex A: Dependency graph
 
 ```
 math-test-functions  (independent)
@@ -32,32 +67,22 @@ math-delaunay  (independent)
 math-rir  (independent)
 
 math-autodiff  (depends on math-iir-fir, math-dsp)
+
+math-analog  (depends on math-dsp and math-iir-fir, with an optional
+             math-optimisation dependency behind the `fitting` feature)
+
+math-convex-hull  (independent)
+
+math-qa  (dev-dependencies on all other workspace crates)
 ```
 
-## Build & Test
+## Annex B: Glossary and acronyms
 
-```bash
-# Build all binaries
-just prod-math
-
-# Run all tests
-cargo test -p math-iir-fir -p math-dsp -p math-optimisation -p math-test-functions -p math-delaunay -p math-rir -p math-autodiff --lib
-
-# Run benchmarks
-just bench-math
-
-# Run examples
-just examples-math
-```
-
-## Publish Order
-
-Due to dependency ordering, publish in this sequence:
-
-1. `math-test-functions`
-2. `math-optimisation`
-3. `math-iir-fir`
-4. `math-dsp`
-5. `math-rir`
-6. `math-delaunay`
-7. `math-autodiff`
+- DSP. Digital signal processing.
+- FFT. Fast Fourier transform.
+- FIR. Finite impulse response filter.
+- IIR. Infinite impulse response filter.
+- PEQ. Parametric equalizer.
+- SSIR. Spatial Segmentation of Impulse Response.
+- STFT. Short-time Fourier transform.
+- SVF. State variable filter.

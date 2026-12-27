@@ -1,8 +1,10 @@
-<!-- markdownlint-disable-file MD013 -->
-
 # References
 
-Foundational papers, standards, and roadmap candidate citations behind the Room Impulse Response (RIR) analysis algorithms in `math-rir`.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
+
+Foundational papers and standards sit behind the room impulse response (RIR) analysis algorithms in `math-rir`, including spatial segmentation, decay curve estimation, fractional octave filtering, and speech transmission index (STI) estimation. The source file index below maps each implementation area to the references it uses. Each annex section names the implementation file, states what the source establishes, and gives the full citation in BibTeX form.
 
 ## Source-file index
 
@@ -10,14 +12,20 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 |---|---|
 | `detection.rs`, `segmentation.rs` | [SSIR reflection detection & segmentation](#spatial-segmentation-of-impulse-response-ssir) |
 | `mixing_time.rs` | [Echo-density mixing time](#mixing-time-estimation) |
-| `metrics/decay_curve.rs`, `metrics/iso3382_metrics.rs` | [Schroeder integration, noise-floor truncation, and ISO 3382](#schroeder-decay-curve-noise-truncation-and-iso-3382), [Karsai et al. distance/directivity-adapted T20 (`000951`)](#adaptive-reverberation-time-for-non-standard-conditions-fa2026-000951) |
+| `metrics/decay_curve.rs`, `metrics/iso3382_metrics.rs` | [Schroeder integration, noise-floor truncation, and ISO 3382](#schroeder-decay-curve-noise-truncation-and-iso-3382), [Karsai et al. Distance/directivity-adapted T20 (`000951`)](#adaptive-reverberation-time-for-non-standard-conditions-fa2026-000951) |
 | `modal_lscf.rs` | [Fratoni & Ducceschi sub-band MIMO LSCF modal RIRs (`000244`)](#sub-band-mimo-lscf-modal-rir-analysis-fa2026-000244) |
 | `continuous_krr.rs` | [Brunnström continuous-time wave-equation KRR (`000115`)](#continuous-time-wave-equation-krr-fa2026-000115) |
 | `bands.rs` | [IEC 61260 fractional-octave filter banks](#fractional-octave-band-filtering) |
-| `sti.rs`, `sti_direct.rs` | [IEC 60268-16 Speech Transmission Index](#speech-transmission-index-sti--stipa) |
+| `sti.rs`, `sti_direct.rs` | [IEC 60268-16 Speech Transmission Index](#speech-transmission-index-sti-stipa) |
 | Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Rodrigues et al. Taylor-SWFT late reverb](#statistical-wave-field-theory-and-taylor-swft-fa2026-000119), [Matthesen et al. SpaDenRIR benchmark](#spadenrir-densely-sampled-rir-dataset-fa2026-000248) |
 
-## Spatial Segmentation of Impulse Response (SSIR)
+## Purpose
+
+The annex below holds one section per source area, in the order used by the source file index. Read the annex section for the citation and the implementation note for the source it supports.
+
+## Annex A: Reference sections
+
+### Spatial Segmentation of Impulse Response (SSIR)
 
 `detection.rs` and `segmentation.rs` implement direct-sound onset detection and variable-length early-reflection segmentation from Pawlak & Lee.
 
@@ -31,13 +39,13 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 }
 ```
 
-## Mixing time estimation
+### Mixing time estimation
 
 `mixing_time.rs` estimates perceptual/echo-density transition from deterministic early reflections to diffuse reverberation.
 
 ```bibtex
 @inproceedings{abel2006simple,
-  author    = {Abel, Jonathan S. and Huang, Patty},
+  author    = {Abel, Jonathan S. And Huang, Patty},
   title     = {A Simple, Robust Measure of Reverberation Echo Density},
   booktitle = {Audio Engineering Society Convention 121},
   year      = {2006},
@@ -45,7 +53,7 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 }
 ```
 
-## Schroeder decay curve, noise truncation, and ISO 3382
+### Schroeder decay curve, noise truncation, and ISO 3382
 
 `metrics/decay_curve.rs` and `metrics/iso3382_metrics.rs` compute backward-integrated Schroeder decay curves with Chu/Lundeby noise-floor truncation and fit `EDT`, `T20`, `T30`, `C50`, `C80`, `D50`, and `Ts`.
 
@@ -97,7 +105,7 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 }
 ```
 
-## Fractional-octave band filtering
+### Fractional-octave band filtering
 
 ```bibtex
 @techreport{iec61260,
@@ -108,7 +116,7 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 }
 ```
 
-## Speech Transmission Index (STI / STIPA)
+### Speech Transmission Index (STI / STIPA)
 
 ```bibtex
 @techreport{iec60268-16,
@@ -120,7 +128,7 @@ Foundational papers, standards, and roadmap candidate citations behind the Room 
 }
 ```
 
-## Adaptive reverberation time for non-standard conditions (FA2026 000951)
+### Adaptive reverberation time for non-standard conditions (FA2026 000951)
 
 Implemented in `metrics/decay_curve.rs` and `metrics/iso3382_metrics.rs` (`compute_adaptive_t20_td`). Shifts the `[-25, -5] dB` Schroeder regression window downward by `Δ = max(0, 10 log10(Q · d_min² / d²))` whenever source-microphone distance `d < d_min = 2√(V / (c T̂))` or source directivity `Q > 1` elevates direct-sound energy around `-5 dB` (a ubiquitous condition in domestic RoomEQ captures).
 
@@ -137,7 +145,7 @@ Implemented in `metrics/decay_curve.rs` and `metrics/iso3382_metrics.rs` (`compu
 }
 ```
 
-## Sub-band MIMO LSCF modal RIR analysis (FA2026 000244)
+### Sub-band MIMO LSCF modal RIR analysis (FA2026 000244)
 
 Implemented in `modal_lscf.rs` (`extract_mimo_modal_basis`) for parametric low-frequency modal decay extraction below the Schroeder frequency without narrowband analysis-filter ringing, consolidating poles across multi-source/multi-receiver RIRs via `0.5 Hz` bin voting (`>= 40%` majority vote) and `50 Hz` banded Tikhonov residue fitting with MAD outlier rejection.
 
@@ -154,9 +162,9 @@ Implemented in `modal_lscf.rs` (`extract_mimo_modal_basis`) for parametric low-f
 }
 ```
 
-## Continuous-time wave-equation KRR (FA2026 000115)
+### Continuous-time wave-equation KRR (FA2026 000115)
 
-Implemented in `continuous_krr.rs` (`ContinuousWaveKrr`, `sine_integral_si`, `spacetime_kernel`). Enforces the homogeneous 3D wave equation by construction via the closed-form bandlimited spatio-temporal reproducing kernel `κ(r, t; r', t') = [Si(ω_max(Δt + τ)) - Si(ω_max(Δt - τ))] / (2πτ)` (`τ = ||r - r'||_2 / c`), supporting mixed-length stationary RIRs (`Cs-KRR`) and moving-microphone trajectories with block/RFF fallback above `N = 12,000`.
+Implemented in `continuous_krr.rs` (`ContinuousWaveKrr`, `sine_integral_si`, `spacetime_kernel`). Enforces the homogeneous 3D wave equation by construction via the closed-form bandlimited spatio-temporal reproducing kernel `κ(r, t. R', t') = [Si(ω_max(Δt + τ)) - Si(ω_max(Δt - τ))] / (2πτ)` (`τ = ||r - r'||_2 / c`), supporting mixed-length stationary RIRs (`Cs-KRR`) and moving-microphone trajectories with block/RFF fallback above `N = 12,000`.
 
 ```bibtex
 @inproceedings{brunnstrom2026continuous,
@@ -171,7 +179,7 @@ Implemented in `continuous_krr.rs` (`ContinuousWaveKrr`, `sine_integral_si`, `sp
 }
 ```
 
-## Statistical Wave Field Theory and Taylor-SWFT (FA2026 000119)
+### Statistical Wave Field Theory and Taylor-SWFT (FA2026 000119)
 
 Candidate reference for fast geometry-aware late-reverberation synthesis factoring frequency-dependent decay into an `O(M N log N)` Taylor-expanded FFT coloring step and a short position-dependent FIR.
 
@@ -188,7 +196,7 @@ Candidate reference for fast geometry-aware late-reverberation synthesis factori
 }
 ```
 
-## SpaDenRIR densely sampled RIR dataset (FA2026 000248)
+### SpaDenRIR densely sampled RIR dataset (FA2026 000248)
 
 Open benchmark dataset (100 simulated polygonal rooms, 5 source regions, `22×22×22 = 10,648` microphones at `21.4 mm` spacing, aliasing-free up to `8 kHz`, `48 kHz`, first `100 ms`) for testing RIR reflection detection and spatial sound-field interpolation.
 
@@ -205,3 +213,16 @@ Open benchmark dataset (100 simulated polygonal rooms, 5 source regions, `22×22
   note      = {Dataset DOI: 10.5281/zenodo.21618947}
 }
 ```
+
+## Annex B: Glossary and acronyms
+
+- ISO. International Organization for Standardization.
+- KRR. Kernel Ridge Regression.
+- LSCF. Least Squares Complex Frequency method for modal analysis.
+- MIMO. Multiple-input, multiple-output.
+- RIR. Room impulse response, the measured response of a room to an impulse.
+- SRIR. Spatial room impulse response, a multi-channel room impulse response.
+- SSIR. Spatial Segmentation of Impulse Response.
+- STI. Speech Transmission Index.
+- STIPA. Speech Transmission Index for Alarms.
+- SWFT. Statistical Wave Field Theory.

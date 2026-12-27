@@ -1,53 +1,18 @@
-<!-- markdownlint-disable-file MD013 -->
-
 # Optimization Test Functions Library
 
-A comprehensive collection of **56+ test functions** for optimization algorithm benchmarking and validation, organized into logical modules for easy navigation and maintenance.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.6
 
-## Function Categories
+A comprehensive collection of 56+ test functions for optimization algorithm benchmarking and validation, organized into logical modules for easy navigation and maintenance. Library name: `math_audio_test_functions`.
+
+Function categories: unimodal functions with a single global optimum, multimodal functions with multiple local minima, constrained functions, and composite and modern hybrid functions. The annex lists the functions in each category, along with difficulty levels, dimensionality support, special properties, and aliases.
 
 [Plots per function](./docs/interactive_plots.html)
 
-### **Unimodal Functions** (Single Global Optimum)
+## Usage examples
 
-Perfect for testing **convergence speed** and **precision**:
-
-- `sphere`, `rosenbrock`, `powell`, `dixons_price`
-- `zakharov`, `booth`, `matyas`, `sum_squares`
-- `elliptic`, `cigar`, `tablet`, `discus` (ill-conditioned)
-- `ridge`, `sharp_ridge`, `brown`, `exponential`
-
-### **Multimodal Functions** (Multiple Local Minima)
-
-Test **global search** and **exploration** capabilities:
-
-- `ackley`, `rastrigin`, `griewank`, `schwefel`
-- `hartman_3d`, `hartman_4d`, `hartman_6d`
-- `michalewicz`, `alpine_n1`, `alpine_n2`
-- `branin`, `goldstein_price`, `six_hump_camel`
-- `eggholder`, `holder_table`, `cross_in_tray`
-
-### **Constrained Functions**
-
-For **constrained optimization** algorithms:
-
-- `keanes_bump_objective` with constraints
-- `rosenbrock_disk_constraint`
-- `binh_korn_*` with multiple constraints
-- `mishras_bird_*` functions
-
-### **Composite & Modern Functions**
-
-**Hybrid** and **recent competition** functions:
-
-- `expanded_griewank_rosenbrock`
-- `xin_she_yang_n1`, `xin_she_yang_n2`, etc.
-- `happycat`, `katsuura`, `vincent`
-- `gramacy_lee_2012`, `forrester_2008`
-
-## Usage Examples
-
-### Basic Function Evaluation
+### Basic function evaluation
 
 ```rust
 use ndarray::Array1;
@@ -62,7 +27,7 @@ let x = Array1::from_vec(vec![1.0, 1.0]);
 let result = rosenbrock(&x); // Returns 0.0 (global minimum)
 ```
 
-### Function Metadata and Bounds
+### Function metadata and bounds
 
 ```rust
 use math_audio_test_functions::{get_function_metadata, get_function_bounds, get_function_bounds_2d};
@@ -78,7 +43,7 @@ println!("Ackley bounds: {:?}", bounds);
 let bounds_2d = get_function_bounds_2d("sphere", (-5.0, 5.0));
 ```
 
-### Working with Different Categories
+### Working with different categories
 
 ```rust
 use ndarray::Array1;
@@ -98,61 +63,25 @@ let result5 = happycat(&x);    // Recent CEC function
 let result6 = katsuura(&x);    // Fractal-like landscape
 ```
 
-## Function Properties
+## Benchmarking guide
 
-### **Difficulty Levels**
+### Algorithm testing workflow
 
-- **Easy**: `sphere`, `booth`, `matyas` - Good for initial testing
-- **Medium**: `rosenbrock`, `ackley`, `griewank` - Standard benchmarks
-- **Hard**: `schwefel`, `eggholder`, `katsuura` - Challenging landscapes
-- **Extreme**: `holder_table`, `cross_in_tray` - Very difficult optimization
+1. Start simple: Test on `sphere` and `rosenbrock`.
+2. Add multimodality: Try `ackley` and `rastrigin`.
+3. Test scalability: Use N-dimensional functions.
+4. Challenge mode: `schwefel`, `eggholder`, `katsuura`.
+5. Constraints: `keanes_bump_*` for constrained algorithms.
 
-### **Dimensionality Support**
+### Performance metrics
 
-- **1D**: `gramacy_lee_2012`, `forrester_2008`
-- **2D Fixed**: `branin`, `goldstein_price`, `six_hump_camel`
-- **N-Dimensional**: `sphere`, `rosenbrock`, `ackley`, `rastrigin`
-- **High-D Specific**: `elliptic`, `bent_cigar`, `katsuura`
+- Convergence speed: Unimodal functions.
+- Global search: Multimodal functions.
+- Precision: Functions with known exact minima.
+- Handling: Ill-conditioned and noisy functions.
+- Scalability: High-dimensional variants.
 
-### **Special Properties**
-
-- **Ill-conditioned**: `elliptic`, `cigar`, `tablet`, `discus`
-- **Separable**: `sphere`, `sum_squares`, `alpine_n1`
-- **Non-separable**: `rosenbrock`, `ackley`, `griewank`
-- **Discontinuous**: `step`, `de_jong_step2`
-- **Constrained**: `keanes_bump_*`, `binh_korn_*`
-
-### **Aliases And Near-Duplicates**
-
-Some names are kept for compatibility with common benchmark catalogs rather
-than to imply distinct landscapes:
-
-- `step` and `de_jong_step2` use the same step formula.
-- `tablet` and `discus` are the same ill-conditioned quadratic form.
-- `quadratic` is equivalent to `sphere`.
-- `rosenbrock_objective` is the 2D Rosenbrock objective used with constrained
-  Rosenbrock examples.
-- `levi13` / `levy_n13` and `zakharov2` / `zakharov` are catalog aliases.
-
-## Benchmarking Guide
-
-### **Algorithm Testing Workflow**
-
-1. **Start Simple**: Test on `sphere` and `rosenbrock`
-2. **Add Multimodality**: Try `ackley` and `rastrigin`
-3. **Test Scalability**: Use N-dimensional functions
-4. **Challenge Mode**: `schwefel`, `eggholder`, `katsuura`
-5. **Constraints**: `keanes_bump_*` for constrained algorithms
-
-### **Performance Metrics**
-
-- **Convergence Speed**: Unimodal functions
-- **Global Search**: Multimodal functions
-- **Precision**: Functions with known exact minima
-- **Robustness**: Ill-conditioned and noisy functions
-- **Scalability**: High-dimensional variants
-
-## Build & Test
+## Build and test
 
 ```bash
 # Build the library
@@ -182,3 +111,81 @@ src/
     ├── mod.rs               # Module exports and organization
     └── *.rs                 # 1 file per function
 ```
+
+## Annex A: Function categories
+
+### Unimodal functions (single global optimum)
+
+Perfect for testing convergence speed and precision:
+
+- `sphere`, `rosenbrock`, `powell`, `dixons_price`
+- `zakharov`, `booth`, `matyas`, `sum_squares`
+- `elliptic`, `cigar`, `tablet`, `discus` (ill-conditioned)
+- `ridge`, `sharp_ridge`, `brown`, `exponential`
+
+### Multimodal functions (multiple local minima)
+
+Test global search and exploration capabilities:
+
+- `ackley`, `rastrigin`, `griewank`, `schwefel`
+- `hartman_3d`, `hartman_4d`, `hartman_6d`
+- `michalewicz`, `alpine_n1`, `alpine_n2`
+- `branin`, `goldstein_price`, `six_hump_camel`
+- `eggholder`, `holder_table`, `cross_in_tray`
+
+### Constrained functions
+
+For constrained optimization algorithms:
+
+- `keanes_bump_objective` with constraints
+- `rosenbrock_disk_constraint`
+- `binh_korn_*` with multiple constraints
+- `mishras_bird_*` functions
+
+### Composite and modern functions
+
+Hybrid and recent competition functions:
+
+- `expanded_griewank_rosenbrock`
+- `xin_she_yang_n1`, `xin_she_yang_n2`, etc.
+- `happycat`, `katsuura`, `vincent`
+- `gramacy_lee_2012`, `forrester_2008`
+
+## Annex B: Function properties
+
+### Difficulty levels
+
+- Easy: `sphere`, `booth`, `matyas`. Good for initial testing.
+- Medium: `rosenbrock`, `ackley`, `griewank`. Standard benchmarks.
+- Hard: `schwefel`, `eggholder`, `katsuura`. Challenging landscapes.
+- Extreme: `holder_table`, `cross_in_tray`. Very difficult optimization.
+
+### Dimensionality support
+
+- 1D: `gramacy_lee_2012`, `forrester_2008`
+- 2D fixed: `branin`, `goldstein_price`, `six_hump_camel`
+- N-dimensional: `sphere`, `rosenbrock`, `ackley`, `rastrigin`
+- High-D specific: `elliptic`, `bent_cigar`, `katsuura`
+
+### Special properties
+
+- Ill-conditioned: `elliptic`, `cigar`, `tablet`, `discus`
+- Separable: `sphere`, `sum_squares`, `alpine_n1`
+- Non-separable: `rosenbrock`, `ackley`, `griewank`
+- Discontinuous: `step`, `de_jong_step2`
+- Constrained: `keanes_bump_*`, `binh_korn_*`
+
+### Aliases and near-duplicates
+
+Some names are kept for compatibility with common benchmark catalogs rather than to imply distinct landscapes:
+
+- `step` and `de_jong_step2` use the same step formula.
+- `tablet` and `discus` are the same ill-conditioned quadratic form.
+- `quadratic` is equivalent to `sphere`.
+- `rosenbrock_objective` is the 2D Rosenbrock objective used with constrained Rosenbrock examples.
+- `levi13` / `levy_n13` and `zakharov2` / `zakharov` are catalog aliases.
+
+## Annex C: Glossary and acronyms
+
+- CEC. Continuous Evolutionary Computation, the annual benchmark competition series.
+- SFU. Simon Fraser University.

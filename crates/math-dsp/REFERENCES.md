@@ -1,30 +1,38 @@
-<!-- markdownlint-disable-file MD013 -->
-
 # References
 
-Foundational papers and standards behind the algorithms in `math-dsp`. The "Source-file index" below maps each `src/` module to the references it implements.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
+
+Foundational papers and standards sit behind the algorithms in `math-dsp`. The source file index below maps each `src/` module to the references it implements. Each annex section names the implementation file, states what the source establishes, and gives the full citation in BibTeX form. Acronyms used in the index are expanded in the glossary annex.
 
 ## Source-file index
 
 | Source file | References used |
 |---|---|
-| `analysis.rs`, `analysis/compute.rs`, `analysis/estimate.rs` | [Welch's method](#welchs-method-fft-based-psd), [Schroeder / ISO 3382](#acoustic-metrics-rt60-c50c80-edt), [Farina / Novák swept-sine](#log-sweep--exponential-sine-sweep) |
-| `analysis/ess_decomposition.rs`, `analysis/capture_quality.rs` | [Azaripasand & Seeber overlapping ESS harmonic subtraction & Bark SNR (`000867`)](#log-sweep--exponential-sine-sweep) |
+| `analysis.rs`, `analysis/compute.rs`, `analysis/estimate.rs` | [Welch's method](#welchs-method-fft-based-psd), [Schroeder / ISO 3382](#acoustic-metrics-rt60-c50c80-edt), [Farina / Novák swept-sine](#log-sweep-exponential-sine-sweep) |
+| `analysis/ess_decomposition.rs`, `analysis/capture_quality.rs` | [Azaripasand & Seeber overlapping ESS harmonic subtraction & Bark SNR (`000867`)](#log-sweep-exponential-sine-sweep) |
 | `ebur128.rs`, `replaygain.rs` | [EBU R128 / Tech 3341 / ITU-R BS.1770-4 / Replay Gain](#ebu-r128-loudness-lufs-and-replay-gain) |
 | `binaural_loudness.rs` | [ITU-R BS.775-4 / BS.2051-3 / BS.2127-1](#binaural-loudness-and-surroundstereo-downmix) |
 | `esprit.rs` | [Roy & Kailath ESPRIT](#esprit-frequency-estimation) |
-| `rtpghi.rs` | [Průša et al. RTPGHI / Griffin-Lim / Portnoff](#stft--phase-reconstruction-rtpghi) |
+| `rtpghi.rs` | [Průša et al. RTPGHI / Griffin-Lim / Portnoff](#stft-phase-reconstruction-rtpghi) |
 | `instantaneous_frequency.rs` | [Boashash instantaneous frequency](#instantaneous-frequency) |
-| `tonal_transient.rs` | [Fitzgerald / Driedger et al. HPSS](#tonal--transient-separation) |
-| `velvet.rs`, `fdn.rs` | [Jot & Chaigne / Stautner & Puckette FDN](#feedback-delay-network-fdn-reverb), [Kaiser et al. spatialized velvet-noise (`000513`)](#feedback-delay-network-fdn-reverb) |
+| `tonal_transient.rs` | [Fitzgerald / Driedger et al. HPSS](#tonal-transient-separation) |
+| `velvet.rs`, `fdn.rs` | [Jot & Chaigne / Stautner & Puckette FDN](#feedback-delay-network-fdn-reverb), [Kaiser et al. Spatialized velvet-noise (`000513`)](#feedback-delay-network-fdn-reverb) |
 | `audio_features.rs` | [Müller / Ellis MIR features](#audio-features-chroma-tempo-mir) |
 | `signals.rs` | [McCartney & Voss pink noise](#pink-noise-voss-mccartney) |
-| `psychoacoustics.rs`, `psychoacoustics/{outer_middle_ear,gammatone_bark,modulation_roughness,tonal_loudness,sharpness,jnd,legacy}.rs` | [ISO 226:2023](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [ECMA-418-2:2025](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Hochbaum & Fiebig roughness JNDs (`000235`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Li & Parizet / Fiebig et al. tonality (`000797`, `000242`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Bugl et al. masking (`000150`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Torjussen et al. tonal/noise sharpness (`000754`)](#psychoacoustics--ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness) |
+| `psychoacoustics.rs`, `psychoacoustics/{outer_middle_ear,gammatone_bark,modulation_roughness,tonal_loudness,sharpness,jnd,legacy}.rs` | [ISO 226:2023](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [ECMA-418-2:2025](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Hochbaum & Fiebig roughness JNDs (`000235`)](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Li & Parizet / Fiebig et al. Tonality (`000797`, `000242`)](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Bugl et al. Masking (`000150`)](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness), [Torjussen et al. Tonal/noise sharpness (`000754`)](#psychoacoustics-ecma-418-2-sottek-hearing-model-roughness-jnds-tonality-and-sharpness) |
 | `state_space_hrtf.rs` | [Pelling & Sarradj projected ERA state-space HRTF (`000662`)](#binaural-matrix-ctc-perturbation-bounds-and-state-space-hrtf-reduction) |
 | `binaural_matrix/solve.rs` | [Veronesi, Fazi & Hollebon CTC SVD bounds (`000545`)](#binaural-matrix-ctc-perturbation-bounds-and-state-space-hrtf-reduction) |
 | Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Blayney & Coleman active regeneration (`000231`)](#feedback-delay-network-fdn-reverb) (`roomeq-engine`), [Röck & Zotter AMDDM (`000761`) / Tschavoll & Sarradj cepstral DOA (`000406`)](#array-direction-finding-cepstral-directivity-and-amddm) |
 
-## Welch's method (FFT-based PSD)
+## Purpose
+
+The annex below holds one section per source area, in the order used by the source file index. Read the annex section for the citation and the implementation note for the source it supports.
+
+## Annex A: Reference sections
+
+### Welch's method (FFT-based PSD)
 
 ```bibtex
 @ARTICLE{1161901,
@@ -39,7 +47,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Acoustic metrics (RT60, C50/C80, EDT)
+### Acoustic metrics (RT60, C50/C80, EDT)
 
 ```bibtex
 @article{schroeder1965new,
@@ -61,7 +69,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Log sweep / exponential sine sweep
+### Log sweep / exponential sine sweep
 
 ```bibtex
 @inproceedings{farina2000sweep,
@@ -98,7 +106,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## EBU R128 loudness (LUFS) and Replay Gain
+### EBU R128 loudness (LUFS) and Replay Gain
 
 ```bibtex
 @techreport{ebu_r128,
@@ -130,7 +138,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Binaural loudness and surround→stereo downmix
+### Binaural loudness and surround→stereo downmix
 
 ```bibtex
 @techreport{itu_bs775,
@@ -166,7 +174,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## ESPRIT (frequency estimation)
+### ESPRIT (frequency estimation)
 
 ```bibtex
 @ARTICLE{32276,
@@ -181,11 +189,11 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## STFT / phase reconstruction (RTPGHI)
+### STFT / phase reconstruction (RTPGHI)
 
 ```bibtex
 @article{prusa2017rtpghi,
-  author  = {Pr{\r{u}}{\v{s}}a, Zden{\v{e}}k and S{\o}ndergaard, Peter L. and Rajmic, Pavel},
+  author  = {Pr{\r{u}}{\v{s}}a, Zden{\v{e}}k and S{\o}ndergaard, Peter L. And Rajmic, Pavel},
   title   = {Real-Time Spectrogram Inversion Using Phase Gradient Heap Integration},
   journal = {Proceedings of the 20th International Conference on Digital Audio Effects (DAFx-17)},
   year    = {2017},
@@ -193,7 +201,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 
 @article{griffin1984signal,
-  author  = {Griffin, Daniel W. and Lim, Jae S.},
+  author  = {Griffin, Daniel W. And Lim, Jae S.},
   title   = {Signal estimation from modified short-time {Fourier} transform},
   journal = {IEEE Transactions on Acoustics, Speech, and Signal Processing},
   volume  = {32},
@@ -215,7 +223,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Instantaneous frequency
+### Instantaneous frequency
 
 ```bibtex
 @article{boashash1992estimating,
@@ -230,7 +238,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Tonal / transient separation
+### Tonal / transient separation
 
 ```bibtex
 @inproceedings{fitzgerald2010harmonic,
@@ -250,7 +258,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Feedback Delay Network (FDN) reverb
+### Feedback Delay Network (FDN) reverb
 
 ```bibtex
 @inproceedings{jot1991digital,
@@ -297,7 +305,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Audio features (chroma, tempo, MIR)
+### Audio features (chroma, tempo, MIR)
 
 ```bibtex
 @book{muller2015fundamentals,
@@ -320,7 +328,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Pink noise (Voss-McCartney)
+### Pink noise (Voss-McCartney)
 
 ```bibtex
 @misc{mccartney_pink,
@@ -331,7 +339,7 @@ Foundational papers and standards behind the algorithms in `math-dsp`. The "Sour
 }
 ```
 
-## Psychoacoustics — ECMA-418-2 (Sottek Hearing Model), roughness JNDs, tonality, and sharpness
+### Psychoacoustics — ECMA-418-2 (Sottek Hearing Model), roughness JNDs, tonality, and sharpness
 
 Implemented and candidate references for `psychoacoustics.rs` and `psychoacoustics/` (ISO 226:2023 equal-loudness contours, Zwicker ISO 532-1 specific loudness, DIN 45692 sharpness, and ECMA-418-2 Sottek Hearing Model `R_90` roughness in `asper`, `tu_HMS` tonal loudness, tonal/noise sharpness split, and `000235` JND evaluator).
 
@@ -411,17 +419,17 @@ Implemented and candidate references for `psychoacoustics.rs` and `psychoacousti
   year      = {2026},
   doi       = {10.61782/fa.2026.0754},
   url       = {https://dael.euracoustics.org/confs/fa2026/paper/000754.html},
-  note      = {Implemented in psychoacoustics/sharpness.rs: splits DIN 45692 sharpness into tonal vs. broadband noise-like sharpness components.}
+  note      = {Implemented in psychoacoustics/sharpness.rs: splits DIN 45692 sharpness into tonal vs. Broadband noise-like sharpness components.}
 }
 ```
 
-## Binaural matrix, CTC perturbation bounds, and state-space HRTF reduction
+### Binaural matrix, CTC perturbation bounds, and state-space HRTF reduction
 
 Implemented in `state_space_hrtf.rs` (`000662`) and `binaural_matrix/solve.rs` (`000545`).
 
 ```bibtex
 @inproceedings{pelling2026statespace,
-  author    = {Pelling, Art J. R. and Sarradj, Ennes},
+  author    = {Pelling, Art J. R. And Sarradj, Ennes},
   title     = {State-space modelling of head-related transfer functions},
   booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
   address   = {Graz, Austria},
@@ -445,7 +453,7 @@ Implemented in `state_space_hrtf.rs` (`000662`) and `binaural_matrix/solve.rs` (
 }
 ```
 
-## Array direction finding (cepstral directivity and AMDDM)
+### Array direction finding (cepstral directivity and AMDDM)
 
 Candidate references for `capture_array.rs` and `sotf-capture`.
 
@@ -474,3 +482,19 @@ Candidate references for `capture_array.rs` and `sotf-capture`.
   note      = {Phaseless 3D direction-of-arrival estimation (~2 deg single-source RMSE) from endfire/cardioid comb-notch cepstra when inter-channel phase coherence is unavailable.}
 }
 ```
+
+## Annex B: Glossary and acronyms
+
+- ECMA. European Computer Manufacturers Association, publisher of the ECMA-418-2 hearing model standard.
+- ESS. Exponential sine sweep, a measurement signal that sweeps frequency exponentially and supports deconvolution.
+- FDN. Feedback Delay Network, a reverberation structure built from delay lines and a feedback matrix.
+- FFT. Fast Fourier Transform, an efficient algorithm for the discrete Fourier transform.
+- HPSS. Harmonic-percussive source separation.
+- ISO. International Organization for Standardization.
+- ITU. International Telecommunication Union.
+- LUFS. Loudness Units relative to Full Scale, the loudness unit used by EBU R128.
+- MIR. Music information retrieval.
+- PSD. Power Spectral Density.
+- RTPGHI. Real-time phase reconstruction using the Griffin-Lim and Portnoff algorithms.
+- STFT. Short-time Fourier transform.
+- Welch. Welch's method, averaged periodogram estimation of a power spectral density.

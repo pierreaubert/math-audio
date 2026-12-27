@@ -1,39 +1,28 @@
-# math-iir-fir (lib: `math_audio_iir_fir`)
+# math-iir-fir
 
-IIR, FIR, and SVF filter implementations for audio processing, generic over `f32` and `f64`.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
 
-**Version:** 0.6.32
+IIR, FIR, and SVF filter implementations for audio processing, generic over `f32` and `f64`. Library name: `math_audio_iir_fir`.
 
 ## Generic precision
 
-All filter types (`Biquad`, `SvfFilter`, `Fir`, `BiquadBank`) are generic over `FilterFloat` and default to `f64`. Use `f32` when throughput matters more than precision (e.g., real-time multi-channel processing). Convenience aliases like `BiquadF32`, `SvfFilterF32`, etc. are provided.
+All filter types (`Biquad`, `SvfFilter`, `Fir`, `BiquadBank`) are generic over `FilterFloat` and default to `f64`. Use `f32` when throughput matters more than precision, for example in real-time multi-channel processing. Convenience aliases like `BiquadF32`, `SvfFilterF32`, and others are provided.
 
 ## Features
 
-- **Biquad Filters**: Peak, Lowpass, Highpass, Lowshelf, Highshelf, Bandpass, Notch, AllPass
-- **SVF (State Variable Filter)**: Zero-delay feedback topology (Zavalishin TPT) with preserved integrator state during parameter changes
-- **FIR Filters**: Windowed sinc filter bank for linear-phase filtering, FIR design from frequency response, Kirkeby correction, pre-ringing suppression
-- **Crossovers**: Linkwitz-Riley 4th-order IIR and linear-phase FIR crossovers
-- **Offline filtering**: Zero-phase `filtfilt` and `sosfilt` for analysis
-- **PEQ (Parametric Equalizer)**: Multi-band parametric equalization with SPL response computation, loudness compensation, and 9 export formats (APO, RME, AU Preset, CamillaDSP, EasyEffects, PipeWire, Roon, Wavelet)
-- **Filter Design**: Butterworth and Linkwitz-Riley lowpass/highpass
-- **Phase Smoothing**: Phase unwrapping, smoothing via group delay, complex interpolation
-- **Warped LPC and Kautz filters**: Advanced filter design for room acoustics
+- Biquad filters: Peak, Lowpass, Highpass, Lowshelf, Highshelf, Bandpass, Notch, AllPass.
+- SVF (State Variable Filter): Zero-delay feedback topology (Zavalishin TPT) with preserved integrator state during parameter changes.
+- FIR filters: Windowed sinc filter bank for linear-phase filtering, FIR design from frequency response, Kirkeby correction, pre-ringing suppression.
+- Crossovers: Linkwitz-Riley 4th-order IIR and linear-phase FIR crossovers.
+- Offline filtering: Zero-phase `filtfilt` and `sosfilt` for analysis.
+- PEQ (Parametric Equalizer): Multi-band parametric equalization with SPL response computation, loudness compensation, and 9 export formats (APO, RME, AU Preset, CamillaDSP, EasyEffects, PipeWire, Roon, Wavelet).
+- Filter design: Butterworth and Linkwitz-Riley lowpass and highpass.
+- Phase smoothing: Phase unwrapping, smoothing via group delay, complex interpolation.
+- Warped LPC and Kautz filters: Advanced filter design for room acoustics.
 
-## Filter Types
-
-### Biquad Filter Types
-
-- `BiquadFilterType::Lowpass`
-- `BiquadFilterType::Highpass`
-- `BiquadFilterType::HighpassVariableQ`
-- `BiquadFilterType::Bandpass`
-- `BiquadFilterType::Peak`
-- `BiquadFilterType::Notch`
-- `BiquadFilterType::Lowshelf`
-- `BiquadFilterType::Highshelf`
-
-## Usage Examples
+## Usage examples
 
 ### Basic Biquad Filter
 
@@ -50,7 +39,7 @@ let filter = Biquad::new(
 );
 let response_db = filter.log_result(1000.0);
 
-// f32: same API, less precision, higher throughput
+// f32, same API, less precision, higher throughput
 let mut filter_f32 = Biquad::<f32>::new(BiquadFilterType::Peak, 1000.0, 48000.0, 1.0, 3.0);
 let output = filter_f32.process(0.5f32);
 ```
@@ -88,22 +77,6 @@ let lp_filter = peq_butterworth_lowpass(4, 2000.0, 48000.0);
 let hp_filter = peq_linkwitzriley_highpass(4, 2000.0, 48000.0);
 ```
 
-## Key types
-
-- `Peq<T>`: `Vec<(T, Biquad<T>)>` where the first element is the
-  weight/amplitude multiplier.
-- `BiquadBank<T>`: packs 2 or 4 biquad operations per clock, depending
-  on hardware.
-- `SvfFilter<T>`: zero-delay feedback state variable filter.
-- `Fir<T>` and `FirCrossover`: linear-phase FIR filtering.
-
-## Dependencies
-
-- `ndarray` and `num-traits`: numerical arrays.
-- `rustfft` and `num-complex`: FFT for FIR design.
-- `serde`: serialization.
-- `hound`: WAV I/O for filter testing.
-
 ## Testing
 
 ```bash
@@ -115,16 +88,43 @@ cargo check -p math-iir-fir && cargo clippy -p math-iir-fir
 
 See the root workspace `LICENSE` file.
 
-## SVF shelf correction
+## Annex A: Filter types and key types
 
-SVF shelves retain their requested corner frequency and Q through gain-aware
-prewarping. The low shelf uses `g / sqrt(A)` and the high shelf uses
-`g * sqrt(A)`, with `A = 10^(gain_db/40)`. The analytic response follows the
-same state-variable identity as processing: `input = HP + k*BP + LP`.
-Raw SVF bandpass has center gain Q. Standard biquad bandpass uses a
-unity-peak convention instead. Parameter updates preserve integrator
-history, and abrupt modulation can still cause transients. An independent
-analog-reference regression covers f64 and f32 impulse prefixes and complex
-responses at frequency, Q, and gain endpoints. This correction changes
-previously incorrect shelf audio and response plots. It adds no allocation
-and does not change the API.
+Biquad filter types:
+
+- `BiquadFilterType::Lowpass`
+- `BiquadFilterType::Highpass`
+- `BiquadFilterType::HighpassVariableQ`
+- `BiquadFilterType::Bandpass`
+- `BiquadFilterType::Peak`
+- `BiquadFilterType::Notch`
+- `BiquadFilterType::Lowshelf`
+- `BiquadFilterType::Highshelf`
+
+Key types:
+
+- `Peq<T>`. `Vec<(T, Biquad<T>)>` where the first element is the weight or amplitude multiplier.
+- `BiquadBank<T>`. Pack 2 or 4 biquad operations per clock depending on hardware.
+- `SvfFilter<T>`. Zero-delay feedback state variable filter.
+- `Fir<T>` and `FirCrossover`. Linear-phase FIR filtering.
+
+## Annex B: Dependencies
+
+- `ndarray`, `num-traits`. Numerical arrays.
+- `rustfft`, `num-complex`. FFT for FIR design.
+- `serde`. Serialization.
+- `hound`. WAV I/O for filter testing.
+
+## Annex C: SVF shelf prewarping note
+
+SVF shelves retain their requested corner frequency and Q through gain-aware prewarping. Low shelf uses `g / sqrt(A)` and high shelf `g * sqrt(A)`, with `A = 10^(gain_db/40)`. The analytic response follows the same state-variable identity as processing: `input = HP + k*BP + LP`. Raw SVF bandpass has center gain Q, while standard biquad bandpass uses a unity-peak convention. Parameter updates preserve integrator history, while abrupt modulation can still cause transients. The independent analog-reference regression covers f64 and f32 impulse prefixes and complex responses at frequency, Q, and gain endpoints. This correction changes previously incorrect shelf audio and response plots without adding allocation or changing the API.
+
+## Annex D: Glossary and acronyms
+
+- FIR. Finite impulse response filter.
+- IIR. Infinite impulse response filter.
+- LPC. Linear predictive coding.
+- PEQ. Parametric equalizer.
+- SPL. Sound pressure level.
+- SVF. State variable filter.
+- TPT. Topology-Preserving Transform.

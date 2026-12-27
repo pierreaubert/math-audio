@@ -1,8 +1,10 @@
-<!-- markdownlint-disable-file MD013 -->
-
 # References
 
-Foundational papers, cookbooks, and standards behind the filter designs in `math-iir-fir`. The "Source-file index" below maps each `src/` module to the references it implements.
+* **Author:** Pierre F. Aubert pierre@spinorama.org
+* **Date:** 2026-12-27
+* **Version:** 0.7
+
+Foundational papers and books sit behind the infinite impulse response (IIR) and finite impulse response (FIR) filter design and analysis algorithms in `math-iir-fir`. The source file index below maps each `src/` module to the references it implements. Each annex section names the implementation file, states what the source establishes, and gives the full citation in BibTeX form.
 
 ## Source-file index
 
@@ -11,20 +13,26 @@ Foundational papers, cookbooks, and standards behind the filter designs in `math
 | `iir/biquad.rs` (RBJ recipes) | [RBJ cookbook](#biquad-cookbook-rbj) |
 | `iir/biquad.rs` (`LowshelfOrf` / `HighshelfOrf`) | [Orfanidis prescribed-Nyquist-gain shelves](#orfanidis-shelves-with-prescribed-nyquist-gain) |
 | `iir/biquad.rs` (`PeakMatched`) | [Vicanek matched analog peak](#vicanek-matched-analog-biquads) |
-| `iir/peq.rs`, `lr4_crossover.rs`, `lr8_crossover.rs` | [Butterworth / Linkwitz-Riley](#butterworth--linkwitz-riley-crossovers) |
-| `iir/warped_biquad.rs` | [Warped digital filters](#warped-digital-filters-frequency-warped--laguerre) (esp. Smith & Abel for `bark_lambda`) |
+| `iir/peq.rs`, `lr4_crossover.rs`, `lr8_crossover.rs` | [Butterworth / Linkwitz-Riley](#butterworth-linkwitz-riley-crossovers) |
+| `iir/warped_biquad.rs` | [Warped digital filters](#warped-digital-filters-frequency-warped-laguerre) (esp. Smith & Abel for `bark_lambda`) |
 | `iir/kautz.rs` | [Kautz filters](#kautz-filters-generalized-orthonormal-iir) |
-| `svf.rs` | [ZDF / TPT SVF](#state-variable-filter--zero-delay-feedback--topology-preserving-transform) |
-| `fir.rs` (windows) | [Harris / Kaiser / Rabiner & Gold](#fir-design--windowed-sinc-and-frequency-sampling) |
+| `svf.rs` | [ZDF / TPT SVF](#state-variable-filter-zero-delay-feedback-topology-preserving-transform) |
+| `fir.rs` (windows) | [Harris / Kaiser / Rabiner & Gold](#fir-design-windowed-sinc-and-frequency-sampling) |
 | `fir_design.rs`, `fir_design/{context,fir_phase,pre_ringing_config,selective_allpass}.rs` (Kirkeby + pre-ringing) | [Kirkeby inverse filtering](#kirkeby-inverse-filter-correction-regularized-inversion), [Brännmark & Sternad pre-ringing](#pre-ringing-suppression), [Hahn & Fazi selective all-pass pre-ringing (`000617`)](#pre-ringing-suppression) |
-| `fir_crossover.rs` | [Harris / Kaiser](#fir-design--windowed-sinc-and-frequency-sampling) |
-| `filtfilt.rs` | [Gustafsson zero-phase filtering](#zero-phase-forwardbackward-filtering-filtfilt) |
+| `fir_crossover.rs` | [Harris / Kaiser](#fir-design-windowed-sinc-and-frequency-sampling) |
+| `filtfilt.rs` | [Gustafsson zero-phase filtering](#zero-phase-forward-backward-filtering-filtfilt) |
 | `phase_smooth.rs` | [Phase unwrapping & group delay](#phase-unwrapping-and-group-delay) |
 | `iir.rs::loudness_compensation` | [ITU-R BS.1770 / IEC 61672](#loudness-weighting-peq-loudness-compensation) |
 | `denormals.rs` | [Bencina / Intel optimization manual](#denormal-handling) |
-| Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Schultz et al. pole-radius-constrained Gauss-Newton IIR](#pole-radius-constrained-gauss-newton-iir-design-fa2026-000204), [Pelling & Sarradj projected ERA state-space](#loss-free-projected-era-state-space-realization-fa2026-000662) (implemented in `math-dsp::state_space_hrtf`), [Gölles et al. cepstral minimum-phase array EQ](#cepstral-minimum-phase-array-equalization-fa2026-000098) |
+| Forum Acusticum 2026 roadmap candidates (no `src/` invocation yet) | [Schultz et al. Pole-radius-constrained Gauss-Newton IIR](#pole-radius-constrained-gauss-newton-iir-design-fa2026-000204), [Pelling & Sarradj projected ERA state-space](#loss-free-projected-era-state-space-realization-fa2026-000662) (implemented in `math-dsp::state_space_hrtf`), [Gölles et al. Cepstral minimum-phase array EQ](#cepstral-minimum-phase-array-equalization-fa2026-000098) |
 
-## Biquad cookbook (RBJ)
+## Purpose
+
+The annex below holds one section per source area, in the order used by the source file index. Read the annex section for the citation and the implementation note for the source it supports.
+
+## Annex A: Reference sections
+
+### Biquad cookbook (RBJ)
 
 The canonical recipe set for the Peak / Lowshelf / Highshelf / Lowpass / Highpass / Bandpass / Notch / Allpass biquads in `iir.rs`.
 
@@ -37,9 +45,9 @@ The canonical recipe set for the Peak / Lowshelf / Highshelf / Lowpass / Highpas
 }
 ```
 
-## Orfanidis shelves with prescribed Nyquist gain
+### Orfanidis shelves with prescribed Nyquist gain
 
-Used by `BiquadFilterType::LowshelfOrf` / `HighshelfOrf` in `iir/biquad.rs`. Standard RBJ shelves drift from the prescribed shelf gain near Nyquist; Orfanidis derives a closed-form correction that pins the Nyquist response.
+Used by `BiquadFilterType::LowshelfOrf` / `HighshelfOrf` in `iir/biquad.rs`. Standard RBJ shelves drift from the prescribed shelf gain near Nyquist. Orfanidis derives a closed-form correction that pins the Nyquist response.
 
 ```bibtex
 @article{orfanidis1997digital,
@@ -63,9 +71,9 @@ Used by `BiquadFilterType::LowshelfOrf` / `HighshelfOrf` in `iir/biquad.rs`. Sta
 }
 ```
 
-## Vicanek matched analog biquads
+### Vicanek matched analog biquads
 
-Used by `BiquadFilterType::PeakMatched` in `iir/biquad.rs`. Matches the digital biquad's magnitude response to the analog prototype across the full band (not just at the center frequency), avoiding the high-frequency droop of standard RBJ peak filters.
+Used by `BiquadFilterType::PeakMatched` in `iir/biquad.rs`. Matches the digital biquad's magnitude response to the analog prototype across the full band (not only at the center frequency), avoiding the high-frequency droop of standard RBJ peak filters.
 
 ```bibtex
 @misc{vicanek2016matched,
@@ -77,7 +85,7 @@ Used by `BiquadFilterType::PeakMatched` in `iir/biquad.rs`. Matches the digital 
 }
 ```
 
-## Butterworth / Linkwitz-Riley crossovers
+### Butterworth / Linkwitz-Riley crossovers
 
 ```bibtex
 @article{butterworth1930theory,
@@ -110,11 +118,11 @@ Used by `BiquadFilterType::PeakMatched` in `iir/biquad.rs`. Matches the digital 
 }
 ```
 
-## Bilinear transform / digital filter design
+### Bilinear transform / digital filter design
 
 ```bibtex
 @book{oppenheim2010discrete,
-  author    = {Oppenheim, Alan V. and Schafer, Ronald W.},
+  author    = {Oppenheim, Alan V. And Schafer, Ronald W.},
   title     = {Discrete-Time Signal Processing},
   edition   = {3},
   publisher = {Prentice Hall},
@@ -131,7 +139,7 @@ Used by `BiquadFilterType::PeakMatched` in `iir/biquad.rs`. Matches the digital 
 }
 ```
 
-## State Variable Filter — Zero-Delay Feedback / Topology-Preserving Transform
+### State Variable Filter — Zero-Delay Feedback / Topology-Preserving Transform
 
 The ZDF / TPT SVF in `svf.rs`. The lineage runs from Chamberlin's classic two-integrator-loop digital SVF, through Stilson & Smith's analysis of the analog topology, to Zavalishin's TPT formulation (which collapses the implicit zero-delay feedback algebraically) and Simper's trapezoidal-integrator state-space derivation used by most modern VA implementations.
 
@@ -201,7 +209,7 @@ The ZDF / TPT SVF in `svf.rs`. The lineage runs from Chamberlin's classic two-in
 }
 ```
 
-## FIR design — windowed-sinc and frequency-sampling
+### FIR design — windowed-sinc and frequency-sampling
 
 ```bibtex
 @article{harris1978use,
@@ -227,14 +235,14 @@ The ZDF / TPT SVF in `svf.rs`. The lineage runs from Chamberlin's classic two-in
 }
 
 @book{rabiner1975theory,
-  author    = {Rabiner, Lawrence R. and Gold, Bernard},
+  author    = {Rabiner, Lawrence R. And Gold, Bernard},
   title     = {Theory and Application of Digital Signal Processing},
   publisher = {Prentice-Hall},
   year      = {1975}
 }
 ```
 
-## Kirkeby inverse-filter correction (regularized inversion)
+### Kirkeby inverse-filter correction (regularized inversion)
 
 Used by `generate_kirkeby_correction` for pre-ringing-controlled inverse filtering.
 
@@ -250,7 +258,7 @@ Used by `generate_kirkeby_correction` for pre-ringing-controlled inverse filteri
 }
 
 @article{norcross2006inverse,
-  author  = {Norcross, Scott G. and Bouchard, Martin and Soulodre, Gilbert A.},
+  author  = {Norcross, Scott G. And Bouchard, Martin and Soulodre, Gilbert A.},
   title   = {Inverse Filtering Design Using a Minimal-Phase Target Function from Regularization},
   journal = {Audio Engineering Society Convention 121},
   year    = {2006},
@@ -258,9 +266,9 @@ Used by `generate_kirkeby_correction` for pre-ringing-controlled inverse filteri
 }
 ```
 
-## Warped digital filters (frequency-warped / Laguerre)
+### Warped digital filters (frequency-warped / Laguerre)
 
-Bilinear-conformal frequency warping (replacing each unit delay with a first-order all-pass) gives non-uniform — typically Bark- or ERB-aligned — frequency resolution. Useful for perceptually-aligned EQ, modeling, and inverse filtering with a small filter order.
+Bilinear-conformal frequency warping (replacing each unit delay with a first-order all-pass) gives non-uniform, typically Bark- or ERB-aligned, frequency resolution. Useful for perceptually-aligned EQ, modeling, and inverse filtering with a small filter order.
 
 ```bibtex
 @article{strube1980linear,
@@ -275,7 +283,7 @@ Bilinear-conformal frequency warping (replacing each unit delay with a first-ord
 }
 
 @article{oppenheim1972discrete,
-  author  = {Oppenheim, Alan V. and Johnson, Don H. and Steiglitz, Kenneth},
+  author  = {Oppenheim, Alan V. And Johnson, Don H. And Steiglitz, Kenneth},
   title   = {Computation of spectra with unequal resolution using the fast {Fourier} transform},
   journal = {Proceedings of the IEEE},
   volume  = {59},
@@ -286,7 +294,7 @@ Bilinear-conformal frequency warping (replacing each unit delay with a first-ord
 }
 
 @article{harma2000frequency,
-  author  = {H{\"a}rm{\"a}, Aki and Karjalainen, Matti and Savioja, Lauri and V{\"a}lim{\"a}ki, Vesa and Laine, Unto K. and Huopaniemi, Jyri},
+  author  = {H{\"a}rm{\"a}, Aki and Karjalainen, Matti and Savioja, Lauri and V{\"a}lim{\"a}ki, Vesa and Laine, Unto K. And Huopaniemi, Jyri},
   title   = {Frequency-Warped Signal Processing for Audio Applications},
   journal = {Journal of the Audio Engineering Society},
   volume  = {48},
@@ -305,7 +313,7 @@ Bilinear-conformal frequency warping (replacing each unit delay with a first-ord
 }
 
 @article{smith1999bark,
-  author  = {Smith, Julius O. and Abel, Jonathan S.},
+  author  = {Smith, Julius O. And Abel, Jonathan S.},
   title   = {Bark and {ERB} Bilinear Transforms},
   journal = {IEEE Transactions on Speech and Audio Processing},
   volume  = {7},
@@ -316,9 +324,9 @@ Bilinear-conformal frequency warping (replacing each unit delay with a first-ord
 }
 ```
 
-## Kautz filters (generalized orthonormal IIR)
+### Kautz filters (generalized orthonormal IIR)
 
-Generalization of FIR (Laguerre, Kautz) basis filters: an orthonormal expansion in stable IIR basis functions whose poles are placed where modeling fidelity is most needed. Used for fixed-pole IIR modeling of long impulse responses (e.g. modal reverberation, loudspeaker/room responses) at much lower order than direct-form IIR or FIR.
+Generalization of FIR (Laguerre, Kautz) basis filters: an orthonormal expansion in stable IIR basis functions whose poles are placed where modeling fidelity is most needed. Used for fixed-pole IIR modeling of long impulse responses (e.g. Modal reverberation, loudspeaker/room responses) at much lower order than direct-form IIR or FIR.
 
 ```bibtex
 @article{kautz1954transient,
@@ -344,7 +352,7 @@ Generalization of FIR (Laguerre, Kautz) basis filters: an orthonormal expansion 
 }
 
 @book{heuberger2005modelling,
-  editor    = {Heuberger, Peter S. C. and Van den Hof, Paul M. J. and Wahlberg, Bo},
+  editor    = {Heuberger, Peter S. C. And Van den Hof, Paul M. J. And Wahlberg, Bo},
   title     = {Modelling and Identification with Rational Orthogonal Basis Functions},
   publisher = {Springer},
   year      = {2005},
@@ -382,7 +390,7 @@ Generalization of FIR (Laguerre, Kautz) basis filters: an orthonormal expansion 
 }
 ```
 
-## Pre-ringing suppression
+### Pre-ringing suppression
 
 Used by `fir_design.rs::PreRingingConfig`, `suppress_pre_ringing`, and `fir_design/selective_allpass.rs` (`hahn2026nonlinear` magnitude-preserving selective pole reflection).
 
@@ -411,7 +419,7 @@ Used by `fir_design.rs::PreRingingConfig`, `suppress_pre_ringing`, and `fir_desi
 }
 ```
 
-## Zero-phase forward-backward filtering (filtfilt)
+### Zero-phase forward-backward filtering (filtfilt)
 
 Used by `filtfilt.rs::filtfilt` / `sosfilt`. The implementation uses odd
 extension plus per-section steady-state initial conditions, matching the default
@@ -432,7 +440,7 @@ It does not implement Gustafsson's global forward/backward state solve.
 }
 ```
 
-## Phase unwrapping and group delay
+### Phase unwrapping and group delay
 
 ```bibtex
 @article{tribolet1977new,
@@ -456,7 +464,7 @@ It does not implement Gustafsson's global forward/backward state solve.
 }
 ```
 
-## Loudness weighting (PEQ loudness compensation)
+### Loudness weighting (PEQ loudness compensation)
 
 K-weighting and A-weighting filter coefficients used by `iir.rs::loudness_compensation`.
 
@@ -478,7 +486,7 @@ K-weighting and A-weighting filter coefficients used by `iir.rs::loudness_compen
 }
 ```
 
-## Denormal handling
+### Denormal handling
 
 ```bibtex
 @misc{rossbencina_denormals,
@@ -495,7 +503,7 @@ K-weighting and A-weighting filter coefficients used by `iir.rs::loudness_compen
 }
 ```
 
-## Q / bandwidth conversion
+### Q / bandwidth conversion
 
 The `bw2q` / `q2bw` helpers follow the standard relation given in the RBJ cookbook:
 
@@ -503,7 +511,7 @@ The `bw2q` / `q2bw` helpers follow the standard relation given in the RBJ cookbo
 
 See the RBJ cookbook entry above.
 
-## Pole-radius-constrained Gauss-Newton IIR design (FA2026 000204)
+### Pole-radius-constrained Gauss-Newton IIR design (FA2026 000204)
 
 Candidate reference for `iir/` steep-slope and near-Nyquist recursive filter fitting where band-limited impulse invariance becomes ill-conditioned. Uses complex frequency-domain Gauss-Newton least squares subject to `|z_p| <= rho_max < 1` with asymmetric orders (`N_z >> N_p`), small integer pre-delay `m`, and stopband weighting.
 
@@ -520,13 +528,13 @@ Candidate reference for `iir/` steep-slope and near-Nyquist recursive filter fit
 }
 ```
 
-## Loss-free projected ERA state-space realization (FA2026 000662)
+### Loss-free projected ERA state-space realization (FA2026 000662)
 
 Candidate reference for shared common-pole MIMO IIR / state-space modeling of dense HRIR/HRTF sets (`sofa-reader` and `math-dsp::binaural_matrix`). Bounds the exact McMillan degree and loss-free virtual-input dimension of length-`s` 2-ear FIRs by `2s` independent of direction count `m`.
 
 ```bibtex
 @inproceedings{pelling2026statespace,
-  author    = {Pelling, Art J. R. and Sarradj, Ennes},
+  author    = {Pelling, Art J. R. And Sarradj, Ennes},
   title     = {State-space modelling of head-related transfer functions},
   booktitle = {Documenta Acousticorum — 12th Convention of the European Acoustics Association (Forum Acusticum 2026)},
   address   = {Graz, Austria},
@@ -537,7 +545,7 @@ Candidate reference for shared common-pole MIMO IIR / state-space modeling of de
 }
 ```
 
-## Cepstral minimum-phase array equalization (FA2026 000098)
+### Cepstral minimum-phase array equalization (FA2026 000098)
 
 Candidate reference for `fir_design/` minimum-phase target extraction via third-octave stabilization, real-cepstrum liftering, band-limited spectral inversion, and RMS level-decay preservation.
 
@@ -553,3 +561,13 @@ Candidate reference for `fir_design/` minimum-phase target extraction via third-
   url       = {https://dael.euracoustics.org/confs/fa2026/paper/000098.html}
 }
 ```
+
+## Annex B: Glossary and acronyms
+
+- BIB. Biquad, a second-order infinite impulse response filter section.
+- FA2026. Forum Acusticum 2026 candidate citation identifier used in this repository.
+- FIR. Finite impulse response filter.
+- IIR. Infinite impulse response filter.
+- PEQ. Parametric equalizer.
+- TPT. Topology-Preserving Transform, a method for designing digital filters from analog prototypes.
+- ZDF. Zero-delay feedback, a filter structure with no one-sample feedback delay.
