@@ -48,6 +48,7 @@ cargo clippy --workspace  # Lint (strict clippy enabled in workspace)
 | `math-convex-hull` | 3D convex hull (Quickhull) |
 | `math-delaunay` | 2D Delaunay triangulation and Voronoi diagrams |
 | `math-dsp` | DSP utilities: signal generation, FFT analysis, loudness, dynamics, etc. |
+| `math-analog` | Analog-style coloration models (static curves, tape/triode/diode, WDF/DK solvers) |
 | `math-autodiff` | Frequency-domain differentiable audio DSP with analytical gradients |
 | `math-iir-fir` | IIR/FIR filters, biquads, PEQ, crossovers, EqualizerAPO export |
 | `math-optimisation` | Non-linear optimisation: DE, Levenberg-Marquardt, COBYLA, ISRES, CMA-ES |
@@ -62,6 +63,8 @@ math-dsp → math-iir-fir
 math-rir → math-iir-fir
 math-optimisation → math-test-functions
 math-autodiff → math-dsp, math-iir-fir
+math-analog → math-dsp, math-iir-fir (+ math-optimisation under `fitting`)
+math-qa ⇢ (dev-dependencies only) all other nine workspace crates
 ```
 
 ### Differentiable DSP Architecture (math-autodiff/src/)
@@ -82,20 +85,20 @@ math-autodiff → math-dsp, math-iir-fir
 - `binaural_matrix/`: Transfer-matrix inversion, deconvolution, regularized inverse solutions
 - `dynamics_core/`: Compressor/limiter/gate core (ADAA, envelope, detector, lookahead, auto-makeup, channel linking)
 - `ebur128/`: EBU R128 / ITU-R BS.1770-4 loudness measurement
-- `esprit/`: Sinusoidal frequency estimation
-- `fast_math/`: Fast math approximations
-- `fdn/`: Feedback delay networks
-- `fdw/`: Frequency-dependent windowing for impulse responses
-- `instantaneous_frequency/`: Instantaneous frequency extraction
+- `esprit.rs`: Sinusoidal frequency estimation
+- `fast_math.rs`: Fast math approximations
+- `fdn.rs`: Feedback delay networks
+- `fdw.rs`: Frequency-dependent windowing for impulse responses
+- `instantaneous_frequency.rs`: Instantaneous frequency extraction
 - `psychoacoustics/`: Psychoacoustic utilities
-- `replaygain/`: ReplayGain analysis
-- `response/`: IIR/FIR complex frequency-response helpers
+- `replaygain.rs`: ReplayGain analysis
+- `response.rs`: IIR/FIR complex frequency-response helpers
 - `rtpghi/`: Real-Time Phase Gradient Heap Integration
 - `signals/`: Signal generators (tones, sweeps, noise)
 - `simd/`: SIMD utilities
 - `stft/`: Short-time Fourier transform
-- `tonal_transient/`: Tonal/transient separation
-- `waveform/`: Waveform visualization data
+- `tonal_transient.rs`: Tonal/transient separation
+- `waveform.rs`: Waveform visualization data
 
 ### IIR/FIR Architecture (math-iir-fir/src/)
 
@@ -174,7 +177,7 @@ there are no workspace `parallel`, `cli`, or `wasm` feature flags at this time.
 ## Rust Edition and Toolchain
 
 - Edition: 2024
-- Toolchain: 1.92.0 (pinned in `rust-toolchain.toml`)
+- Toolchain: stable (components pinned in `rust-toolchain.toml`; developed against 1.92.0)
 - Strict clippy lints enabled at workspace level
 
 <!-- SPECKIT START -->
