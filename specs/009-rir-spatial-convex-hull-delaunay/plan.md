@@ -14,10 +14,12 @@
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 | Rule / Principle | Status | Verification and baseline assessment |
 | :--- | :---: | :--- |
 | Tier 0 Principle 1: Submodule boundary and Directed Acyclic Graph ([DAG](#glossary-dag)) ownership (`T0-1`) | Pass | Both crates reside in Layer 1 `math-audio` with zero upward or sibling dependencies; public signatures remain backward-compatible for `autoeq` |
-| Tier 0 Principle 2: Real-time audio callback safety (`T0-3`) | Pass | Geometry construction runs offline during speaker-layout and room-field setup, never on real-time audio callbacks |
+| Tier 0 Principle 2: Real-time audio callback safety (`T0-3`) | Pass (N/A: no real-time sample loop in scope) | Geometry construction runs offline during speaker-layout and room-field setup, never on real-time audio callbacks |
 | Tier 0 Principle 3: Defense-in-depth security boundaries | Gap flagged | `math-convex-hull::export_html` interpolates untrusted `title` strings raw into HyperText Markup Language ([HTML](#glossary-html)) without Cross-Site Scripting ([XSS](#glossary-xss)) escaping (`GEO-G3`) |
 | Tier 0 Principle 4: Reproducible pins and standalone builds (`T0-2`) | Pass | Both crates compile and pass `just qa-convex-hull` and `just qa-delaunay` standalone with zero unpinned Git dependencies |
 | Tier 0 Principle 5: Red-to-green verification and TokenSave navigation (`T0-4`) | Pass | Audited via TokenSave code-graph tools; `tasks.md` orders failing regression, scale, XSS, and benchmark-allocation tests ahead of implementation |

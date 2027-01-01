@@ -26,6 +26,29 @@
 - [X] T011 Run `cargo bench -p math-convex-hull --bench quickhull -- --quick` and `cargo bench -p math-delaunay --bench voronoi -- --quick` to verify $T(10\text{k}) / T(1\text{k}) \le 18\times$ 3D Quickhull scaling and reduced `voronoi_cell_polygons_1k` allocation overhead (`SC-002`, `SC-004`).
 - [X] T012 Run `just qa-convex-hull` ($\ge 90\%$ line coverage) and `just qa-delaunay` ($\ge 88\%$ line coverage), and ratchet `guardrails/panic-baseline.json` downward to lock zero production `unwrap_used` and `expect_used` in `src/` and strictly reduced total counts across both crates (`SC-003`, `SC-005`).
 
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by semantically matching each requirement in spec.md section 3 to the baseline gaps in spec.md section 5 (`GEO-G1` through `GEO-G6`, matching plan.md). Task(s) are derived from the gap citations already present on each task line above: a task covers the requirements of the gaps it cites. Phase 3 tasks verify success criteria directly: T010 verifies SC-001, T011 verifies SC-002 and SC-004, and T012 verifies SC-003 and SC-005, as cited on those task lines.
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | baseline-compliant (no gap) | verified by T010, T012 (no gap task; finite/rank validation was already compliant in the baseline) |
+| FR-002 | GEO-G1 | T001, T005 |
+| FR-003 | baseline-compliant (no gap) | verified by T010, T012 (cone-healing allocation churn is tracked under FR-010 / GEO-G2; healing correctness itself was baseline-compliant) |
+| FR-004 | GEO-G2 (interior vertices in OBJ/HTML exports), GEO-G3 (XSS escaping, camera planes) | T001, T002, T006, T007 |
+| FR-005 | baseline-compliant (no gap) | verified by T010 (no gap task; checked/sanitizing construction was already compliant in the baseline) |
+| FR-006 | GEO-G5 | T004, T009 |
+| FR-007 | GEO-G5 | T004, T009 |
+| FR-008 | GEO-G4 | T003, T008 |
+| FR-009 | baseline-compliant (no gap) | verified by T010 (clipping termination and simplification bounds were baseline-compliant; per-cell allocation churn is tracked under FR-010 / GEO-G6) |
+| FR-010 | GEO-G2, GEO-G3 (non-deterministic noise), GEO-G6 | T001, T002, T006, T007, T009 |
+| FR-011 | GEO-G3 (unguarded `Face` indexing), GEO-G6 (production panic sites) | T001, T007, T009; verified by T012 |
+| SC-001 | GEO-G1, GEO-G2, GEO-G3, GEO-G4, GEO-G5, GEO-G6 (oracle cases span all gaps) | T010 verifies SC-001; production via T005, T006, T007, T008, T009 |
+| SC-002 | GEO-G1, GEO-G2 | T005, T006; T011 verifies SC-002 |
+| SC-003 | GEO-G1, GEO-G4, GEO-G5 | T001, T003, T004, T005, T008, T009; T012 verifies SC-003 |
+| SC-004 | GEO-G6 | T009; T011 verifies SC-004 |
+| SC-005 | GEO-G3 (HTML escaping), GEO-G6 (panic ratchet) | T002, T007, T009; T012 verifies SC-005 |
+
 ---
 
 ## Annex A: Sizing compliance { #annex-a-sizing }
