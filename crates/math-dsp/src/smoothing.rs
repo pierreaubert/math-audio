@@ -65,7 +65,17 @@ impl Smoother {
             // Clamp n to i32::MAX so large step counts never wrap to a negative exponent.
             let steps = n.min(i32::MAX as usize) as i32;
             let block_coeff = f64::from(self.coeff).powi(steps);
-            self.current = (f64::from(self.target) + block_coeff * delta) as f32;
+            let next = (f64::from(self.target) + block_coeff * delta) as f32;
+            // Stall guard: below one f32 ulp of progress per step the
+            // rounded step can equal `current` while delta still exceeds
+            // the 1e-5 snap threshold (large-magnitude values such as dB
+            // thresholds near -18) — snap instead of stalling forever short
+            // of the target.
+            self.current = if next == self.current {
+                self.target
+            } else {
+                next
+            };
         }
         self.current
     }
@@ -439,5 +449,20 @@ mod tests {
         s.set_target(5.0);
         // coeff=0 → instant jump
         assert_eq!(s.current(), 5.0);
+    }
+
+    #[test]
+    fn test_smoother_reaches_large_magnitude_target_exactly() {
+        // Regression: at dB-scale magnitudes the per-step progress
+        // (1 - coeff) * delta falls below one f32 ulp of `current` while
+        // delta is still above the 1e-5 snap threshold, so the rounded
+        // step repeated `current` forever (observed stall at -17.999771
+        // for a -12 -> -18 dB step, leaving a limiter ceiling 3.3e-6 high).
+        let mut s = Smoother::new(-12.0, 5.0, 48000);
+        s.set_target(-18.0);
+        for _ in 0..48_000 {
+            s.advance();
+        }
+        assert_eq!(s.current(), -18.0);
     }
 }
