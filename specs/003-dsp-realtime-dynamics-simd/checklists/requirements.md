@@ -21,7 +21,7 @@
 - [x] **CHK-007 (Thread-affine Flush-to-Zero ([FTZ](#glossary-ftz)) guard, Rule MA-2):** `ScopedFtz` `!Send` and `!Sync` enforcement via `PhantomData<*mut ()>` and `compile_fail` doctests is verified and locked by an explicit unit test task (`T001`).
 - [x] **CHK-008 (Scalar-vs-Single Instruction, Multiple Data ([SIMD](#glossary-simd)) parity, Principle 3 & Rule MA-3):** `GAP-003-05` identifies all `6` missing `simd-fuzzer` kernels, missing unaligned tail tests in `simd/analog.rs`, missing `x86_64` FMA dispatch, and missing `aarch64` NEON kernels, with `T003`, `T008`, and `T010` closing them across the `x86-64-v2` and `AVX2`/`FMA` matrix.
 - [x] **CHK-009 (Zero callback allocations and panics, Tier 0 Principle 2 & Rule T0-3):** `GAP-003-03` (`DynamicsCore::reset` heap allocation) and `GAP-003-06` (release-build slice mismatch panics) are flagged honestly in `plan.md` and scheduled in red-to-green order.
-- [x] **CHK-010 (Sizing and red-to-green task ordering, Rule SK-4 & Tier 0 Principle 5):** `tasks.md` contains `12` unchecked tasks (`<= 15` cap), touches `1` crate (`<= 3` cap), and orders failing tests (`T001` to `T004`) ahead of production fixes (`T005` to `T009`) and QA gates (`T010` to `T012`).
+- [x] **CHK-010 (Sizing and red-to-green task ordering, Rule SK-4 & Tier 0 Principle 5):** `tasks.md` contains `12` tasks (`<= 15` cap), touches `1` crate (`<= 3` cap), and orders failing tests (`T001` to `T004`) ahead of production fixes (`T005` to `T009`) and QA gates (`T010` to `T012`).
 
 ---
 

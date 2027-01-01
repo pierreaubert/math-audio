@@ -15,6 +15,8 @@ Reverse-engineering audit of the real-time track (`simd`, `fast_math`, `adaa`, `
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 Every Tier 0 (`all_of_sotf/.specify/memory/constitution.md` v1.0.0) and Tier 1 (`math-audio/.specify/memory/constitution.md` v1.0.0) principle and rule is audited below against the reverse-engineered `math-dsp` baseline.
 
 | Governance rule | Baseline status | Audit evidence and remediation plan |
