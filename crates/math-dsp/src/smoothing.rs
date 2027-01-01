@@ -88,6 +88,12 @@ impl Smoother {
         self.target
     }
 
+    /// Get the one-pole coefficient
+    #[inline]
+    pub fn coeff(&self) -> f32 {
+        self.coeff
+    }
+
     /// Process one sample step (updates current value) - per-sample smoothing
     /// Returns the smoothed value for this sample
     #[inline]
