@@ -24,7 +24,32 @@
 
 - [X] T010 Execute all eight `math-rir` Wolfram oracle cross-validation tests (`wolfram_schroeder_t60`, `wolfram_comb_first_dip`, `wolfram_comb_ripple`, `wolfram_bands_edge`, `wolfram_sti`, `wolfram_rir_sti_direct`, `wolfram_rir_multi_slope`, `wolfram_rir_ssir_edge_cases`) and `qa_contract` in `crates/math-qa` to verify zero numerical regression against golden limits (`SC-001`).
 - [X] T011 Run `cargo test -p math-rir --test workspace_allocations --release` and `cargo bench -p math-rir --bench iso3382 -- --quick` to verify zero-allocation warm workspace passes and multi-band throughput gains (`SC-002`, `SC-003`).
-- [X] T012 Run `just qa-rir` (formatting, strict Clippy, unit/integration/doc tests, and $\ge 94\%$ line-coverage ratchet) and update `guardrails/panic-baseline.json` to lock reduced `unwrap_used` (0), `expect_used` (0), and `indexing_slicing` (493) counts for `math-rir` (`SC-004`, `SC-005`).
+- [X] T012 Run `just qa-rir` (formatting, strict Clippy, unit/integration/doc tests, and $\ge 94\%$ line-coverage ratchet) and update `guardrails/panic-baseline.json` to lock reduced `unwrap_used`, `expect_used`, and `indexing_slicing` counts for `math-rir`, with `guardrails/panic-baseline.json` as the single source for those counts (`SC-004`, `SC-005`). Baseline ratified in 7bfff42 (guardrails/panic-baseline.json).
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by semantically matching each FR/SC text in spec.md section 3/4 to the baseline gap clusters in spec.md section 5 (subdivided as `RIR-G1` through `RIR-G7` in plan.md). Task(s) are derived from the `RIR-G*` citations already present on each task line above (a task covers the FRs of the gaps it cites); Phase 3 tasks T010-T012 verify SCs and are mapped to the SCs they plausibly verify (T010 also verifies otherwise baseline-compliant FRs via its oracle cases).
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | RIR-G1, RIR-G3 | T001, T003, T005 |
+| FR-002 | RIR-G4 | T004, T007 |
+| FR-003 | RIR-G3, RIR-G4, RIR-G6 | T003, T005, T007, T009 |
+| FR-004 | RIR-G3 | T001, T003, T005 |
+| FR-005 | RIR-G1 | T001, T005 |
+| FR-006 | RIR-G1, RIR-G2, RIR-G5 | T001, T002, T005, T006, T008 |
+| FR-007 | RIR-G2 | T002, T006 |
+| FR-008 | baseline-compliant (no gap) | T010 |
+| FR-009 | RIR-G5 | T008 |
+| FR-010 | RIR-G2, RIR-G3, RIR-G5 | T001, T002, T004, T005, T006, T008 |
+| FR-011 | RIR-G6, RIR-G7 | T009 |
+| FR-012 | RIR-G4, RIR-G5 | T004, T007, T008, T011 |
+| FR-013 | RIR-G6 | T009, T012 |
+| SC-001 | baseline-compliant (no gap) | T010 |
+| SC-002 | RIR-G4, RIR-G5 | T004, T007, T008, T011 |
+| SC-003 | RIR-G5 | T008, T011 |
+| SC-004 | RIR-G1, RIR-G2, RIR-G3 | T001, T002, T003, T005, T006, T012 |
+| SC-005 | RIR-G6, RIR-G7 | T009, T012 |
 
 ---
 

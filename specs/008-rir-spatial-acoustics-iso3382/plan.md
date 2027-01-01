@@ -14,6 +14,8 @@
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 | Rule / Principle | Status | Verification and baseline assessment |
 | :--- | :---: | :--- |
 | Tier 0 Principle 1: Submodule boundary and Directed Acyclic Graph ([DAG](#glossary-dag)) ownership (`T0-1`) | Pass | `math-rir` resides in Layer 1 `math-audio` with zero upward dependencies; public signatures remain backward-compatible for `autoeq` and `sotf-capture` |
