@@ -3,7 +3,7 @@
 * **Author:** Pierre F. Aubert
 * **Date:** 2026-12-31
 * **Version:** 1.0
-* **Status:** Reverse-engineered baseline with hardening backlog
+* **Status:** Implemented baseline (hardening landed in 7bfff42); see tasks.md
 * **Track:** `iir-fir` (`math-audio` Tier 1 specification)
 
 ## 1. Problem and specification scope { #scope }
@@ -53,7 +53,7 @@ An offline modeling pipeline excites a target nonlinear system with a phase-sync
 
 ## 3. Functional and performance requirements { #requirements }
 
-* **FR-001:** The library MUST remain at Layer 1 of the dependency graph, depending only on the foundation DSP and IIR/FIR libraries at runtime and gating offline nonlinear optimization, multi-dimensional array, and serialization dependencies behind an explicit optional parameter-identification profile disabled by default.
+* **FR-001:** The library MUST remain at Layer 1 of the dependency graph, depending only on the foundation DSP and IIR/FIR libraries at runtime and gating offline nonlinear optimization, multi-dimensional array, and serialization dependencies behind the non-default `fitting` feature (an explicit optional parameter-identification profile disabled by default).
 * **FR-002:** Every real-time coloration model MUST implement a uniform four-operation processing contract (stream preparation, state reset, in-place interleaved block processing, and zero reported internal sample latency), validating finite positive sample rates, non-zero channel counts, and non-zero maximum block lengths at preparation time, rejecting unprepared, oversized, or length-mismatched buffers without state mutation, and decoding append-only model identifiers `0` through `8` while failing closed on unknown identifiers.
 * **FR-003:** Calibration helpers MUST anchor nominal `0` Volume Unit ([VU](#glossary-vu)) to `-18.0` Decibels Relative to Full Scale ([dBFS](#glossary-dbfs)), sanitize callback input samples into `[-16.0, +16.0]` (mapping non-finite inputs to `0.0`), pass wet coloration outputs through a sample-rate-aware `20 Hz` first-order recursive DC blocker with single-sample non-finite recovery, and bound final outputs within `[-128.0, +128.0]` with subnormal values flushed to `0.0`.
 * **FR-004:** Every block-level real-time callback MUST install a thread-affine hardware FTZ/DAZ guard (statically forbidden from migrating or being shared across threads) once per block so internal recursive biquadratic, state-space, and allpass stages cannot suffer hardware subnormal traps, and every live parameter update callable on a prepared processor MUST execute with zero heap allocations or reallocations.

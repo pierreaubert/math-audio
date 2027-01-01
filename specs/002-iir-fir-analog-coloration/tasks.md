@@ -24,7 +24,36 @@
 ## Phase 3: Oracle cross-validation, benchmarks, and guardrail ratification
 
 - [X] T011 Run `just qa-analog` (including `--features fitting`, `78%` line-coverage ratchet, and all six report examples) plus all `math-qa` Wolfram tests (`wolfram_analog_circuits`, `wolfram_analog_distortion`, `wolfram_analog_effects_edge`, `wolfram_analog_faraday_core`, `wolfram_analog_hammerstein_ad2`, `wolfram_analog_harmonics_ad2`, `wolfram_analog_hermite_adaa2`, `wolfram_analog_hermite_extreme`, `wolfram_analog_jiles_atherton`, `wolfram_analog_window_chirp`, `wolfram_halfband_response`, `wolfram_synchronized_sweep`).
-- [X] T012 Run `cargo test -p math-analog --test performance --release` and `cargo bench -p math-analog --bench harmonics -- --quick` to record `DiodeClipperModel` and `TriodeStageModel` callback speedups, ratify lowered `math-analog` `unwrap_used`/`expect_used` counts in `guardrails/panic-baseline.json` *(baseline file update deferred to coordinator after all waves complete)*, and verify `python3 scripts/release/check_speckit.py` passes from the superproject root.
+- [X] T012 Run `cargo test -p math-analog --test performance --release` and `cargo bench -p math-analog --bench harmonics -- --quick` to record `DiodeClipperModel` and `TriodeStageModel` callback speedups, ratify `math-analog` guardrail counts against `guardrails/panic-baseline.json` as the single source. Baseline ratified in 7bfff42 (guardrails/panic-baseline.json). Verify `python3 scripts/release/check_speckit.py` passes from the superproject root.
+
+---
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by semantically matching each requirement in spec.md section 3 to the baseline gaps in spec.md section 5; Task(s) are derived from the GAP citations on each task line above (a task covers the requirements of the gaps it cites). Phase 3 tasks T011 and T012 verify success criteria directly (T010 is a Phase 2 fix task in this spec): T011 verifies SC-001 and SC-007, and T012 verifies SC-005, SC-006, and SC-008.
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | baseline-compliant (no gap) | — (no gap-driven task; T011 verifies the `fitting` build) |
+| FR-002 | baseline-compliant (no gap) | — (no gap-driven task) |
+| FR-003 | baseline-compliant (no gap) | — (no gap-driven task) |
+| FR-004 | `GAP-ANA-03`, `GAP-ANA-05`, `GAP-ANA-08` | T002, T007, T008, T010 |
+| FR-005 | `GAP-ANA-04` | T003, T008 |
+| FR-006 | `GAP-ANA-03`, `GAP-ANA-06`, `GAP-ANA-08` | T002, T004, T007, T009, T010 |
+| FR-007 | `GAP-ANA-01`, `GAP-ANA-02`, `GAP-ANA-07` | T001, T004, T005, T006, T010 |
+| FR-008 | `GAP-ANA-01`, `GAP-ANA-06` | T001, T004, T005, T009 |
+| FR-009 | `GAP-ANA-07` | T004, T010 |
+| FR-010 | `GAP-ANA-08` | T002, T007, T010 |
+| FR-011 | `GAP-ANA-07` | T004, T010 |
+| FR-012 | baseline-compliant (no gap) | — (no gap-driven task) |
+| SC-001 | `GAP-ANA-01`, `GAP-ANA-06`, `GAP-ANA-07` | T001, T004, T005, T009, T010, T011 |
+| SC-002 | `GAP-ANA-03`, `GAP-ANA-08` | T002, T007, T010 |
+| SC-003 | `GAP-ANA-04` | T003, T008 |
+| SC-004 | `GAP-ANA-01`, `GAP-ANA-02`, `GAP-ANA-07` | T001, T004, T005, T006, T010 |
+| SC-005 | `GAP-ANA-06` | T004, T009, T012 |
+| SC-006 | `GAP-ANA-04` | T003, T008, T012 |
+| SC-007 | baseline-compliant (no gap) | T011 |
+| SC-008 | `GAP-ANA-08` | T002, T007, T010, T012 |
 
 ---
 

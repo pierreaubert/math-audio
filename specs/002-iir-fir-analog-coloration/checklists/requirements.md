@@ -24,13 +24,13 @@
 
 - [x] All eight baseline correctness and performance gaps (`GAP-ANA-01` through `GAP-ANA-08`) discovered during source audit are summarized in domain terms in `spec.md` and mapped to exact file paths, line ranges, and symbols in `contracts/analog-models-and-realtime.md`
 - [x] `plan.md` includes `## 2. Constitution check` auditing Tier 0 Principles `1` through `5`, `math-audio` Principles `1` through `4`, and Rules `MA-1` through `MA-4`
-- [x] `tasks.md` contains `12` unchecked tasks (`<= 15` limit) ordered strictly red-to-green (Phase 1 failing tests `T001`..`T004` before Phase 2 fixes `T005`..`T010` and Phase 3 verification `T011`..`T012`)
+- [x] `tasks.md` contains `12` tasks (`<= 15` limit) ordered strictly red-to-green (Phase 1 failing tests `T001`..`T004` before Phase 2 fixes `T005`..`T010` and Phase 3 verification `T011`..`T012`)
 
 ---
 
 ## Annex A: Notes { #annex-a-notes }
 
-No Rust source, test, benchmark, `Cargo.toml`, `AGENTS.md`, or `.specify/*` file was modified during this reverse-engineering specification pass. All tasks in `tasks.md` remain unchecked (`[ ]`) pending implementation approval.
+No Rust source, test, benchmark, `Cargo.toml`, `AGENTS.md`, or `.specify/*` file was modified during this reverse-engineering specification pass. Implementation landed after the specification pass; all tasks in tasks.md are checked (updated 2027-01-01).
 
 ## Annex B: Glossary and acronyms { #annex-b-glossary }
 
