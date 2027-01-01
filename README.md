@@ -6,7 +6,7 @@
 
 Math-Audio is a Rust workspace of numerical computing libraries for audio processing and acoustic analysis. The crates cover DSP utilities, IIR and FIR filters, optimisation algorithms, analog-style coloration models, test functions, computational geometry, and room-acoustics analysis.
 
-This version is still maintained but will be deleted soon. [Sonium](https://github.com/pierreaubert/sonium) is a large superset that is faster and maintained. Note that Sonium is GPL and not ISC, MIT, or Apache 2.
+As of 2026-12, this workspace is in maintenance: it remains the ISC-licensed reference for the SOTF ecosystem, while new development happens in [Sonium](https://github.com/pierreaubert/sonium), a larger and faster superset. Note that Sonium is GPL and not ISC, MIT, or Apache 2.
 
 ## Install
 
@@ -114,7 +114,7 @@ extraction for audio applications.
   chroma, spectral, tempo, loudness models, CTC inverses,
   filter-response helpers
 - **Binaries**: `wav2csv` (WAV→CSV analysis), `simd-fuzzer` (SIMD
-  validation)
+  validation), `generate-audio-tests` (audio test-signal generation)
 
 ### [`math-analog`](crates/math-analog/README.md) (alpha)
 
@@ -288,9 +288,9 @@ Wolfram Engine cross-validation harness for math-audio.
 math-dsp → math-iir-fir
 math-rir → math-iir-fir
 math-optimisation → math-test-functions
-math-analog → math-dsp
+math-analog → math-dsp, math-iir-fir (+ math-optimisation under the non-default `fitting` feature)
 math-autodiff → math-dsp, math-iir-fir
-math-qa → math-dsp, math-iir-fir, math-rir, math-test-functions
+math-qa ⇢ (dev-dependencies only) all other nine workspace crates
 ```
 
 ## Annex B: Glossary and acronyms
