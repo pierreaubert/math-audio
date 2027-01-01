@@ -24,7 +24,29 @@
 ## Phase 3: Coverage, benchmark, and guardrail verification gates
 
 - [X] T011 Add unit tests covering `bin/benchmark_convergence`, `bin/benchmark_constrained`, `bin/run_de` helper logic and uncovered `continuous_area` / `surrogate` branches, and raise `qa_cov_optimisation` in `Justfile` from `"62"` to `"75"` (`GAP-005-09`, verified `76.44%` line coverage via `cargo llvm-cov --fail-under-lines 75`).
-- [X] T012 Run `just qa-optimisation`, `just qa-mathqa`, `python3 scripts/guardrails/panic_ratchet.py . --update`, and `python3 ../scripts/release/check_speckit.py`, verifying zero test/clippy warnings, non-regressing Criterion throughput (`de_bench`, `cmaes_bench`), and strictly reduced `math-optimisation` counts in `guardrails/panic-baseline.json` (`panic` 0, `unwrap_used` 8, `expect_used` 169, `indexing_slicing` 1747).
+- [X] T012 Run `just qa-optimisation`, `just qa-mathqa`, `python3 scripts/guardrails/panic_ratchet.py . --update`, and `python3 ../scripts/release/check_speckit.py`, verifying zero test/clippy warnings, non-regressing Criterion throughput (`de_bench`, `cmaes_bench`), and strictly reduced `math-optimisation` counts in `guardrails/panic-baseline.json` (the single source for the `panic`, `unwrap_used`, `expect_used`, and `indexing_slicing` counts).
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by matching each requirement in [spec.md](spec.md) sections 3 and 4 to the baseline gaps in spec.md section 5 (`GAP-005-01`..`GAP-005-09`, as defined in [plan.md](plan.md) and the contract gap table). Task(s) are derived from the `GAP-005-*` citations already present on each task line above, so a task covers the requirements of the gaps it cites. Phase 3 tasks verify measurable outcomes rather than fixing a single gap: `T011` (coverage ratchet) verifies `SC-005`, and `T012` (the `just qa-optimisation`, `just qa-mathqa`, panic-ratchet, and `check_speckit.py` gate run) verifies `SC-001`..`SC-005` and is listed on those rows on that basis.
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | GAP-005-01, GAP-005-04, GAP-005-05, GAP-005-06, GAP-005-08 | T001, T002, T003, T004, T005, T007, T009 |
+| FR-002 | GAP-005-03, GAP-005-05, GAP-005-06, GAP-005-08 | T001, T002, T004, T006, T007, T009 |
+| FR-003 | GAP-005-01, GAP-005-03, GAP-005-05, GAP-005-06, GAP-005-07 | T001, T002, T004, T005, T006, T007, T008 |
+| FR-004 | GAP-005-02, GAP-005-03, GAP-005-05, GAP-005-07, GAP-005-08 | T001, T002, T003, T004, T005, T006, T007, T008, T009 |
+| FR-005 | GAP-005-02, GAP-005-04, GAP-005-05, GAP-005-09 | T001, T002, T003, T004, T005, T007, T010, T011 |
+| FR-006 | baseline-compliant (no gap) | T003 (seeded sequential-vs-parallel parity test; no remediation task) |
+| FR-007 | baseline-compliant (no gap) | None (checkpoint continuation was already compliant in the baseline; no remediation task) |
+| FR-008 | GAP-005-09 | T003, T010, T011 |
+| FR-009 | GAP-005-01, GAP-005-06, GAP-005-07, GAP-005-09 | T001, T002, T003, T004, T005, T007, T008, T010, T011 |
+| FR-010 | GAP-005-09 | T003, T010, T011 |
+| SC-001 | GAP-005-01, GAP-005-03, GAP-005-05, GAP-005-06, GAP-005-07 | T001, T002, T004, T005, T006, T007, T008, T012 (Phase 3 gate) |
+| SC-002 | GAP-005-01, GAP-005-02, GAP-005-03, GAP-005-04, GAP-005-05, GAP-005-06, GAP-005-07, GAP-005-08, GAP-005-09 | T001, T002, T003, T004, T005, T006, T007, T008, T009, T010, T011, T012 (Phase 3 gate) |
+| SC-003 | baseline-compliant (no gap) | T003 (seeded replay parity test), T012 (Phase 3 gate) |
+| SC-004 | baseline-compliant (no gap) | T012 (`just qa-mathqa` CAS oracle gate; no remediation task) |
+| SC-005 | GAP-005-09 | T003, T010, T011 (coverage ratchet), T012 (panic-ratchet gate) |
 
 ---
 

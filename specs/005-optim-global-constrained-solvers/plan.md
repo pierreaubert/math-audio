@@ -17,6 +17,8 @@
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 | Rule / Principle | Status | Assessment and required action |
 | :--- | :---: | :--- |
 | Tier 0 Principle 1: Submodule boundary and Directed Acyclic Graph ([DAG](#glossary-dag)) ownership (`T0-1`, `SK-1`, `SK-2`) | Pass | `math-optimisation` remains strictly inside Layer 1 (`math-audio`). Additive fields (`LMConfig::maxeval`, `try_solve`, `try_build`) preserve downstream `autoeq` compatibility; any breaking signature change requires a prior Tier 0 `contract` spec |
