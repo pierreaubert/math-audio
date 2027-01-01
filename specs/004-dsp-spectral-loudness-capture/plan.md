@@ -15,6 +15,8 @@ Code audit across `analysis/`, `response.rs`, `stft/`, `rtpghi/`, `tonal_transie
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 Compliance of the `004-dsp-spectral-loudness-capture` baseline and planned changes against Tier 0 (`all_of_sotf/.specify/memory/constitution.md` v1.0.0) and Tier 1 (`math-audio/.specify/memory/constitution.md` v1.0.0) governance is recorded below.
 
 | Governance rule | Baseline status | Audit evidence and remediation plan |

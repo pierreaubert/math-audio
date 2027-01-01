@@ -28,9 +28,32 @@ All Phase 1 tasks add failing tests reproducing `GAP-004-01` through `GAP-004-06
 
 - [X] T010 Run all `math-dsp`-owned Wolfram golden tests in `crates/math-qa` (`wolfram_fft_peak`, `wolfram_third_octave_spl`, `wolfram_third_octave_partition`, `wolfram_waterfall_spots`, `wolfram_morlet_spots`, `wolfram_windowed_fr`, `wolfram_smooth_response`, `wolfram_average_response`, `wolfram_group_delay`, `wolfram_clarity_spectrum`, `wolfram_tukey_window`, `wolfram_iso226_contours`, `wolfram_bark_inverse`, `wolfram_zwicker_sharpness`, `wolfram_geometric_mean`, `wolfram_capture_tdoa`, `wolfram_capture_array`, and all `wolfram_dsp_*` spectral/loudness/psychoacoustic tests) and verify zero allowance drift against `crates/math-qa/validation-manifest.toml`.
 - [X] T011 Run Criterion benchmark suites `cargo bench -p math-dsp --bench audit_hot_paths`, `cargo bench -p math-dsp --bench welch_spectrum`, and `cargo bench -p math-dsp --bench audio_features` to confirm throughput gains on `welch_into_48k_4096`, `stft_identity`, `tonal_separation`, and `capture_resampling`.
-- [X] T012 Execute `just qa-dsp` (`cargo fmt --check`, `cargo clippy -p math-dsp --all-targets -- -D warnings`, release unit/integration/doc tests, `simd-fuzzer`, `wav2csv`, Criterion `--quick`, and `82%` `cargo llvm-cov` line-coverage gate) and lock reduced `math-dsp` counts in `guardrails/panic-baseline.json` via `scripts/guardrails/panic_ratchet.py . --update` (`expect_used` 16, `indexing_slicing` 3157, `unwrap_used` 35, `panic` 0).
+- [X] T012 Execute `just qa-dsp` (`cargo fmt --check`, `cargo clippy -p math-dsp --all-targets -- -D warnings`, release unit/integration/doc tests, `simd-fuzzer`, `wav2csv`, Criterion `--quick`, and `82%` `cargo llvm-cov` line-coverage gate) and verify `math-dsp` counts against `guardrails/panic-baseline.json` (single source for `unwrap_used`/`expect_used`/`indexing_slicing`/`panic` counts) via `scripts/guardrails/panic_ratchet.py`. Baseline ratified in 7bfff42 (guardrails/panic-baseline.json).
 
 ---
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by semantically matching each requirement in spec.md section 3 and section 4 to the baseline gaps in spec.md section 5 (`GAP-004-01` through `GAP-004-06`). Task(s) are derived from the gap citations already present on each task line above (a task covers the requirements of the gaps it cites). Phase 3 tasks `T010` through `T012` verify the measurable outcomes; the outcome rows below mark the plausibly verifying Phase 3 task as Phase 3 verification (`T010` covers the Wolfram golden accuracy outcome, `T011` covers the throughput outcome, and `T012` covers the allocation, panic-elimination, coverage, and panic-ratchet outcomes by re-running those suites).
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | GAP-004-06 | T002, T004, T008, T009 |
+| FR-002 | GAP-004-06 | T002, T004, T008, T009 |
+| FR-003 | GAP-004-01 | T001, T005 |
+| FR-004 | GAP-004-05 | T001, T005, T009 |
+| FR-005 | GAP-004-03 | T003, T004, T007 |
+| FR-006 | GAP-004-03, GAP-004-06 | T002, T003, T004, T007, T008, T009 |
+| FR-007 | GAP-004-02 | T002, T006 |
+| FR-008 | GAP-004-02 | T002, T006 |
+| FR-009 | GAP-004-04, GAP-004-06 | T002, T003, T004, T008, T009 |
+| FR-010 | GAP-004-04 | T002, T003, T004, T008, T009 |
+| FR-011 | GAP-004-03, GAP-004-04, GAP-004-05, GAP-004-06 | T001, T002, T003, T004, T005, T007, T008, T009 |
+| SC-001 | GAP-004-01, GAP-004-05, GAP-004-06 | T001, T004, T005, T009, T012 (Phase 3 verification) |
+| SC-002 | GAP-004-02, GAP-004-03, GAP-004-04, GAP-004-06 | T002, T003, T004, T006, T007, T008, T009, T010 (Phase 3 verification) |
+| SC-003 | GAP-004-01, GAP-004-02, GAP-004-03, GAP-004-04 | T001, T002, T003, T004, T005, T006, T007, T008, T009, T012 (Phase 3 verification) |
+| SC-004 | GAP-004-01, GAP-004-05, GAP-004-06 | T001, T002, T004, T005, T008, T009, T011 (Phase 3 verification) |
+| SC-005 | baseline-compliant (no gap) | T012 (Phase 3 verification) |
 
 ## Annex A: Sizing compliance { #annex-a-sizing }
 
