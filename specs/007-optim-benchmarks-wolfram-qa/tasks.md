@@ -24,9 +24,32 @@
 ## Phase 3: Benchmarks, record verification, and guardrail gates
 
 - [X] T011 Run `just qa-test-functions` (including `--features plotly` clippy/build, `90%` `llvm-cov` line ratchet, and `eval` Criterion quick benchmarks) and verify zero `unwrap_used`, `expect_used`, and `panic` hits in `math-test-functions`.
-- [X] T012 Run `just qa-mathqa`, `just qa-mathqa-smoke`, `just qa-mathqa-deep`, `python3 scripts/guardrails/panic_ratchet.py . --update`, and `python3 ../scripts/release/check_speckit.py`, verifying `verify-qa-results` passes across 100% of manifest cases, `90%` `math-qa` line coverage holds, and `guardrails/panic-baseline.json` ratchets downward *(note: `panic_ratchet.py . --update` deferred to coordinator per Wave 4 boundary)*.
+- [X] T012 Run `just qa-mathqa`, `just qa-mathqa-smoke`, `just qa-mathqa-deep`, `python3 scripts/guardrails/panic_ratchet.py . --update`, and `python3 ../scripts/release/check_speckit.py`, verifying `verify-qa-results` passes across 100% of manifest cases, `90%` `math-qa` line coverage holds, and `guardrails/panic-baseline.json` ratchets downward. Baseline ratified in 7bfff42 (guardrails/panic-baseline.json).
 
 ---
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by matching each requirement in spec.md section 3 to the baseline gaps in spec.md section 5 (`GAP-007-01` through `GAP-007-06`, in listed order). Task(s) are derived from the `GAP-007-*` citations already present on each task line above, so a task covers the requirements of the gaps it cites. Phase 3 tasks T011 and T012 carry no gap citations: they are verification gates, and each success criterion row names the Phase 3 task(s) that plausibly verify it.
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | GAP-007-02 | T001, T002, T004, T005, T008 |
+| FR-002 | GAP-007-02 | T001, T002, T004, T005, T008 |
+| FR-003 | GAP-007-02 | T001, T002, T004, T005, T008 |
+| FR-004 | GAP-007-01 | T001, T004, T005 |
+| FR-005 | GAP-007-03 | T006 |
+| FR-006 | GAP-007-04 | T003, T008 |
+| FR-007 | GAP-007-04 | T003, T008 |
+| FR-008 | GAP-007-05 | T003, T007 |
+| FR-009 | GAP-007-05 | T003, T007 |
+| FR-010 | GAP-007-04 | T003, T008 |
+| FR-011 | GAP-007-06 | T009, T010 |
+| SC-001 | GAP-007-02 | T001, T002, T004, T005, T008; verified by T011, T012 |
+| SC-002 | GAP-007-01 | T001, T004, T005; verified by T011 |
+| SC-003 | GAP-007-04, GAP-007-05 | T003, T007, T008; verified by T012 |
+| SC-004 | GAP-007-02, GAP-007-03 | T001, T002, T004, T005, T006, T008; verified by T011 |
+| SC-005 | GAP-007-03, GAP-007-05 | T003, T006, T007; verified by T011, T012 |
 
 ## Annex A: Sizing compliance { #annex-a-sizing }
 

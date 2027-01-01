@@ -19,10 +19,12 @@
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 | Rule / Principle | Status | Assessment and required action |
 | :--- | :---: | :--- |
 | Tier 0 Principle 1: Submodule boundary and Directed Acyclic Graph ([DAG](#glossary-dag)) ownership (`T0-1`, `SK-1`, `SK-2`) | Pass | `math-test-functions` has zero workspace dependencies and `math-qa` depends on workspace crates exclusively in `[dev-dependencies]`. Additive fields/functions preserve downstream `math-optimisation` compatibility |
-| Tier 0 Principle 2: Real-time audio callback safety (`T0-3`, `SK-6`) | Pass | Benchmark functions evaluate with zero heap allocations on stack scalars; `math-qa` is an offline test harness never linked into audio callbacks |
+| Tier 0 Principle 2: Real-time audio callback safety (`T0-3`, `SK-6`) | Pass (N/A: no real-time sample loop in scope) | Benchmark functions evaluate with zero heap allocations on stack scalars; `math-qa` is an offline test harness never linked into audio callbacks |
 | Tier 0 Principle 3: Defense-in-depth security boundaries | Pass | `math-qa` golden and manifest parsers fail closed on missing files, malformed JSON/TOML, mismatched SHA-256 allowance digests, and unverified self-reported `pass: true` logs |
 | Tier 0 Principle 4: Reproducible pins and standalone builds (`T0-2`) | Pass | Hermetic `wolfram/goldens/*.json` allow `math-audio` to build and pass `just qa` offline without `WOLFRAMSCRIPT` installed |
 | Tier 0 Principle 5: Red-to-green verification and TokenSave navigation (`T0-4`, `SK-7`) | Pass | Audited with TokenSave tools; `tasks.md` orders failing arity, metadata, manifest-contract, and tolerance-roundtrip tests in Phase 1 before Phase 2 implementation |
