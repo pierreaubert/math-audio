@@ -176,20 +176,29 @@ impl CommonClockResampler {
             let lo = &self.table[phase * RESAMPLE_TAPS..(phase + 1) * RESAMPLE_TAPS];
             let hi = &self.table[(phase + 1) * RESAMPLE_TAPS..(phase + 2) * RESAMPLE_TAPS];
             let start = base - center;
-            let mut sum = 0.0;
-            if start >= 0 && start + RESAMPLE_TAPS as i64 <= input_len_i64 {
+            let sum = if start >= 0 && start + RESAMPLE_TAPS as i64 <= input_len_i64 {
                 let slice = &input[start as usize..start as usize + RESAMPLE_TAPS];
+                let mut dot_lo = 0.0_f64;
+                let mut dot_hi = 0.0_f64;
                 for ((&x, &l), &h) in slice.iter().zip(lo.iter()).zip(hi.iter()) {
-                    sum += (l * one_minus_mix + h * mix) * f64::from(x);
+                    let xf = f64::from(x);
+                    dot_lo += l * xf;
+                    dot_hi += h * xf;
                 }
+                dot_lo * one_minus_mix + dot_hi * mix
             } else {
+                let mut dot_lo = 0.0_f64;
+                let mut dot_hi = 0.0_f64;
                 for (tap, (&l, &h)) in lo.iter().zip(hi.iter()).enumerate() {
                     let idx = start + tap as i64;
                     if idx >= 0 && idx < input_len_i64 {
-                        sum += (l * one_minus_mix + h * mix) * f64::from(input[idx as usize]);
+                        let xf = f64::from(input[idx as usize]);
+                        dot_lo += l * xf;
+                        dot_hi += h * xf;
                     }
                 }
-            }
+                dot_lo * one_minus_mix + dot_hi * mix
+            };
             *sample = sum as f32;
         }
         Some(())

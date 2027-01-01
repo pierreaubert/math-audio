@@ -21,8 +21,8 @@ pub(super) fn rand_f32_vec(rng: &mut StdRng, len: usize, range: f32) -> Vec<f32>
 pub(super) fn rand_size(rng: &mut StdRng) -> usize {
     // Mix of aligned and unaligned sizes, small and large
     let choices = [
-        1, 2, 3, 4, 5, 7, 8, 9, 13, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
-        257, 511, 512, 513, 1023, 1024, 1025, 2048, 4096,
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 13, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
+        257, 511, 512, 513, 1023, 1024, 1025, 2048, 4096, 4097,
     ];
     choices[rng.random_range(0..choices.len())]
 }

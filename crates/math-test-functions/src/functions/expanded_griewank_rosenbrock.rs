@@ -7,8 +7,11 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (1, 1, ..., 1)
 /// Bounds: x_i in [-5, 5]
 pub fn expanded_griewank_rosenbrock(x: &Array1<f64>) -> f64 {
-    let mut sum = 0.0;
     let n = x.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
 
     for i in 0..n {
         let xi = x[i];
@@ -31,7 +34,7 @@ mod tests {
 
     #[test]
     fn test_expanded_griewank_rosenbrock_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -41,7 +44,7 @@ mod tests {
             .expect("Function expanded_griewank_rosenbrock should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

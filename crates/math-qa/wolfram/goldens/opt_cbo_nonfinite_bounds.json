@@ -1,1 +1,1 @@
-{"schema_version":1,"case":"math-qa.opt-cbo-nonfinite-bounds.v1","case1_fun":2.250000000000000,"case1_x":[3.500000000000000,-4.300000000000000],"case2_fun":0.1260250000000000,"case2_x":[1.000000000000000,2.700000000000000],"case3_fun":0,"case3_x":[3.000000000000000e-9,700000.0000000000],"overflow_half":1.00000000000000e308,"span_overflows":true}
+{"case":"math-qa.opt-cbo-nonfinite-bounds.v1","case1_fun":2.25,"case1_x":[3.5,-4.3],"case2_fun":0.126025,"case2_x":[1.0,2.7],"case3_fun":0,"case3_x":[3e-9,700000.0],"overflow_half":1e+308,"schema_version":1,"span_overflows":true}

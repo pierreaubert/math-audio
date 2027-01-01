@@ -2,7 +2,7 @@
 
 // Rust guideline compliant 2026-02-21
 use super::{Biquad, BiquadFilterType, WarpedBiquad};
-use crate::traits::{FilterFloat, lit};
+use crate::traits::{FilterFloat, lit, sanitize_sample};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(bound = "")]
@@ -36,6 +36,50 @@ impl<T: FilterFloat> PhysicalState<T> {
         }
     }
 
+    /// Closed-form 2x2 inverse of [`from_history`](Self::from_history) that
+    /// reconstructs an observationally equivalent legacy allpass state tuple
+    /// `[ap_x1_s, ap_x2_s, s_y1, s_y2]` on demand for `update_params` and
+    /// backward-compatible serialization.
+    pub(super) fn to_history(&self, lambda: T) -> [T; 4] {
+        let zero = T::zero();
+        let [z1, z2] = self.z;
+        if z1 == zero && z2 == zero {
+            return [zero, zero, zero, zero];
+        }
+        let [b0, b1, b2, a1, a2] = self.c;
+        let l = lambda;
+        let two: T = lit(2.0);
+        let fac = (T::one() - l) * (T::one() + l);
+        let c2 = (l * l).mul_add(b0, l.mul_add(b1, b2)) / fac;
+        let d2 = l.mul_add(l, l.mul_add(a1, a2)) / fac;
+        let c1 = b1 + two * l * b0 + l * c2;
+        let d1 = a1 + two * l + l * d2;
+        let rhs2 = (z2 + l * z1) / fac;
+        let eps = T::epsilon() * lit(100.0);
+
+        let out = if d2.abs() >= c2.abs() && d2.abs() > eps {
+            let s_y1 = -rhs2 / d2;
+            let s_y2 = -(z1 + d1 * s_y1) / d2;
+            [zero, zero, s_y1, s_y2]
+        } else if c2.abs() > eps {
+            let ap_x1_s = rhs2 / c2;
+            let ap_x2_s = (z1 - c1 * ap_x1_s) / c2;
+            [ap_x1_s, ap_x2_s, zero, zero]
+        } else if d1.abs() >= c1.abs() && d1.abs() > eps {
+            [zero, zero, -z1 / d1, zero]
+        } else if c1.abs() > eps {
+            [z1 / c1, zero, zero, zero]
+        } else {
+            [zero, zero, zero, zero]
+        };
+
+        if out.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            [zero, zero, zero, zero]
+        }
+    }
+
     #[inline]
     pub(super) fn process(&mut self, x: T) -> T {
         let [b0, b1, b2, a1, a2] = self.c;
@@ -51,6 +95,31 @@ impl<T: FilterFloat> PhysicalState<T> {
         self.z[0] = b1 * x - a1 * y + self.z[1];
         self.z[1] = b2 * x - a2 * y;
         y
+    }
+
+    pub(super) fn process_block(&mut self, samples: &mut [T]) {
+        let [b0, b1, b2, a1, a2] = self.c;
+        let mut z0 = self.z[0];
+        let mut z1 = self.z[1];
+        if let Some(k) = self.peak_residual_gain {
+            for sample in samples.iter_mut() {
+                let x = sanitize_sample(*sample);
+                let residual = k * x + z0;
+                z0 = -a1 * residual + z1;
+                z1 = -k * x - a2 * residual;
+                *sample = x + residual;
+            }
+        } else {
+            for sample in samples.iter_mut() {
+                let x = sanitize_sample(*sample);
+                let y = b0 * x + z0;
+                z0 = b1 * x - a1 * y + z1;
+                z1 = b2 * x - a2 * y;
+                *sample = y;
+            }
+        }
+        self.z[0] = z0;
+        self.z[1] = z1;
     }
 }
 

@@ -98,3 +98,40 @@ pub(super) fn scalar_flush_denormals(samples: &mut [f32]) {
         }
     }
 }
+
+pub(super) fn scalar_flush_denormals_complex(samples: &mut [Complex<f32>]) {
+    const DENORM_THRESHOLD: f32 = f32::MIN_POSITIVE;
+    for sample in samples.iter_mut() {
+        if sample.re.abs() < DENORM_THRESHOLD {
+            sample.re = 0.0;
+        }
+        if sample.im.abs() < DENORM_THRESHOLD {
+            sample.im = 0.0;
+        }
+    }
+}
+
+pub(super) fn scalar_scale_inplace(data: &mut [f32], scale: f32) {
+    for sample in data.iter_mut() {
+        *sample *= scale;
+    }
+}
+
+pub(super) fn scalar_interleave_stereo(left: &[f32], right: &[f32], output: &mut [f32]) {
+    for i in 0..left.len() {
+        output[i * 2] = left[i];
+        output[i * 2 + 1] = right[i];
+    }
+}
+
+pub(super) fn scalar_softclip(input: &[f32], output: &mut [f32]) {
+    for (x, y) in input.iter().zip(output.iter_mut()) {
+        *y = *x / (1.0 + x.abs());
+    }
+}
+
+pub(super) fn scalar_hardclip(input: &[f32], output: &mut [f32]) {
+    for (x, y) in input.iter().zip(output.iter_mut()) {
+        *y = x.clamp(-1.0, 1.0);
+    }
+}

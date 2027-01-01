@@ -77,14 +77,20 @@ impl OptimizationRecorder {
 
     /// Record a single function evaluation
     pub fn record_evaluation(&self, x: &Array1<f64>, f_value: f64) {
-        let mut eval_counter_guard = self.eval_counter.lock().unwrap();
+        let mut eval_counter_guard = self
+            .eval_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *eval_counter_guard += 1;
         let eval_id = *eval_counter_guard;
 
         drop(eval_counter_guard);
 
         // Update best value
-        let mut best_guard = self.best_value.lock().unwrap();
+        let mut best_guard = self
+            .best_value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let is_improvement = match *best_guard {
             Some(best) => f_value < best,
             None => true,
@@ -99,8 +105,14 @@ impl OptimizationRecorder {
         drop(best_guard);
 
         // Record the evaluation
-        let mut records_guard = self.records.lock().unwrap();
-        let current_gen = *self.current_generation.lock().unwrap();
+        let mut records_guard = self
+            .records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current_gen = *self
+            .current_generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         records_guard.push(EvaluationRecord {
             eval_id,
             generation: current_gen,
@@ -117,7 +129,10 @@ impl OptimizationRecorder {
             drop(records_guard);
 
             // Save block in background
-            let mut block_counter = self.block_counter.lock().unwrap();
+            let mut block_counter = self
+                .block_counter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *block_counter += 1;
             let block_id = *block_counter;
             drop(block_counter);
@@ -133,7 +148,10 @@ impl OptimizationRecorder {
 
     /// Set the current generation number
     pub fn set_generation(&self, generation: usize) {
-        *self.current_generation.lock().unwrap() = generation;
+        *self
+            .current_generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = generation;
     }
 
     /// Create a callback function that updates generation number
@@ -141,7 +159,9 @@ impl OptimizationRecorder {
         let current_generation = self.current_generation.clone();
 
         Box::new(move |intermediate: &DEIntermediate| -> CallbackAction {
-            *current_generation.lock().unwrap() = intermediate.iter;
+            *current_generation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = intermediate.iter;
             CallbackAction::Continue
         })
     }
@@ -193,13 +213,19 @@ impl OptimizationRecorder {
     /// Save any remaining records and finalize
     pub fn finalize(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         // Save any remaining records
-        let mut records_guard = self.records.lock().unwrap();
+        let mut records_guard = self
+            .records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !records_guard.is_empty() {
             let records_to_save = records_guard.clone();
             records_guard.clear();
             drop(records_guard);
 
-            let mut block_counter = self.block_counter.lock().unwrap();
+            let mut block_counter = self
+                .block_counter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *block_counter += 1;
             let block_id = *block_counter;
             drop(block_counter);
@@ -213,7 +239,10 @@ impl OptimizationRecorder {
         self.save_summary(&[])?;
 
         // Return all saved CSV files
-        let total_blocks = *self.block_counter.lock().unwrap();
+        let total_blocks = *self
+            .block_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut saved_files = Vec::new();
         for block_id in 1..=total_blocks {
             saved_files.push(format!(
@@ -230,9 +259,18 @@ impl OptimizationRecorder {
         let summary_filename = format!("{}/{}_summary.txt", self.output_dir, self.function_name);
         let mut file = File::create(&summary_filename)?;
 
-        let total_evaluations = *self.eval_counter.lock().unwrap();
-        let total_blocks = *self.block_counter.lock().unwrap();
-        let best_value = *self.best_value.lock().unwrap();
+        let total_evaluations = *self
+            .eval_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total_blocks = *self
+            .block_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let best_value = *self
+            .best_value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         writeln!(file, "Function: {}", self.function_name)?;
         writeln!(file, "Total evaluations: {}", total_evaluations)?;
@@ -250,9 +288,18 @@ impl OptimizationRecorder {
 
     /// Get evaluation statistics
     pub fn get_stats(&self) -> (usize, Option<f64>, usize) {
-        let total_evals = *self.eval_counter.lock().unwrap();
-        let best_value = *self.best_value.lock().unwrap();
-        let total_blocks = *self.block_counter.lock().unwrap();
+        let total_evals = *self
+            .eval_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let best_value = *self
+            .best_value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total_blocks = *self
+            .block_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (total_evals, best_value, total_blocks)
     }
 
@@ -276,7 +323,10 @@ impl OptimizationRecorder {
     /// Test-only method: Get evaluation records converted to legacy format
     #[cfg(test)]
     pub fn get_test_records(&self) -> Vec<OptimizationRecord> {
-        let records_guard = self.records.lock().unwrap();
+        let records_guard = self
+            .records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         records_guard
             .iter()
             .map(|eval_record| {
@@ -293,23 +343,45 @@ impl OptimizationRecorder {
 
     /// Get the number of evaluations recorded
     pub fn num_iterations(&self) -> usize {
-        *self.eval_counter.lock().unwrap()
+        *self
+            .eval_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Clear all recorded evaluations
     pub fn clear(&self) {
-        self.records.lock().unwrap().clear();
-        *self.best_value.lock().unwrap() = None;
-        *self.eval_counter.lock().unwrap() = 0;
-        *self.current_generation.lock().unwrap() = 0;
-        *self.block_counter.lock().unwrap() = 0;
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        *self
+            .best_value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .eval_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+        *self
+            .current_generation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+        *self
+            .block_counter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
     }
 
     /// Get the final best solution if any evaluations were recorded
     pub fn get_best_solution(&self) -> Option<(Vec<f64>, f64)> {
         // Since we don't keep all records in memory, we can't return the exact solution
         // This would need to be reconstructed from the CSV files if needed
-        (*self.best_value.lock().unwrap()).map(|best_val| (Vec::new(), best_val))
+        (*self
+            .best_value
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+        .map(|best_val| (Vec::new(), best_val))
     }
 }
 

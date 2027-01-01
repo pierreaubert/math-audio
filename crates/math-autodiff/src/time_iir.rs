@@ -15,6 +15,7 @@
 //!   associative prefix scan for time-varying 1st-order affine recurrences
 //!   $s[n] = a[n] s[n-1] + b[n]$ (envelope followers, dynamic EQs, phasers).
 
+use crate::error::AutodiffError;
 use crate::module::Scalar;
 
 /// Normalized biquad coefficients (`a0 = 1`):
@@ -25,6 +26,17 @@ pub struct BiquadCoeffs<T: Scalar> {
     pub b: [T; 3],
     /// Feedback coefficients `[a1, a2]` (with implicit `a0 = 1`).
     pub a: [T; 2],
+}
+
+/// Scalar gradients returned by [`biquad_backward_tdf2_into`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BiquadParamGrads<T: Scalar> {
+    /// Gradient w.r.t. `[b0, b1, b2]`.
+    pub grad_b: [T; 3],
+    /// Gradient w.r.t. `[a1, a2]`.
+    pub grad_a: [T; 2],
+    /// Gradient w.r.t. initial state `[s1_init, s2_init]`.
+    pub grad_init_state: [T; 2],
 }
 
 /// Exact reverse-mode gradients for a single TDF-II biquad section.
@@ -40,6 +52,41 @@ pub struct BiquadGrads<T: Scalar> {
     pub grad_init_state: [T; 2],
 }
 
+/// Zero-allocation forward pass of a Transposed Direct Form II biquad filter.
+///
+/// Writes `y_out` in place and returns `final_state`.
+///
+/// # Errors
+///
+/// Returns an error if `y_out.len() != x.len()`.
+pub fn biquad_forward_tdf2_into<T: Scalar>(
+    x: &[T],
+    coeffs: BiquadCoeffs<T>,
+    init_state: [T; 2],
+    y_out: &mut [T],
+) -> Result<[T; 2], AutodiffError> {
+    if y_out.len() != x.len() {
+        return Err(AutodiffError::Message(format!(
+            "biquad_forward_tdf2_into: x/y_out length mismatch ({} vs {})",
+            x.len(),
+            y_out.len()
+        )));
+    }
+    let mut s1 = init_state[0];
+    let mut s2 = init_state[1];
+    let [b0, b1, b2] = coeffs.b;
+    let [a1, a2] = coeffs.a;
+
+    for (&xn, slot) in x.iter().zip(y_out.iter_mut()) {
+        let yn = b0 * xn + s1;
+        s1 = b1 * xn - a1 * yn + s2;
+        s2 = b2 * xn - a2 * yn;
+        *slot = yn;
+    }
+
+    Ok([s1, s2])
+}
+
 /// Forward pass of a Transposed Direct Form II biquad filter.
 ///
 /// Returns `(y, final_state)`.
@@ -49,20 +96,88 @@ pub fn biquad_forward_tdf2<T: Scalar>(
     coeffs: BiquadCoeffs<T>,
     init_state: [T; 2],
 ) -> (Vec<T>, [T; 2]) {
-    let mut y = Vec::with_capacity(x.len());
-    let mut s1 = init_state[0];
-    let mut s2 = init_state[1];
-    let [b0, b1, b2] = coeffs.b;
-    let [a1, a2] = coeffs.a;
+    let mut y = vec![T::zero(); x.len()];
+    let state = biquad_forward_tdf2_into(x, coeffs, init_state, &mut y).unwrap_or(init_state);
+    (y, state)
+}
 
-    for &xn in x {
-        let yn = b0 * xn + s1;
-        s1 = b1 * xn - a1 * yn + s2;
-        s2 = b2 * xn - a2 * yn;
-        y.push(yn);
+/// Zero-allocation exact reverse-mode adjoint of [`biquad_forward_tdf2`].
+///
+/// Writes `grad_x_out` in place and returns tap and initial-state gradients.
+///
+/// # Errors
+///
+/// Returns an error if `x`, `y`, `grad_y`, and `grad_x_out` lengths do not all match.
+pub fn biquad_backward_tdf2_into<T: Scalar>(
+    x: &[T],
+    y: &[T],
+    grad_y: &[T],
+    coeffs: BiquadCoeffs<T>,
+    grad_final_state: [T; 2],
+    grad_x_out: &mut [T],
+) -> Result<BiquadParamGrads<T>, AutodiffError> {
+    let n = x.len();
+    if n != y.len() || n != grad_y.len() || n != grad_x_out.len() {
+        return Err(AutodiffError::Message(format!(
+            "biquad_backward_tdf2_into: length mismatch (x={n}, y={}, grad_y={}, grad_x_out={})",
+            y.len(),
+            grad_y.len(),
+            grad_x_out.len()
+        )));
     }
 
-    (y, [s1, s2])
+    let mut grad_b = [T::zero(); 3];
+    let mut grad_a = [T::zero(); 2];
+
+    let [b0, b1, b2] = coeffs.b;
+    let [a1, a2] = coeffs.a;
+    let mut lam1 = grad_final_state[0];
+    let mut lam2 = grad_final_state[1];
+
+    for i in (0..n).rev() {
+        let xi = x[i];
+        let yi = y[i];
+        let y_bar = grad_y[i] - a1 * lam1 - a2 * lam2;
+
+        grad_x_out[i] = b0 * y_bar + b1 * lam1 + b2 * lam2;
+        grad_b[0] += y_bar * xi;
+        grad_b[1] += lam1 * xi;
+        grad_b[2] += lam2 * xi;
+        grad_a[0] -= lam1 * yi;
+        grad_a[1] -= lam2 * yi;
+
+        let next_lam2 = lam1;
+        lam1 = y_bar;
+        lam2 = next_lam2;
+    }
+
+    Ok(BiquadParamGrads {
+        grad_b,
+        grad_a,
+        grad_init_state: [lam1, lam2],
+    })
+}
+
+/// Fallible allocating exact reverse-mode adjoint of [`biquad_forward_tdf2`].
+///
+/// # Errors
+///
+/// Returns an error if `x.len() != y.len()` or `x.len() != grad_y.len()`.
+pub fn try_biquad_backward_tdf2<T: Scalar>(
+    x: &[T],
+    y: &[T],
+    grad_y: &[T],
+    coeffs: BiquadCoeffs<T>,
+    grad_final_state: [T; 2],
+) -> Result<BiquadGrads<T>, AutodiffError> {
+    let mut grad_x = vec![T::zero(); x.len()];
+    let p = biquad_backward_tdf2_into(x, y, grad_y, coeffs, grad_final_state, &mut grad_x)?;
+    Ok(BiquadGrads {
+        grad_x,
+        grad_b: p.grad_b,
+        grad_a: p.grad_a,
+        grad_init_state: p.grad_init_state,
+    })
 }
 
 /// Exact reverse-mode adjoint of [`biquad_forward_tdf2`].
@@ -92,40 +207,52 @@ pub fn biquad_backward_tdf2<T: Scalar>(
         grad_y.len(),
         "biquad_backward_tdf2: x/grad_y length mismatch"
     );
-
-    let n = x.len();
-    let mut grad_x = vec![T::zero(); n];
-    let mut grad_b = [T::zero(); 3];
-    let mut grad_a = [T::zero(); 2];
-
-    let [b0, b1, b2] = coeffs.b;
-    let [a1, a2] = coeffs.a;
-    let mut lam1 = grad_final_state[0];
-    let mut lam2 = grad_final_state[1];
-
-    for i in (0..n).rev() {
-        let xi = x[i];
-        let yi = y[i];
-        let y_bar = grad_y[i] - a1 * lam1 - a2 * lam2;
-
-        grad_x[i] = b0 * y_bar + b1 * lam1 + b2 * lam2;
-        grad_b[0] += y_bar * xi;
-        grad_b[1] += lam1 * xi;
-        grad_b[2] += lam2 * xi;
-        grad_a[0] -= lam1 * yi;
-        grad_a[1] -= lam2 * yi;
-
-        let next_lam2 = lam1;
-        lam1 = y_bar;
-        lam2 = next_lam2;
-    }
-
+    let mut grad_x = vec![T::zero(); x.len()];
+    let p = biquad_backward_tdf2_into(x, y, grad_y, coeffs, grad_final_state, &mut grad_x)
+        .unwrap_or(BiquadParamGrads {
+            grad_b: [T::zero(); 3],
+            grad_a: [T::zero(); 2],
+            grad_init_state: [T::zero(); 2],
+        });
     BiquadGrads {
         grad_x,
-        grad_b,
-        grad_a,
-        grad_init_state: [lam1, lam2],
+        grad_b: p.grad_b,
+        grad_a: p.grad_a,
+        grad_init_state: p.grad_init_state,
     }
+}
+
+/// Output of a multi-stage SOS forward pass: `(stage_outputs, final_states)`.
+pub type SosForwardOutput<T> = (Vec<Vec<T>>, Vec<[T; 2]>);
+
+/// Fallible forward pass of a cascade of `K` TDF-II second-order sections.
+///
+/// # Errors
+///
+/// Returns an error if `sections.len() != init_states.len()`.
+pub fn try_sos_forward_tdf2<T: Scalar>(
+    x: &[T],
+    sections: &[BiquadCoeffs<T>],
+    init_states: &[[T; 2]],
+) -> Result<SosForwardOutput<T>, AutodiffError> {
+    if sections.len() != init_states.len() {
+        return Err(AutodiffError::Message(format!(
+            "sos_forward_tdf2: sections/init_states length mismatch ({} vs {})",
+            sections.len(),
+            init_states.len()
+        )));
+    }
+    let mut stage_outputs: Vec<Vec<T>> = Vec::with_capacity(sections.len());
+    let mut final_states = Vec::with_capacity(sections.len());
+
+    for (idx, (coeffs, &state)) in sections.iter().zip(init_states.iter()).enumerate() {
+        let current: &[T] = if idx == 0 { x } else { &stage_outputs[idx - 1] };
+        let (y, st) = biquad_forward_tdf2(current, *coeffs, state);
+        stage_outputs.push(y);
+        final_states.push(st);
+    }
+
+    Ok((stage_outputs, final_states))
 }
 
 /// Forward pass of a cascade of `K` TDF-II second-order sections.
@@ -147,18 +274,7 @@ pub fn sos_forward_tdf2<T: Scalar>(
         init_states.len(),
         "sos_forward_tdf2: sections/init_states length mismatch"
     );
-    let mut stage_outputs = Vec::with_capacity(sections.len());
-    let mut final_states = Vec::with_capacity(sections.len());
-    let mut current: &[T] = x;
-
-    for (coeffs, &state) in sections.iter().zip(init_states.iter()) {
-        let (y, st) = biquad_forward_tdf2(current, *coeffs, state);
-        stage_outputs.push(y);
-        final_states.push(st);
-        current = stage_outputs.last().expect("just pushed");
-    }
-
-    (stage_outputs, final_states)
+    try_sos_forward_tdf2(x, sections, init_states).unwrap_or_default()
 }
 
 /// Exact reverse-mode gradients for a cascade of `K` TDF-II second-order sections.
@@ -172,6 +288,73 @@ pub struct SosGrads<T: Scalar> {
     pub grad_a: Vec<[T; 2]>,
     /// Per-section initial-state gradients.
     pub grad_init_states: Vec<[T; 2]>,
+}
+
+/// Fallible exact reverse-mode adjoint of [`sos_forward_tdf2`].
+///
+/// # Errors
+///
+/// Returns an error if section counts or sample lengths mismatch.
+pub fn try_sos_backward_tdf2<T: Scalar>(
+    x: &[T],
+    stage_outputs: &[Vec<T>],
+    grad_y: &[T],
+    sections: &[BiquadCoeffs<T>],
+    grad_final_states: &[[T; 2]],
+) -> Result<SosGrads<T>, AutodiffError> {
+    let k = sections.len();
+    if k != stage_outputs.len() || k != grad_final_states.len() {
+        return Err(AutodiffError::Message(format!(
+            "sos_backward_tdf2: section count mismatch (sections={k}, stage_outputs={}, grad_final_states={})",
+            stage_outputs.len(),
+            grad_final_states.len()
+        )));
+    }
+    if x.len() != grad_y.len() {
+        return Err(AutodiffError::Message(format!(
+            "sos_backward_tdf2: x/grad_y length mismatch ({} vs {})",
+            x.len(),
+            grad_y.len()
+        )));
+    }
+
+    if k == 0 {
+        return Ok(SosGrads {
+            grad_x: grad_y.to_vec(),
+            grad_b: Vec::new(),
+            grad_a: Vec::new(),
+            grad_init_states: Vec::new(),
+        });
+    }
+
+    let mut grad_b = vec![[T::zero(); 3]; k];
+    let mut grad_a = vec![[T::zero(); 2]; k];
+    let mut grad_init_states = vec![[T::zero(); 2]; k];
+    let mut upstream = grad_y.to_vec();
+    let mut next_upstream = vec![T::zero(); x.len()];
+
+    for idx in (0..k).rev() {
+        let stage_in: &[T] = if idx == 0 { x } else { &stage_outputs[idx - 1] };
+        let p = biquad_backward_tdf2_into(
+            stage_in,
+            &stage_outputs[idx],
+            &upstream,
+            sections[idx],
+            grad_final_states[idx],
+            &mut next_upstream,
+        )?;
+        grad_b[idx] = p.grad_b;
+        grad_a[idx] = p.grad_a;
+        grad_init_states[idx] = p.grad_init_state;
+        std::mem::swap(&mut upstream, &mut next_upstream);
+    }
+
+    Ok(SosGrads {
+        grad_x: upstream,
+        grad_b,
+        grad_a,
+        grad_init_states,
+    })
 }
 
 /// Exact reverse-mode adjoint of [`sos_forward_tdf2`].
@@ -196,103 +379,71 @@ pub fn sos_backward_tdf2<T: Scalar>(
         grad_y.len(),
         "sos_backward_tdf2: x/grad_y length mismatch"
     );
-
-    if k == 0 {
-        return SosGrads {
-            grad_x: grad_y.to_vec(),
-            grad_b: Vec::new(),
-            grad_a: Vec::new(),
-            grad_init_states: Vec::new(),
-        };
-    }
-
-    let mut grad_b = vec![[T::zero(); 3]; k];
-    let mut grad_a = vec![[T::zero(); 2]; k];
-    let mut grad_init_states = vec![[T::zero(); 2]; k];
-    let mut upstream = grad_y.to_vec();
-
-    for idx in (0..k).rev() {
-        let stage_in: &[T] = if idx == 0 { x } else { &stage_outputs[idx - 1] };
-        let g = biquad_backward_tdf2(
-            stage_in,
-            &stage_outputs[idx],
-            &upstream,
-            sections[idx],
-            grad_final_states[idx],
-        );
-        grad_b[idx] = g.grad_b;
-        grad_a[idx] = g.grad_a;
-        grad_init_states[idx] = g.grad_init_state;
-        upstream = g.grad_x;
-    }
-
-    SosGrads {
-        grad_x: upstream,
-        grad_b,
-        grad_a,
-        grad_init_states,
-    }
+    try_sos_backward_tdf2(x, stage_outputs, grad_y, sections, grad_final_states).unwrap_or_else(
+        |_| SosGrads {
+            grad_x: vec![T::zero(); x.len()],
+            grad_b: vec![[T::zero(); 3]; k],
+            grad_a: vec![[T::zero(); 2]; k],
+            grad_init_states: vec![[T::zero(); 2]; k],
+        },
+    )
 }
 
-/// In-place inclusive Blelloch-style associative prefix scan for affine maps
-/// `(a_2, b_2) o (a_1, b_1) = (a_2 * a_1, a_2 * b_1 + b_2)`.
+/// Zero-allocation forward pass of a time-varying 1st-order affine recurrence
+/// `s[n] = a[n] * s[n-1] + b[n]` (with `s[-1] = s0`).
 ///
-/// Depth is $O(\log N)$ with exact associativity, matching the parallel-scan
-/// formulation of Yu & Fazekas (2024–2026) for time-varying linear recurrences.
-fn affine_prefix_scan_in_place<T: Scalar>(elems: &mut Vec<(T, T)>) {
-    let n = elems.len();
-    if n <= 1 {
-        return;
+/// Uses an exact $O(N)$ sequential recurrence on a single CPU thread, avoiding
+/// power-of-two padding allocations and cumulative-product overflow (`0 * Inf = NaN`)
+/// on long blocks with transient `|a[n]| >= 1`.
+///
+/// # Errors
+///
+/// Returns an error if slice lengths mismatch or any input value is non-finite.
+pub fn ltv_one_pole_forward_into<T: Scalar>(
+    a: &[T],
+    b: &[T],
+    s0: T,
+    s_out: &mut [T],
+) -> Result<(), AutodiffError> {
+    let n = a.len();
+    if n != b.len() || n != s_out.len() {
+        return Err(AutodiffError::Message(format!(
+            "ltv_one_pole_forward_into: length mismatch (a={n}, b={}, s_out={})",
+            b.len(),
+            s_out.len()
+        )));
     }
-    let m = n.next_power_of_two();
-    let orig_len = n;
-    elems.resize(m, (T::one(), T::zero()));
-
-    // Up-sweep (reduce) phase.
-    let mut stride = 1;
-    while stride < m {
-        let step = stride << 1;
-        let mut i = step - 1;
-        while i < m {
-            let (a1, b1) = elems[i - stride];
-            let (a2, b2) = elems[i];
-            elems[i] = (a2 * a1, a2 * b1 + b2);
-            i += step;
-        }
-        stride = step;
+    if !s0.is_finite() || !a.iter().all(|x| x.is_finite()) || !b.iter().all(|x| x.is_finite()) {
+        return Err(AutodiffError::Message(
+            "ltv_one_pole_forward_into: inputs must be finite".to_string(),
+        ));
     }
-
-    // Save total product before down-sweep for inclusive conversion.
-    let total = elems[m - 1];
-    elems[m - 1] = (T::one(), T::zero());
-
-    // Down-sweep phase (produces exclusive scan).
-    let mut stride = m >> 1;
-    while stride >= 1 {
-        let step = stride << 1;
-        let mut i = step - 1;
-        while i < m {
-            let left = elems[i - stride];
-            let right = elems[i];
-            elems[i - stride] = right;
-            // right o left
-            elems[i] = (left.0 * right.0, left.0 * right.1 + left.1);
-            i += step;
-        }
-        stride >>= 1;
+    let mut prev = s0;
+    for ((&ai, &bi), dst) in a.iter().zip(b.iter()).zip(s_out.iter_mut()) {
+        let next = ai * prev + bi;
+        *dst = next;
+        prev = next;
     }
+    Ok(())
+}
 
-    // Shift left by 1 and append `total` to turn exclusive scan into inclusive scan.
-    for i in 0..(m - 1) {
-        elems[i] = elems[i + 1];
-    }
-    elems[m - 1] = total;
-    elems.truncate(orig_len);
+/// Fallible allocating forward pass of a time-varying 1st-order affine recurrence.
+///
+/// # Errors
+///
+/// Returns an error if `a.len() != b.len()` or any input value is non-finite.
+pub fn try_ltv_one_pole_forward<T: Scalar>(
+    a: &[T],
+    b: &[T],
+    s0: T,
+) -> Result<Vec<T>, AutodiffError> {
+    let mut s = vec![T::zero(); a.len()];
+    ltv_one_pole_forward_into(a, b, s0, &mut s)?;
+    Ok(s)
 }
 
 /// Forward pass of a time-varying 1st-order affine recurrence
-/// `s[n] = a[n] * s[n-1] + b[n]` (with `s[-1] = s0`), evaluated via an
-/// `O(log N)`-depth associative Blelloch prefix scan.
+/// `s[n] = a[n] * s[n-1] + b[n]` (with `s[-1] = s0`).
 ///
 /// # Panics
 ///
@@ -308,9 +459,16 @@ pub fn ltv_one_pole_forward<T: Scalar>(a: &[T], b: &[T], s0: T) -> Vec<T> {
     if n == 0 {
         return Vec::new();
     }
-    let mut scan: Vec<(T, T)> = a.iter().copied().zip(b.iter().copied()).collect();
-    affine_prefix_scan_in_place(&mut scan);
-    scan.into_iter().map(|(ak, bk)| ak * s0 + bk).collect()
+    let mut s = vec![T::zero(); n];
+    if ltv_one_pole_forward_into(a, b, s0, &mut s).is_err() {
+        let mut prev = s0;
+        for ((&ai, &bi), dst) in a.iter().zip(b.iter()).zip(s.iter_mut()) {
+            let next = ai * prev + bi;
+            *dst = next;
+            prev = next;
+        }
+    }
+    s
 }
 
 /// Exact reverse-mode gradients for [`ltv_one_pole_forward`].
@@ -324,8 +482,97 @@ pub struct LtvOnePoleGrads<T: Scalar> {
     pub grad_s0: T,
 }
 
-/// Exact reverse-mode adjoint of [`ltv_one_pole_forward`] via time-reversed
-/// associative Blelloch prefix scan.
+/// Zero-allocation exact reverse-mode adjoint of [`ltv_one_pole_forward`].
+///
+/// Writes `grad_a_out` and `grad_b_out` in place and returns `grad_s0`.
+///
+/// # Errors
+///
+/// Returns an error if slice lengths mismatch or any input value is non-finite.
+#[allow(
+    clippy::similar_names,
+    reason = "a/b denote affine recurrence coefficients matching standard notation"
+)]
+pub fn ltv_one_pole_backward_into<T: Scalar>(
+    a: &[T],
+    s: &[T],
+    s0: T,
+    grad_s: &[T],
+    grad_a_out: &mut [T],
+    grad_b_out: &mut [T],
+) -> Result<T, AutodiffError> {
+    let n = a.len();
+    if n != s.len() || n != grad_s.len() || n != grad_a_out.len() || n != grad_b_out.len() {
+        return Err(AutodiffError::Message(format!(
+            "ltv_one_pole_backward_into: length mismatch (a={n}, s={}, grad_s={}, grad_a={}, grad_b={})",
+            s.len(),
+            grad_s.len(),
+            grad_a_out.len(),
+            grad_b_out.len()
+        )));
+    }
+    if !s0.is_finite()
+        || !a.iter().all(|x| x.is_finite())
+        || !s.iter().all(|x| x.is_finite())
+        || !grad_s.iter().all(|x| x.is_finite())
+    {
+        return Err(AutodiffError::Message(
+            "ltv_one_pole_backward_into: inputs must be finite".to_string(),
+        ));
+    }
+    if n == 0 {
+        return Ok(T::zero());
+    }
+
+    // Adjoint recurrence in reverse time:
+    // lam[t] = a[t + 1] * lam[t + 1] + grad_s[t], with lam[n] = 0.
+    let mut lam = T::zero();
+    let mut a_next = T::zero();
+    for (t, (((&at, &gs), ga_out), gb_out)) in a
+        .iter()
+        .zip(grad_s.iter())
+        .zip(grad_a_out.iter_mut())
+        .zip(grad_b_out.iter_mut())
+        .enumerate()
+        .rev()
+    {
+        lam = a_next * lam + gs;
+        *gb_out = lam;
+        let s_prev = if t == 0 {
+            s0
+        } else {
+            s.get(t - 1).copied().unwrap_or(s0)
+        };
+        *ga_out = lam * s_prev;
+        a_next = at;
+    }
+    Ok(a.first().copied().unwrap_or_else(T::zero)
+        * grad_b_out.first().copied().unwrap_or_else(T::zero))
+}
+
+/// Fallible allocating exact reverse-mode adjoint of [`ltv_one_pole_forward`].
+///
+/// # Errors
+///
+/// Returns an error if slice lengths mismatch or any input value is non-finite.
+pub fn try_ltv_one_pole_backward<T: Scalar>(
+    a: &[T],
+    s: &[T],
+    s0: T,
+    grad_s: &[T],
+) -> Result<LtvOnePoleGrads<T>, AutodiffError> {
+    let n = a.len();
+    let mut grad_a = vec![T::zero(); n];
+    let mut grad_b = vec![T::zero(); n];
+    let grad_s0 = ltv_one_pole_backward_into(a, s, s0, grad_s, &mut grad_a, &mut grad_b)?;
+    Ok(LtvOnePoleGrads {
+        grad_a,
+        grad_b,
+        grad_s0,
+    })
+}
+
+/// Exact reverse-mode adjoint of [`ltv_one_pole_forward`].
 ///
 /// # Panics
 ///
@@ -351,26 +598,33 @@ pub fn ltv_one_pole_backward<T: Scalar>(
             grad_s0: T::zero(),
         };
     }
-
-    // Adjoint recurrence in reversed index k = n - 1 - t:
-    // lam[t] = a[t + 1] * lam[t + 1] + grad_s[t], with lam[n] = 0.
-    let mut rev_scan: Vec<(T, T)> = Vec::with_capacity(n);
-    for k in 0..n {
-        let t = n - 1 - k;
-        let coeff = if t + 1 < n { a[t + 1] } else { T::zero() };
-        rev_scan.push((coeff, grad_s[t]));
-    }
-    affine_prefix_scan_in_place(&mut rev_scan);
-
-    let mut grad_b = vec![T::zero(); n];
     let mut grad_a = vec![T::zero(); n];
-    for t in 0..n {
-        let lam_t = rev_scan[n - 1 - t].1;
-        grad_b[t] = lam_t;
-        let s_prev = if t == 0 { s0 } else { s[t - 1] };
-        grad_a[t] = lam_t * s_prev;
-    }
-    let grad_s0 = a[0] * grad_b[0];
+    let mut grad_b = vec![T::zero(); n];
+    let grad_s0 = ltv_one_pole_backward_into(a, s, s0, grad_s, &mut grad_a, &mut grad_b)
+        .unwrap_or_else(|_| {
+            let mut lam = T::zero();
+            let mut a_next = T::zero();
+            for (t, (((&at, &gs), ga_out), gb_out)) in a
+                .iter()
+                .zip(grad_s.iter())
+                .zip(grad_a.iter_mut())
+                .zip(grad_b.iter_mut())
+                .enumerate()
+                .rev()
+            {
+                lam = a_next * lam + gs;
+                *gb_out = lam;
+                let s_prev = if t == 0 {
+                    s0
+                } else {
+                    s.get(t - 1).copied().unwrap_or(s0)
+                };
+                *ga_out = lam * s_prev;
+                a_next = at;
+            }
+            a.first().copied().unwrap_or_else(T::zero)
+                * grad_b.first().copied().unwrap_or_else(T::zero)
+        });
 
     LtvOnePoleGrads {
         grad_a,

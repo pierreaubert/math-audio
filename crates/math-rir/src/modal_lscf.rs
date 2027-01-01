@@ -252,12 +252,15 @@ impl LscfWorkspace {
     }
 
     fn ensure_fft(&mut self, n_fft: usize) -> Arc<dyn Fft<f64>> {
-        if self.cached_fft_len != n_fft || self.cached_fft.is_none() {
-            let mut planner = FftPlanner::<f64>::new();
-            self.cached_fft = Some(planner.plan_fft_forward(n_fft));
+        if self.cached_fft_len != n_fft {
+            self.cached_fft = None;
             self.cached_fft_len = n_fft;
         }
-        Arc::clone(self.cached_fft.as_ref().expect("fft plan initialized"))
+        let plan = self.cached_fft.get_or_insert_with(|| {
+            let mut planner = FftPlanner::<f64>::new();
+            planner.plan_fft_forward(n_fft)
+        });
+        Arc::clone(plan)
     }
 }
 

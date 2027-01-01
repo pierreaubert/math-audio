@@ -132,34 +132,55 @@ impl BatchedRealFftProcessor {
         for ch in 0..self.channels {
             let time_range = self.time_range(ch);
             let freq_range = self.freq_range(ch);
-            self.fft_forward
+            if self
+                .fft_forward
                 .process_with_scratch(
                     &mut self.time_buffers[time_range],
-                    &mut self.freq_buffers[freq_range],
+                    &mut self.freq_buffers[freq_range.clone()],
                     &mut self.forward_scratch,
                 )
-                .expect("FFT forward failed");
+                .is_err()
+            {
+                self.freq_buffers[freq_range].fill(Complex::new(0.0, 0.0));
+            }
         }
     }
 
     /// Perform inverse FFTs for all channels.
+    ///
+    /// Projects DC (`bin 0`) and even-length Nyquist (`bin N/2`) imaginary
+    /// components onto the real axis before inverting so small imaginary
+    /// residues left by spectral callbacks cannot fail real-FFT symmetry checks.
+    ///
     /// Panics if this processor was created with `new_forward_only`.
     pub fn inverse_all(&mut self) {
         let fft_inverse = self
             .fft_inverse
             .as_ref()
             .expect("Inverse FFT not available (forward-only processor)");
+        let is_even = self.fft_size.is_multiple_of(2);
+        let nyquist_bin = self.fft_size / 2;
 
         for ch in 0..self.channels {
             let time_range = self.time_range(ch);
             let freq_range = self.freq_range(ch);
-            fft_inverse
+            let freq = &mut self.freq_buffers[freq_range];
+            if let Some(dc) = freq.first_mut() {
+                dc.im = 0.0;
+            }
+            if is_even && let Some(nyquist) = freq.get_mut(nyquist_bin) {
+                nyquist.im = 0.0;
+            }
+            if fft_inverse
                 .process_with_scratch(
-                    &mut self.freq_buffers[freq_range],
-                    &mut self.time_buffers[time_range],
+                    freq,
+                    &mut self.time_buffers[time_range.clone()],
                     &mut self.inverse_scratch,
                 )
-                .expect("FFT inverse failed");
+                .is_err()
+            {
+                self.time_buffers[time_range].fill(0.0);
+            }
         }
     }
 

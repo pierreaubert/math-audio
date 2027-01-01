@@ -15,7 +15,8 @@ use crate::process::{
     sanitize_sample, validate_finite_range,
 };
 use math_audio_dsp::simd::chebyshev_basis_simd;
-use math_audio_iir_fir::Biquad;
+use math_audio_iir_fir::denormals::ScopedFlushToZero;
+use math_audio_iir_fir::{Biquad, BiquadFilterType};
 
 /// A low-order bounded parallel-Hammerstein processor.
 ///
@@ -43,7 +44,7 @@ pub struct HammersteinModel {
     pub(super) anti_aliasing: AntiAliasing,
     pub(super) branch_states: Vec<Vec<HammersteinBranchState>>,
     pub(super) dc_blockers: Vec<DcBlocker>,
-    pub(super) pre_filters: Vec<Option<Biquad<f32>>>,
+    pub(super) pre_filters: Vec<Biquad<f32>>,
     pub(super) simd_bounded: Vec<f32>,
     pub(super) simd_basis: Vec<f32>,
     pub(super) simd_shaped: Vec<f32>,
@@ -200,24 +201,30 @@ impl HammersteinModel {
     }
 
     pub fn set_pre_filter(&mut self, filter: Option<HammersteinPreFilter>) {
+        let was_active = self.pre_filter.is_some();
         self.pre_filter = filter;
         if let Some(spec) = self.spec {
             let max_freq = spec.sample_rate * 0.499;
-            self.pre_filters = (0..spec.channels)
-                .map(|_| {
-                    filter.map(|cfg| {
-                        Biquad::new(
-                            cfg.filter_type,
-                            cfg.frequency_hz.min(max_freq),
-                            spec.sample_rate,
-                            cfg.q,
-                            cfg.db_gain,
-                        )
-                    })
-                })
-                .collect();
+            if let Some(cfg) = filter {
+                for pre_filter in &mut self.pre_filters {
+                    if !was_active {
+                        pre_filter.reset();
+                    }
+                    pre_filter.update_params(
+                        cfg.filter_type,
+                        cfg.frequency_hz.min(max_freq),
+                        spec.sample_rate,
+                        cfg.q,
+                        cfg.db_gain,
+                    );
+                }
+            } else {
+                for pre_filter in &mut self.pre_filters {
+                    pre_filter.reset();
+                }
+            }
         } else {
-            for pre_filter in self.pre_filters.iter_mut().flatten() {
+            for pre_filter in &mut self.pre_filters {
                 pre_filter.reset();
             }
         }
@@ -300,12 +307,14 @@ impl HammersteinModel {
         let amount = self.amount.advance();
         let mix = self.mix.advance();
 
+        let pre_filter_active = self.pre_filter.is_some();
         for channel in 0..spec.channels {
             for frame in 0..frames {
                 let dry = sanitize_sample(samples[frame * spec.channels + channel]);
-                let pre = match &mut self.pre_filters[channel] {
-                    Some(filter) => filter.process(dry),
-                    None => dry,
+                let pre = if pre_filter_active {
+                    self.pre_filters[channel].process(dry)
+                } else {
+                    dry
                 };
                 self.simd_bounded[frame] = (pre * drive + character_bias).tanh();
             }
@@ -347,11 +356,14 @@ impl HammersteinModel {
         let amount = self.amount.advance();
         let mix = self.mix.advance();
 
+        let pre_filter_active = self.pre_filter.is_some();
         for (channel, sample) in frame.iter_mut().enumerate().take(channels) {
             let dry = sanitize_sample(*sample);
-            let filtered = self.pre_filters[channel]
-                .as_mut()
-                .map_or(dry, |pre_filter| pre_filter.process(dry));
+            let filtered = if pre_filter_active {
+                self.pre_filters[channel].process(dry)
+            } else {
+                dry
+            };
             let branch_input = filtered * drive + character_bias;
             let driven = branch_input.tanh();
             let mut basis = [0.0_f32; MAX_BRANCHES + 1];
@@ -392,7 +404,7 @@ impl AnalogProcessor for HammersteinModel {
                 .get(branch_index)
                 .copied()
                 .unwrap_or(HammersteinFilterSpec::OnePole(branch.cutoff_hz));
-            if branch.cutoff_hz > nyquist {
+            if branch.cutoff_hz >= nyquist {
                 return Err(AnalogError::ParameterOutOfRange {
                     parameter: "branch_cutoff_hz",
                     value: branch.cutoff_hz,
@@ -408,6 +420,14 @@ impl AnalogProcessor for HammersteinModel {
             } = filter_spec
             {
                 validate_finite_range("branch_frequency_hz", frequency_hz, f32::EPSILON, nyquist)?;
+                if frequency_hz >= nyquist {
+                    return Err(AnalogError::ParameterOutOfRange {
+                        parameter: "branch_frequency_hz",
+                        value: frequency_hz,
+                        min: f32::EPSILON,
+                        max: nyquist,
+                    });
+                }
                 validate_finite_range("branch_q", q, 0.0, 100.0)?;
                 validate_finite_range("branch_db_gain", db_gain, -128.0, 128.0)?;
             }
@@ -426,25 +446,43 @@ impl AnalogProcessor for HammersteinModel {
             dc_blockers.push(DcBlocker::new(spec.sample_rate));
         }
 
+        if let Some(pre_filter) = self.pre_filter {
+            validate_finite_range(
+                "pre_filter_frequency_hz",
+                pre_filter.frequency_hz,
+                f32::EPSILON,
+                nyquist,
+            )?;
+            if pre_filter.frequency_hz >= nyquist {
+                return Err(AnalogError::ParameterOutOfRange {
+                    parameter: "pre_filter_frequency_hz",
+                    value: pre_filter.frequency_hz,
+                    min: f32::EPSILON,
+                    max: nyquist,
+                });
+            }
+            validate_finite_range("pre_filter_q", pre_filter.q, 0.0, 100.0)?;
+            validate_finite_range("pre_filter_db_gain", pre_filter.db_gain, -128.0, 128.0)?;
+        }
+
         let mut pre_filters = Vec::with_capacity(spec.channels);
+        let fallback_freq = (20.0_f32).min(spec.sample_rate * 0.499).max(f32::EPSILON);
         for _ in 0..spec.channels {
             let filter = match self.pre_filter {
-                Some(pre_filter) if pre_filter.frequency_hz > nyquist => {
-                    return Err(AnalogError::ParameterOutOfRange {
-                        parameter: "pre_filter_frequency_hz",
-                        value: pre_filter.frequency_hz,
-                        min: f32::EPSILON,
-                        max: nyquist,
-                    });
-                }
-                Some(pre_filter) => Some(Biquad::new(
+                Some(pre_filter) => Biquad::new(
                     pre_filter.filter_type,
                     pre_filter.frequency_hz,
                     spec.sample_rate,
                     pre_filter.q,
                     pre_filter.db_gain,
-                )),
-                None => None,
+                ),
+                None => Biquad::new(
+                    BiquadFilterType::Highpass,
+                    fallback_freq,
+                    spec.sample_rate,
+                    0.707,
+                    0.0,
+                ),
             };
             pre_filters.push(filter);
         }
@@ -479,7 +517,7 @@ impl AnalogProcessor for HammersteinModel {
         for blocker in &mut self.dc_blockers {
             blocker.reset();
         }
-        for filter in self.pre_filters.iter_mut().flatten() {
+        for filter in &mut self.pre_filters {
             filter.reset();
         }
         self.simd_bounded.fill(0.0);
@@ -494,6 +532,7 @@ impl AnalogProcessor for HammersteinModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = ScopedFlushToZero::new();
         let anti_aliasing = self.anti_aliasing;
         if frames > 0 && anti_aliasing == AntiAliasing::Off && self.controls_are_settled() {
             self.process_off_batch(samples, spec, frames);

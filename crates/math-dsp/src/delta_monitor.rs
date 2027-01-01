@@ -48,7 +48,6 @@ impl DeltaMonitor {
         if !self.enabled {
             return;
         }
-        debug_assert_eq!(input.len(), output.len());
         for (out, &inp) in output.iter_mut().zip(input.iter()) {
             *out -= inp;
         }

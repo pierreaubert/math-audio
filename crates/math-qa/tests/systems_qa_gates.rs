@@ -108,6 +108,7 @@ fn optimisation_cobyla_negative_objective_and_lm_active_bound_and_lshade() {
     let res = |x: &Array1<f64>| Array1::from(vec![x[0] - 3.0, x[1] + 4.0]);
     let lm_cfg = LMConfig {
         maxiter: 100,
+        maxeval: None,
         tol: 1e-10,
         atol: 1e-10,
         lambda_init: 1.0,

@@ -1,7 +1,7 @@
 //! Biquad IIR filter types and implementations.
 
 use crate::error::IirError;
-use crate::traits::{FilterFloat, lit};
+use crate::traits::{FilterFloat, lit, sanitize_gain_db, sanitize_rate_and_freq, sanitize_sample};
 use crate::{DEFAULT_Q_HIGH_LOW_PASS, DEFAULT_Q_HIGH_LOW_SHELF};
 use ndarray::Array1;
 use num_complex::Complex;
@@ -66,13 +66,6 @@ trait BiquadForm {
     fn process_sample<T: FilterFloat>(b: &mut Biquad<T>, input: T) -> T;
 }
 
-/// Map a non-finite input sample to 0.0 before it enters the filter state,
-/// so one bad sample cannot poison the feedback delay line forever.
-#[inline(always)]
-fn sanitize_sample<T: FilterFloat>(x: T) -> T {
-    if x.is_finite() { x } else { T::zero() }
-}
-
 struct Tdf2Form;
 impl BiquadForm for Tdf2Form {
     #[inline(always)]
@@ -109,25 +102,8 @@ impl<T: FilterFloat> Biquad<T> {
     /// Use [`try_new`](Self::try_new) for explicit error handling.
     pub fn new(filter_type: BiquadFilterType, freq: T, srate: T, q: T, db_gain: T) -> Self {
         let zero = T::zero();
-        let srate = if srate.is_finite() && srate > zero {
-            srate
-        } else {
-            lit(48_000.0)
-        };
-        let nyquist = srate / lit(2.0);
-        // RBJ formulas contain `1 - cos(omega)`, which rounds to zero when
-        // omega is only machine epsilon away from an endpoint. A sqrt(epsilon)
-        // relative margin keeps fallback coefficients non-degenerate for both
-        // f32 and f64 while leaving every valid in-band frequency untouched.
-        let frequency_margin = nyquist * T::epsilon().sqrt();
-        let freq = if !freq.is_finite() || freq <= zero {
-            frequency_margin
-        } else if freq >= nyquist {
-            nyquist - frequency_margin
-        } else {
-            freq
-        };
-        let db_gain = if db_gain.is_finite() { db_gain } else { zero };
+        let (srate, freq) = sanitize_rate_and_freq(srate, freq);
+        let db_gain = sanitize_gain_db(db_gain);
         let mut biquad = Biquad {
             filter_type,
             freq,
@@ -327,21 +303,8 @@ impl<T: FilterFloat> Biquad<T> {
         db_gain: T,
     ) {
         let zero = T::zero();
-        let srate = if srate.is_finite() && srate > zero {
-            srate
-        } else {
-            lit(48_000.0)
-        };
-        let nyquist = srate / lit(2.0);
-        let frequency_margin = nyquist * T::epsilon().sqrt();
-        let freq = if !freq.is_finite() || freq <= zero {
-            frequency_margin
-        } else if freq >= nyquist {
-            nyquist - frequency_margin
-        } else {
-            freq
-        };
-        let db_gain = if db_gain.is_finite() { db_gain } else { zero };
+        let (srate, freq) = sanitize_rate_and_freq(srate, freq);
+        let db_gain = sanitize_gain_db(db_gain);
         self.filter_type = filter_type;
         self.freq = freq;
         self.srate = srate;
@@ -763,6 +726,11 @@ impl<T: FilterFloat> Biquad<T> {
         let mut y1 = b.y1;
         let mut y2 = b.y2;
 
+        let coeff1 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
+        let coeff2 = _mm256_setr_pd(b.b1, b.a1, b.b1, 0.0);
+        let coeff3 = _mm256_setr_pd(b.b0, 0.0, b.b0, 0.0);
+        let b_a1 = b.a1;
+
         let len = samples.len();
         let mut ptr = samples.as_mut_ptr();
         let full_end = unsafe { ptr.add(len) };
@@ -777,21 +745,18 @@ impl<T: FilterFloat> Biquad<T> {
             let xj0 = sanitize_sample(_mm_cvtsd_f64(_mm_unpackhi_pd(x01, x01)));
 
             let state1_0 = _mm256_setr_pd(x2, y2, x1, y1);
-            let coeff1_0 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
-            let mut acc0 = _mm256_mul_pd(coeff1_0, state1_0);
+            let mut acc0 = _mm256_mul_pd(coeff1, state1_0);
             let state2_0 = _mm256_setr_pd(x1, y1, xi0, 0.0);
-            let coeff2_0 = _mm256_setr_pd(b.b1, b.a1, b.b1, 0.0);
-            acc0 = _mm256_fmadd_pd(coeff2_0, state2_0, acc0);
+            acc0 = _mm256_fmadd_pd(coeff2, state2_0, acc0);
             let state3_0 = _mm256_setr_pd(xi0, 0.0, xj0, 0.0);
-            let coeff3_0 = _mm256_setr_pd(b.b0, 0.0, b.b0, 0.0);
-            acc0 = _mm256_fmadd_pd(coeff3_0, state3_0, acc0);
+            acc0 = _mm256_fmadd_pd(coeff3, state3_0, acc0);
 
             let term1_i0 = _mm256_cvtsd_f64(acc0);
             let term2_i0 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc0, 0x55));
             let yi0 = term1_i0 - term2_i0;
             let term1_j0 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc0, 0xAA));
             let term2_j_partial0 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc0, 0xFF));
-            let term2_j0 = b.a1.mul_add(yi0, term2_j_partial0);
+            let term2_j0 = b_a1.mul_add(yi0, term2_j_partial0);
             let yj0 = term1_j0 - term2_j0;
 
             let nx2 = xi0;
@@ -803,21 +768,18 @@ impl<T: FilterFloat> Biquad<T> {
             let xj1 = sanitize_sample(_mm_cvtsd_f64(_mm_unpackhi_pd(x23, x23)));
 
             let state1_1 = _mm256_setr_pd(nx2, ny2, nx1, ny1);
-            let coeff1_1 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
-            let mut acc1 = _mm256_mul_pd(coeff1_1, state1_1);
+            let mut acc1 = _mm256_mul_pd(coeff1, state1_1);
             let state2_1 = _mm256_setr_pd(nx1, ny1, xi1, 0.0);
-            let coeff2_1 = _mm256_setr_pd(b.b1, b.a1, b.b1, 0.0);
-            acc1 = _mm256_fmadd_pd(coeff2_1, state2_1, acc1);
+            acc1 = _mm256_fmadd_pd(coeff2, state2_1, acc1);
             let state3_1 = _mm256_setr_pd(xi1, 0.0, xj1, 0.0);
-            let coeff3_1 = _mm256_setr_pd(b.b0, 0.0, b.b0, 0.0);
-            acc1 = _mm256_fmadd_pd(coeff3_1, state3_1, acc1);
+            acc1 = _mm256_fmadd_pd(coeff3, state3_1, acc1);
 
             let term1_i1 = _mm256_cvtsd_f64(acc1);
             let term2_i1 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc1, 0x55));
             let yi1 = term1_i1 - term2_i1;
             let term1_j1 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc1, 0xAA));
             let term2_j_partial1 = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc1, 0xFF));
-            let term2_j1 = b.a1.mul_add(yi1, term2_j_partial1);
+            let term2_j1 = b_a1.mul_add(yi1, term2_j_partial1);
             let yj1 = term1_j1 - term2_j1;
 
             let y01 = _mm_setr_pd(yi0, yj0);
@@ -837,13 +799,10 @@ impl<T: FilterFloat> Biquad<T> {
             let xj = sanitize_sample(unsafe { *ptr.add(1) });
 
             let state1 = _mm256_setr_pd(x2, y2, x1, y1);
-            let coeff1 = _mm256_setr_pd(b.b2, b.a2, b.b2, b.a2);
             let mut acc = _mm256_mul_pd(coeff1, state1);
             let state2 = _mm256_setr_pd(x1, y1, xi, 0.0);
-            let coeff2 = _mm256_setr_pd(b.b1, b.a1, b.b1, 0.0);
             acc = _mm256_fmadd_pd(coeff2, state2, acc);
             let state3 = _mm256_setr_pd(xi, 0.0, xj, 0.0);
-            let coeff3 = _mm256_setr_pd(b.b0, 0.0, b.b0, 0.0);
             acc = _mm256_fmadd_pd(coeff3, state3, acc);
 
             let term1_i = _mm256_cvtsd_f64(acc);
@@ -851,7 +810,7 @@ impl<T: FilterFloat> Biquad<T> {
             let yi = term1_i - term2_i;
             let term1_j = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc, 0xAA));
             let term2_j_partial = _mm256_cvtsd_f64(_mm256_permute4x64_pd(acc, 0xFF));
-            let term2_j = b.a1.mul_add(yi, term2_j_partial);
+            let term2_j = b_a1.mul_add(yi, term2_j_partial);
             let yj = term1_j - term2_j;
 
             unsafe {

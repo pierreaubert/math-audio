@@ -44,6 +44,7 @@ WORKSPACES = (
 
 VENDORED_GUARDRAILS = (
     "check_fix_has_test.py",
+    "design_token_check.py",
     "fmt_check.py",
     "manifest_check.py",
     "matrix.json",

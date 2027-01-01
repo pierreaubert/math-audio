@@ -1,4 +1,4 @@
-use super::super::fir::{WindowType, generate_window};
+use super::super::fir::{WindowType, generate_window_into};
 use super::pre_ringing_config::{PreRingingConfig, PreRingingMethod, suppress_pre_ringing};
 
 /// Phase type for FIR generation
@@ -33,7 +33,8 @@ impl FirPhase {
     }
 }
 
-/// Finalize impulse response with windowing and centering
+/// Finalize impulse response with windowing and centering, reusing `window_buf`
+/// to avoid intermediate window allocations.
 pub(super) fn finalize_impulse_response(
     ir: &[f64],
     n_taps: usize,
@@ -41,6 +42,7 @@ pub(super) fn finalize_impulse_response(
     window_type: &WindowType,
     pre_ringing: Option<&PreRingingConfig>,
     sample_rate: f64,
+    window_buf: &mut Vec<f64>,
 ) -> Vec<f64> {
     let fft_size = ir.len();
     let mut final_ir;
@@ -77,20 +79,34 @@ pub(super) fn finalize_impulse_response(
             // Keep the interior flat at 1.0 to preserve the shifted causal tail
             // produced by selective all-pass pole reflection.
             let edge = (n_taps / 7).max(1);
-            let taper = generate_window(2 * edge, *window_type, kaiser_beta);
+            let taper_len = 2 * edge;
+            if window_buf.len() < taper_len {
+                window_buf.resize(taper_len, 0.0);
+            }
+            generate_window_into(taper_len, *window_type, kaiser_beta, window_buf);
             for i in 0..edge {
-                final_ir[i] *= taper[i];
-                final_ir[n_taps - 1 - i] *= taper[i];
+                final_ir[i] *= window_buf[i];
+                final_ir[n_taps - 1 - i] *= window_buf[i];
             }
         } else {
-            let window = generate_window(n_taps, *window_type, kaiser_beta);
-            for (x, w) in final_ir.iter_mut().zip(window.iter()) {
+            if window_buf.len() < n_taps {
+                window_buf.resize(n_taps, 0.0);
+            }
+            generate_window_into(n_taps, *window_type, kaiser_beta, window_buf);
+            for (x, &w) in final_ir.iter_mut().zip(window_buf[..n_taps].iter()) {
                 *x *= w;
             }
         }
     } else if n_taps > 0 {
-        let full_window = generate_window(2 * n_taps - 1, *window_type, kaiser_beta);
-        for (x, w) in final_ir.iter_mut().zip(full_window[n_taps - 1..].iter()) {
+        let full_len = 2 * n_taps - 1;
+        if window_buf.len() < full_len {
+            window_buf.resize(full_len, 0.0);
+        }
+        generate_window_into(full_len, *window_type, kaiser_beta, window_buf);
+        for (x, &w) in final_ir
+            .iter_mut()
+            .zip(window_buf[n_taps - 1..full_len].iter())
+        {
             *x *= w;
         }
     }

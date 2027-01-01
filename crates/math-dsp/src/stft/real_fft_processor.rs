@@ -66,27 +66,49 @@ impl RealFftProcessor {
     /// Perform forward FFT: time_buffer → freq_buffer.
     /// The caller should fill `time_buffer` before calling this.
     pub fn forward(&mut self) {
-        self.fft_forward
+        if self
+            .fft_forward
             .process_with_scratch(
                 &mut self.time_buffer,
                 &mut self.freq_buffer,
                 &mut self.forward_scratch,
             )
-            .expect("FFT forward failed");
+            .is_err()
+        {
+            self.freq_buffer.fill(Complex::new(0.0, 0.0));
+        }
     }
 
     /// Perform inverse FFT: freq_buffer → time_buffer.
+    ///
+    /// Projects DC (`bin 0`) and even-length Nyquist (`bin N/2`) imaginary
+    /// components onto the real axis before inverting so small imaginary
+    /// residues left by spectral callbacks cannot fail real-FFT symmetry checks.
+    ///
     /// Panics if this processor was created with `new_forward_only`.
     #[allow(dead_code)]
     pub fn inverse(&mut self) {
-        self.fft_inverse
+        let fft_inverse = self
+            .fft_inverse
             .as_ref()
-            .expect("Inverse FFT not available (forward-only processor)")
+            .expect("Inverse FFT not available (forward-only processor)");
+        if let Some(dc) = self.freq_buffer.first_mut() {
+            dc.im = 0.0;
+        }
+        if self.fft_size.is_multiple_of(2)
+            && let Some(nyquist) = self.freq_buffer.get_mut(self.fft_size / 2)
+        {
+            nyquist.im = 0.0;
+        }
+        if fft_inverse
             .process_with_scratch(
                 &mut self.freq_buffer,
                 &mut self.time_buffer,
                 &mut self.inverse_scratch,
             )
-            .expect("FFT inverse failed");
+            .is_err()
+        {
+            self.time_buffer.fill(0.0);
+        }
     }
 }

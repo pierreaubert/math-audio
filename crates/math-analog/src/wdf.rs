@@ -34,6 +34,17 @@ pub trait WdfPort {
     }
 }
 
+#[inline]
+fn clamp_finite_positive(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else if value.is_infinite() && value.is_sign_positive() {
+        max
+    } else {
+        fallback
+    }
+}
+
 /// Ideal linear resistor (`b = 0`, `R_p = R`).
 #[derive(Debug, Clone, Copy)]
 pub struct WdfResistor {
@@ -43,11 +54,13 @@ pub struct WdfResistor {
 impl WdfResistor {
     #[must_use]
     pub fn new(r_ohm: f64) -> Self {
-        Self { r: r_ohm.max(1e-9) }
+        Self {
+            r: clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9),
+        }
     }
 
     pub fn set_resistance(&mut self, r_ohm: f64) {
-        self.r = r_ohm.max(1e-9);
+        self.r = clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9);
     }
 }
 
@@ -79,13 +92,17 @@ pub struct WdfCapacitor {
 impl WdfCapacitor {
     #[must_use]
     pub fn new(c_farad: f64, sample_rate: f64) -> Self {
-        let r = 1.0 / (2.0 * c_farad.max(1e-15) * sample_rate.max(1.0));
+        let c = clamp_finite_positive(c_farad, 1e-15, 1.0, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
+        let r = 1.0 / (2.0 * c * fs);
         Self { r, z: 0.0 }
     }
 
     /// Update capacitance without resetting wave energy state (no charge jump).
     pub fn set_capacitance(&mut self, c_farad: f64, sample_rate: f64) {
-        self.r = 1.0 / (2.0 * c_farad.max(1e-15) * sample_rate.max(1.0));
+        let c = clamp_finite_positive(c_farad, 1e-15, 1.0, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
+        self.r = 1.0 / (2.0 * c * fs);
     }
 
     /// Stored wave state `z = a[n-1]`.
@@ -104,7 +121,7 @@ impl WdfPort for WdfCapacitor {
 
     #[inline]
     fn accept_incident(&mut self, a: f64) {
-        self.z = a;
+        self.z = if a.is_finite() { a } else { 0.0 };
     }
 
     #[inline]
@@ -128,12 +145,16 @@ pub struct WdfInductor {
 impl WdfInductor {
     #[must_use]
     pub fn new(l_henry: f64, sample_rate: f64) -> Self {
-        let r = 2.0 * l_henry.max(1e-15) * sample_rate.max(1.0);
+        let l = clamp_finite_positive(l_henry, 1e-15, 1e3, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
+        let r = 2.0 * l * fs;
         Self { r, z: 0.0 }
     }
 
     pub fn set_inductance(&mut self, l_henry: f64, sample_rate: f64) {
-        self.r = 2.0 * l_henry.max(1e-15) * sample_rate.max(1.0);
+        let l = clamp_finite_positive(l_henry, 1e-15, 1e3, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
+        self.r = 2.0 * l * fs;
     }
 }
 
@@ -145,7 +166,7 @@ impl WdfPort for WdfInductor {
 
     #[inline]
     fn accept_incident(&mut self, a: f64) {
-        self.z = -a;
+        self.z = if a.is_finite() { -a } else { 0.0 };
     }
 
     #[inline]
@@ -170,19 +191,19 @@ impl WdfResistiveVoltageSource {
     #[must_use]
     pub fn new(r_ohm: f64) -> Self {
         Self {
-            r: r_ohm.max(1e-9),
+            r: clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9),
             vs: 0.0,
         }
     }
 
     #[inline]
     pub fn set_voltage(&mut self, vs: f64) {
-        self.vs = vs;
+        self.vs = if vs.is_finite() { vs } else { 0.0 };
     }
 
     #[inline]
     pub fn set_resistance(&mut self, r_ohm: f64) {
-        self.r = r_ohm.max(1e-9);
+        self.r = clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9);
     }
 }
 
@@ -328,8 +349,8 @@ impl WdfDiodeClipper {
         let cap = WdfCapacitor::new(c_farad, sample_rate);
         Self {
             network: WdfParallel::new(source, cap),
-            i_sat: i_sat.max(1e-18),
-            eta_vt: eta_vt.max(1e-4),
+            i_sat: clamp_finite_positive(i_sat, 1e-18, 1.0, 1e-18),
+            eta_vt: clamp_finite_positive(eta_vt, 1e-4, 10.0, 1e-4),
             v_last: 0.0,
         }
     }
@@ -353,15 +374,27 @@ impl WdfDiodeClipper {
     /// back into the linear network is `b_root = 2 * v - a_root`.
     #[inline]
     pub fn process_sample(&mut self, v_in: f64) -> f64 {
+        let v_in = if v_in.is_finite() { v_in } else { 0.0 };
         self.network.left.set_voltage(v_in);
-        let a_root = self.network.reflected();
+        let a_root_raw = self.network.reflected();
+        let a_root = if a_root_raw.is_finite() {
+            a_root_raw
+        } else {
+            self.network.reset();
+            self.v_last = 0.0;
+            0.0
+        };
         let r_p = self.network.port_resistance();
         let inv_vt = 1.0 / self.eta_vt;
         let k = 2.0 * r_p * self.i_sat;
 
         // Solve f(v) = v + k * sinh(v / eta_vt) - a_root = 0 via damped Newton
         // using a single exp() evaluation per iteration.
-        let mut v = self.v_last.clamp(-1.5, 1.5);
+        let mut v = if self.v_last.is_finite() {
+            self.v_last.clamp(-1.5, 1.5)
+        } else {
+            0.0
+        };
         for _ in 0..24 {
             let arg = (v * inv_vt).clamp(-40.0, 40.0);
             let e = arg.exp();
@@ -369,20 +402,34 @@ impl WdfDiodeClipper {
             let sinh_v = 0.5 * (e - inv_e);
             let cosh_v = 0.5 * (e + inv_e);
             let f = v + k * sinh_v - a_root;
+            if !f.is_finite() {
+                v = 0.0;
+                break;
+            }
             if f.abs() < 1e-13 {
                 break;
             }
             let df = 1.0 + k * inv_vt * cosh_v;
+            if !df.is_finite() || df <= 0.0 {
+                break;
+            }
             let step = (f / df).clamp(-0.5, 0.5);
+            if !step.is_finite() {
+                break;
+            }
             v -= step;
             if step.abs() < 1e-13 {
                 break;
             }
         }
+        if !v.is_finite() {
+            v = 0.0;
+        }
 
         self.v_last = v;
         let b_root = 2.0 * v - a_root;
-        self.network.accept_incident(b_root);
+        self.network
+            .accept_incident(if b_root.is_finite() { b_root } else { 0.0 });
         v
     }
 }

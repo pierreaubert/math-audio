@@ -250,6 +250,7 @@ impl AnalogProcessor for HarmonicModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         let anti_aliasing = self.anti_aliasing;
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {
             self.process_frame(frame, spec.channels, anti_aliasing);

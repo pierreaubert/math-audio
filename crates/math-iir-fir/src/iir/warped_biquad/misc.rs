@@ -53,25 +53,6 @@ pub fn unwarp_frequency<T: FilterFloat>(warped_hz: T, sample_rate: T, lambda: T)
     hz.max(T::zero()).min(sample_rate / lit::<T>(2.0))
 }
 
-/// Apply one first-order allpass section and return its output.
-///
-/// Transfer function: A(z) = (z^-1 − λ)/(1 − λ·z^-1)
-///
-/// Recurrence:
-/// ```text
-/// w      = input + λ·state
-/// output = state − λ·w
-/// state  ← w
-/// ```
-/// With λ = 0 this reduces to a unit delay: output = state, state ← input.
-#[inline(always)]
-pub(super) fn allpass_step<T: FilterFloat>(input: T, state: &mut T, lambda: T) -> T {
-    let w = input + lambda * *state;
-    let out = *state - lambda * w;
-    *state = w;
-    out
-}
-
 /// Precompute the constants needed for the closed-form implicit-equation solution.
 ///
 /// Returns `(inv_denom, one_minus_lam_sq)` where:

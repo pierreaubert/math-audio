@@ -1,52 +1,49 @@
 {
   "math-analog": {
-    "expect_used": 120,
-    "indexing_slicing": 677,
+    "expect_used": 118,
+    "indexing_slicing": 655,
     "unwrap_used": 53
   },
   "math-autodiff": {
-    "expect_used": 49,
-    "indexing_slicing": 1871,
-    "unwrap_used": 107
+    "expect_used": 19,
+    "indexing_slicing": 1852,
+    "unwrap_used": 45
   },
   "math-convex-hull": {
     "expect_used": 3,
-    "indexing_slicing": 213,
+    "indexing_slicing": 157,
     "unwrap_used": 5
   },
   "math-delaunay": {
     "expect_used": 1,
-    "indexing_slicing": 280,
-    "unwrap_used": 20
+    "indexing_slicing": 230,
+    "unwrap_used": 2
   },
   "math-dsp": {
-    "expect_used": 30,
-    "indexing_slicing": 3200,
+    "expect_used": 16,
+    "indexing_slicing": 3149,
     "unwrap_used": 35
   },
   "math-iir-fir": {
     "expect_used": 14,
-    "indexing_slicing": 1050,
-    "unwrap_used": 186
+    "indexing_slicing": 1032,
+    "unwrap_used": 12
   },
   "math-optimisation": {
-    "expect_used": 177,
-    "indexing_slicing": 1839,
-    "panic": 2,
-    "unwrap_used": 56
+    "expect_used": 169,
+    "indexing_slicing": 1747,
+    "unwrap_used": 8
   },
   "math-qa": {
-    "expect_used": 10,
-    "indexing_slicing": 44,
-    "panic": 13,
-    "unwrap_used": 10
+    "expect_used": 5,
+    "indexing_slicing": 23,
+    "panic": 9,
+    "unwrap_used": 5
   },
   "math-rir": {
-    "expect_used": 4,
-    "indexing_slicing": 507,
-    "unwrap_used": 6
+    "indexing_slicing": 493
   },
   "math-test-functions": {
-    "indexing_slicing": 113
+    "indexing_slicing": 109
   }
 }

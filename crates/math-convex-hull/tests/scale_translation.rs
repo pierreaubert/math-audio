@@ -82,3 +82,63 @@ fn thin_tetrahedron_respects_extent_relative_tolerance() {
         }
     }
 }
+
+#[test]
+fn extreme_scales_deduplicate_and_build_valid_hulls() {
+    // Tiny scale (1e-150 and 1e-155) with exact duplicates: old eps_sq = eps*eps
+    // underflows or cross-product magnitude underflows, failing to build or
+    // failing to deduplicate.
+    for scale in [1.0e-150_f64, 1.0e-155_f64] {
+        let mut points = vec![
+            Vertex::new(0.0, 0.0, 0.0),
+            Vertex::new(scale, 0.0, 0.0),
+            Vertex::new(0.0, scale, 0.0),
+            Vertex::new(0.0, 0.0, scale),
+        ];
+        // Add exact duplicates of every vertex
+        let dup = points.clone();
+        points.extend(dup);
+
+        let hull =
+            ConvexHull3D::build(&points).unwrap_or_else(|e| panic!("scale={scale:e} failed: {e}"));
+        assert_eq!(hull.num_faces(), 4, "scale={scale:e}");
+        assert_eq!(
+            hull.num_vertices(),
+            4,
+            "scale={scale:e}: duplicates must be removed"
+        );
+        for face in hull.faces() {
+            let mag = face.normal(hull.vertices()).magnitude();
+            assert!(
+                (mag - 1.0).abs() < 1e-12,
+                "scale={scale:e}: normal magnitude {mag}"
+            );
+        }
+    }
+
+    // Extreme large scales (1e150 and 1e165): old eps_sq = eps*eps overflows to
+    // +INFINITY above ~1.35e164 (collapsing all vertices into 1) and cross
+    // product magnitude overflows above 1e77.
+    for scale in [1.0e150_f64, 1.0e165_f64] {
+        let cube: Vec<Vertex> = (0..8)
+            .map(|i| {
+                Vertex::new(
+                    f64::from(i & 1) * scale,
+                    f64::from((i >> 1) & 1) * scale,
+                    f64::from((i >> 2) & 1) * scale,
+                )
+            })
+            .collect();
+        let hull =
+            ConvexHull3D::build(&cube).unwrap_or_else(|e| panic!("scale={scale:e} failed: {e}"));
+        assert_eq!(hull.num_faces(), 12, "scale={scale:e}");
+        assert_eq!(hull.num_vertices(), 8, "scale={scale:e}");
+        for face in hull.faces() {
+            let mag = face.normal(hull.vertices()).magnitude();
+            assert!(
+                (mag - 1.0).abs() < 1e-12,
+                "scale={scale:e}: normal magnitude {mag}"
+            );
+        }
+    }
+}

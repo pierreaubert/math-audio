@@ -242,7 +242,7 @@ qa_cov_convex_hull := "90"
 qa_cov_delaunay := "88"
 qa_cov_dsp := "82"
 qa_cov_iir_fir := "80"
-qa_cov_optimisation := "62"
+qa_cov_optimisation := "75"
 qa_cov_rir := "94"
 qa_cov_test_functions := "90"
 qa_cov_math_qa := "90"
@@ -349,13 +349,29 @@ qa-mathqa-records:
 	{{cargo}} test -p math-qa --tests --release -- --nocapture 2>&1 | tee "$qa_log"
 	{{cargo}} run -p math-qa --bin verify-qa-results --release -- "$qa_log"
 
-# Smoke tier: contract + fast engine comparisons (references are required).
+# Smoke tier: contract + all manifest cases tagged tier = "smoke".
 qa-mathqa-smoke:
-	{{cargo}} test -p math-qa --release --test qa_contract --test wolfram_biquad_response --test wolfram_fft_peak --test wolfram_schroeder_t60 --test wolfram_comb_first_dip --test wolfram_third_octave_spl --test wolfram_svf_response --test wolfram_test_functions --test wolfram_kautz_correction --test wolfram_sti --test wolfram_capture_tdoa --test wolfram_capture_array
+	#!/usr/bin/env bash
+	set -euo pipefail
+	args=(--test qa_contract)
+	while IFS= read -r target; do
+		if [ -n "$target" ]; then
+			args+=(--test "$target")
+		fi
+	done < <({{cargo}} run -q -p math-qa --bin verify-qa-results --release -- --list-tier smoke)
+	{{cargo}} test -p math-qa --release "${args[@]}"
 
-# Deep tier: direct-summation spot comparisons (engine-heavy goldens).
+# Deep tier: all manifest cases tagged tier = "deep".
 qa-mathqa-deep:
-	{{cargo}} test -p math-qa --release --test wolfram_waterfall_spots --test wolfram_morlet_spots
+	#!/usr/bin/env bash
+	set -euo pipefail
+	args=()
+	while IFS= read -r target; do
+		if [ -n "$target" ]; then
+			args+=(--test "$target")
+		fi
+	done < <({{cargo}} run -q -p math-qa --bin verify-qa-results --release -- --list-tier deep)
+	{{cargo}} test -p math-qa --release "${args[@]}"
 
 # Regenerate engine-blessed goldens (needs an activated Wolfram Engine:
 # WOLFRAMSCRIPT=wolframscript just qa-goldens).
@@ -366,10 +382,13 @@ qa-goldens:
 	engine="${WOLFRAMSCRIPT:-wolframscript}"
 	kernel_default="/Applications/Wolfram Engine.app/Contents/Resources/Wolfram Player.app/Contents/MacOS/WolframKernel"
 	if [ -z "${WolframKernel:-}" ] && [ -f "$kernel_default" ]; then export WolframKernel="$kernel_default"; fi
+	raw_out="$(mktemp)"
+	trap 'rm -f "$raw_out"' EXIT
 	for script in crates/math-qa/wolfram/*.wls; do
 		base="$(basename "$script" .wls)"
 		echo "--- $base"
-		"$engine" -file "$script" | tail -n 1 > "crates/math-qa/wolfram/goldens/$base.json"
+		"$engine" -file "$script" > "$raw_out"
+		{{cargo}} run -q -p math-qa --bin verify-qa-results --release -- --write-golden "$raw_out" "crates/math-qa/wolfram/goldens/$base.json"
 	done
 	{{cargo}} test -p math-qa --release --test qa_contract
 

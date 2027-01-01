@@ -2,7 +2,7 @@
 // LR4 Crossover — Linkwitz-Riley 4th-order crossover utility
 // ============================================================================
 
-use crate::traits::{FilterFloat, lit};
+use crate::traits::{FilterFloat, lit, sanitize_freq, sanitize_rate_and_freq};
 use crate::{Biquad, BiquadFilterType};
 
 /// Standard multiband crossover presets: (freq1, freq2, freq3, freq4).
@@ -34,6 +34,7 @@ pub struct Lr4Crossover<T: FilterFloat = f64> {
 impl<T: FilterFloat> Lr4Crossover<T> {
     /// Create a new LR4 crossover at the given frequency.
     pub fn new(freq: T, sample_rate: T, channels: usize) -> Self {
+        let (sample_rate, freq) = sanitize_rate_and_freq(sample_rate, freq);
         let butterworth_q: T = T::FRAC_1_SQRT_2();
 
         let make_pair = |filter_type: BiquadFilterType| -> [Biquad<T>; 2] {
@@ -90,9 +91,17 @@ impl<T: FilterFloat> Lr4Crossover<T> {
     /// Update the crossover frequency. Recomputes all filter coefficients
     /// without resetting filter state (click-free).
     pub fn set_frequency(&mut self, freq: T) {
+        if !freq.is_finite() {
+            return;
+        }
+        let freq = sanitize_freq(freq, self.sample_rate);
         if (freq - self.freq).abs() < lit(0.001) {
             return;
         }
+        self.apply_frequency(freq);
+    }
+
+    fn apply_frequency(&mut self, freq: T) {
         self.freq = freq;
         let butterworth_q: T = T::FRAC_1_SQRT_2();
 
@@ -116,32 +125,22 @@ impl<T: FilterFloat> Lr4Crossover<T> {
         }
     }
 
-    /// Reset all filter states to zero by reinitializing filters.
+    /// Reset all filter states to zero without recomputing coefficients.
     pub fn reset(&mut self) {
-        let butterworth_q: T = T::FRAC_1_SQRT_2();
         for ch in 0..self.channels {
             for stage in 0..2 {
-                self.lowpass[ch][stage] = Biquad::new(
-                    BiquadFilterType::Lowpass,
-                    self.freq,
-                    self.sample_rate,
-                    butterworth_q,
-                    T::zero(),
-                );
-                self.highpass[ch][stage] = Biquad::new(
-                    BiquadFilterType::Highpass,
-                    self.freq,
-                    self.sample_rate,
-                    butterworth_q,
-                    T::zero(),
-                );
+                self.lowpass[ch][stage].reset();
+                self.highpass[ch][stage].reset();
             }
         }
     }
 
     /// Reset state and set the exact cutoff, including changes below the live-update threshold.
     pub fn reset_at_frequency(&mut self, freq: T) {
-        self.freq = freq;
+        if freq.is_finite() {
+            let freq = sanitize_freq(freq, self.sample_rate);
+            self.apply_frequency(freq);
+        }
         self.reset();
     }
 

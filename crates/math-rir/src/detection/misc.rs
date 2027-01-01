@@ -1,24 +1,37 @@
 use crate::config::SsirConfig;
 
+/// Linear amplitude threshold corresponding to `-11 dB` (`10^(-11/20)`).
+const DIRECT_SOUND_LINEAR_RATIO: f64 = 0.281_838_293_126_445_37;
+
 /// Find the direct sound arrival time in a RIR.
 ///
 /// Implements Algorithm 1 from Pawlak & Lee (2026):
-/// 1. Compute log magnitude: L_x = 20 · log10(|x|)
-/// 2. Find the global maximum.
-/// 3. Direct sound = the earliest local maximum within 11 dB of that maximum.
+/// 1. Find the global peak magnitude `peak_abs = max(|x|)`.
+/// 2. Direct sound = the earliest local maximum of `|x|` within 11 dB of
+///    that maximum (`|x| >= peak_abs * 10^(-11/20)`), returning the leading
+///    index of any flat plateau.
+///
+/// Uses a zero-allocation streaming linear comparison equivalent to the
+/// log-magnitude definition without evaluating `log10` per sample.
 ///
 /// The direct sound search intentionally does **not** use minimum-distance
 /// peak suppression: magnitude-greedy suppression can discard an earlier,
 /// physically correct direct arrival when a stronger reflection occurs inside
 /// the suppression radius.
 pub(crate) fn find_direct_sound_toa(rir: &[f32], _config: &SsirConfig) -> Option<usize> {
-    if rir.is_empty() || rir.iter().any(|x| !x.is_finite()) {
+    if rir.is_empty() {
         return None;
     }
-    let peak_abs = rir
-        .iter()
-        .map(|&x| (x as f64).abs())
-        .fold(0.0_f64, f64::max);
+    let mut peak_abs = 0.0_f64;
+    for &x in rir {
+        if !x.is_finite() {
+            return None;
+        }
+        let a = f64::from(x).abs();
+        if a > peak_abs {
+            peak_abs = a;
+        }
+    }
     if peak_abs == 0.0 {
         return None;
     }
@@ -26,22 +39,31 @@ pub(crate) fn find_direct_sound_toa(rir: &[f32], _config: &SsirConfig) -> Option
         return earliest_abs_max(rir);
     }
 
-    // Step 1: Compute normalized log magnitude (20 * log10(|x| / peak_abs))
-    // so detection is invariant to overall signal scaling.
-    let log_mag: Vec<f64> = rir
-        .iter()
-        .map(|&x| {
-            let rel = ((x as f64).abs() / peak_abs).max(1e-20); // avoid log(0)
-            20.0 * rel.log10()
-        })
-        .collect();
+    // 20 * log10(|x| / peak_abs) >= -11.0  <=>  |x| >= peak_abs * 10^(-11/20).
+    let amp_threshold = peak_abs * DIRECT_SOUND_LINEAR_RATIO;
+    let len = rir.len();
+    let mut i = 0;
+    while i < len {
+        let val = f64::from(rir[i]).abs();
+        let plateau_start = i;
+        let mut plateau_end = i;
+        while plateau_end + 1 < len && f64::from(rir[plateau_end + 1]).abs() == val {
+            plateau_end += 1;
+        }
 
-    let global_max = log_mag.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let threshold = global_max - 11.0;
+        if val >= amp_threshold {
+            let left_lower = plateau_start == 0 || val > f64::from(rir[plateau_start - 1]).abs();
+            let right_lower = plateau_end + 1 == len || val > f64::from(rir[plateau_end + 1]).abs();
+            let has_neighbor = plateau_start > 0 || plateau_end + 1 < len;
+            if has_neighbor && left_lower && right_lower {
+                return Some(plateau_start);
+            }
+        }
 
-    local_peak_indices(&log_mag)
-        .into_iter()
-        .find(|&i| log_mag[i] >= threshold)
+        i = plateau_end + 1;
+    }
+
+    None
 }
 
 /// Compute angular distance between two DOA unit vectors in radians.
@@ -76,6 +98,7 @@ fn earliest_abs_max(rir: &[f32]) -> Option<usize> {
 }
 
 /// Find local maxima in a signal, returning the first sample of a plateau.
+#[cfg(test)]
 pub(super) fn local_peak_indices(signal: &[f64]) -> Vec<usize> {
     let mut peaks = Vec::new();
     let len = signal.len();
@@ -149,10 +172,13 @@ pub(super) fn median_of(values: &mut [f64]) -> f64 {
     if valid_len == 0 {
         return f64::NAN;
     }
-    values[..valid_len].sort_by(|a, b| a.total_cmp(b));
+    let valid = &mut values[..valid_len];
+    let mid = valid_len / 2;
+    let (lower, upper_median, _) = valid.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
     if valid_len.is_multiple_of(2) {
-        (values[valid_len / 2 - 1] + values[valid_len / 2]) / 2.0
+        let lower_median = lower.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (lower_median + *upper_median) * 0.5
     } else {
-        values[valid_len / 2]
+        *upper_median
     }
 }

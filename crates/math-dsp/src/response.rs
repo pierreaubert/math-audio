@@ -6,26 +6,38 @@ use std::f64::consts::PI;
 
 /// Complex response of an IIR biquad at `freq_hz`.
 pub fn biquad_complex_response(biquad: &Biquad<f64>, freq_hz: f64) -> Complex64 {
+    if !biquad.srate.is_finite() || biquad.srate <= 0.0 || !freq_hz.is_finite() {
+        return Complex64::new(f64::NAN, f64::NAN);
+    }
     let (a1, a2, b0, b1, b2) = biquad.constants();
     let omega = 2.0 * PI * freq_hz / biquad.srate;
-    let z_inv = Complex64::from_polar(1.0, -omega);
+    let (sin_w, cos_w) = omega.sin_cos();
+    let z_inv = Complex64::new(cos_w, -sin_w);
     let z_inv2 = z_inv * z_inv;
     let num = b0 + b1 * z_inv + b2 * z_inv2;
     let den = 1.0 + a1 * z_inv + a2 * z_inv2;
+    if den.norm_sqr() == 0.0 {
+        return Complex64::new(f64::NAN, f64::NAN);
+    }
     num / den
 }
 
-/// Complex response of an FIR impulse at `freq_hz`.
+/// Complex response of an FIR impulse at `freq_hz`, evaluated via Horner's rule.
 pub fn fir_complex_response(taps: &[f64], freq_hz: f64, sample_rate: f64) -> Complex64 {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 || !freq_hz.is_finite() {
+        return Complex64::new(f64::NAN, f64::NAN);
+    }
     if taps.is_empty() {
         return Complex64::new(1.0, 0.0);
     }
-    let omega = -2.0 * PI * freq_hz / sample_rate;
-    taps.iter()
-        .enumerate()
-        .fold(Complex64::new(0.0, 0.0), |acc, (idx, tap)| {
-            acc + Complex64::from_polar(*tap, omega * idx as f64)
-        })
+    let omega = 2.0 * PI * freq_hz / sample_rate;
+    let (sin_w, cos_w) = omega.sin_cos();
+    let z_inv = Complex64::new(cos_w, -sin_w);
+    let mut acc = Complex64::new(0.0, 0.0);
+    for &tap in taps.iter().rev() {
+        acc = acc * z_inv + tap;
+    }
+    acc
 }
 
 /// Approximate the runtime LR4 crossover response for one output band.

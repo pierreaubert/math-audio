@@ -1,7 +1,8 @@
 //! Multi-channel biquad processing with SIMD auto-vectorization.
 
 use super::biquad::{Biquad, BiquadFilterType};
-use crate::traits::FilterFloat;
+use crate::denormals::ScopedFlushToZero;
+use crate::traits::{FilterFloat, sanitize_sample};
 use std::fmt;
 
 /// A bank of biquad filters sharing coefficients but with independent per-channel state.
@@ -112,10 +113,6 @@ impl<T: FilterFloat> BiquadBank<T> {
     pub fn update_params(&mut self, freq: T, srate: T, q: T, db_gain: T) {
         let tmp = Biquad::new(self.filter_type, freq, srate, q, db_gain);
         self.copy_coefficients_from(&tmp);
-        self.freq = freq;
-        self.srate = srate;
-        self.q = tmp.q; // Use the clamped/defaulted Q from Biquad::new
-        self.db_gain = db_gain;
     }
 
     /// Copy coefficients from a Biquad.
@@ -186,37 +183,40 @@ impl<T: FilterFloat> BiquadBank<T> {
         let b2 = self.b2;
         let a1 = self.a1;
         let a2 = self.a2;
+        let (Some(s1), Some(s2)) = (self.s1.get_mut(..nc), self.s2.get_mut(..nc)) else {
+            return;
+        };
 
-        // Process pairs of channels — the compiler can auto-vectorize this
-        // into paired-element SIMD (e.g., f64x2 on SSE2, f32x4 on NEON) because the
-        // two iterations are independent (no data dependency between them).
-        let mut ch = 0;
-        while ch + 1 < nc {
-            let x0 = samples[ch];
-            let x1 = samples[ch + 1];
-            let s1_0 = self.s1[ch];
-            let s1_1 = self.s1[ch + 1];
-            let s2_0 = self.s2[ch];
-            let s2_1 = self.s2[ch + 1];
-
-            let y0 = b0 * x0 + s1_0;
-            let y1 = b0 * x1 + s1_1;
-            self.s1[ch] = b1 * x0 - a1 * y0 + s2_0;
-            self.s1[ch + 1] = b1 * x1 - a1 * y1 + s2_1;
-            self.s2[ch] = b2 * x0 - a2 * y0;
-            self.s2[ch + 1] = b2 * x1 - a2 * y1;
-
-            samples[ch] = y0;
-            samples[ch + 1] = y1;
-            ch += 2;
+        let (sample_chunks, sample_rem) = samples.as_chunks_mut::<2>();
+        let (s1_chunks, s1_rem) = s1.as_chunks_mut::<2>();
+        let (s2_chunks, s2_rem) = s2.as_chunks_mut::<2>();
+        for (([samp0, samp1], [s1_0, s1_1]), [s2_0, s2_1]) in sample_chunks
+            .iter_mut()
+            .zip(s1_chunks.iter_mut())
+            .zip(s2_chunks.iter_mut())
+        {
+            let x0 = sanitize_sample(*samp0);
+            let x1 = sanitize_sample(*samp1);
+            let y0 = b0 * x0 + *s1_0;
+            let y1 = b0 * x1 + *s1_1;
+            *s1_0 = b1 * x0 - a1 * y0 + *s2_0;
+            *s1_1 = b1 * x1 - a1 * y1 + *s2_1;
+            *s2_0 = b2 * x0 - a2 * y0;
+            *s2_1 = b2 * x1 - a2 * y1;
+            *samp0 = y0;
+            *samp1 = y1;
         }
         // Handle odd last channel (scalar)
-        if ch < nc {
-            let x = samples[ch];
-            let y = b0 * x + self.s1[ch];
-            self.s1[ch] = b1 * x - a1 * y + self.s2[ch];
-            self.s2[ch] = b2 * x - a2 * y;
-            samples[ch] = y;
+        for ((samp, st1), st2) in sample_rem
+            .iter_mut()
+            .zip(s1_rem.iter_mut())
+            .zip(s2_rem.iter_mut())
+        {
+            let x = sanitize_sample(*samp);
+            let y = b0 * x + *st1;
+            *st1 = b1 * x - a1 * y + *st2;
+            *st2 = b2 * x - a2 * y;
+            *samp = y;
         }
     }
 
@@ -229,42 +229,62 @@ impl<T: FilterFloat> BiquadBank<T> {
         let b2 = self.b2;
         let a1 = self.a1;
         let a2 = self.a2;
+        let (Some(x1_buf), Some(x2_buf), Some(y1_buf), Some(y2_buf)) = (
+            self.x1.get_mut(..nc),
+            self.x2.get_mut(..nc),
+            self.y1.get_mut(..nc),
+            self.y2.get_mut(..nc),
+        ) else {
+            return;
+        };
 
-        let mut ch = 0;
-        while ch + 1 < nc {
-            let x0 = samples[ch];
-            let x1_in = samples[ch + 1];
+        let (sample_chunks, sample_rem) = samples.as_chunks_mut::<2>();
+        let (x1_chunks, x1_rem) = x1_buf.as_chunks_mut::<2>();
+        let (x2_chunks, x2_rem) = x2_buf.as_chunks_mut::<2>();
+        let (y1_chunks, y1_rem) = y1_buf.as_chunks_mut::<2>();
+        let (y2_chunks, y2_rem) = y2_buf.as_chunks_mut::<2>();
+        for (((([samp0, samp1], [x1_0, x1_1]), [x2_0, x2_1]), [y1_0, y1_1]), [y2_0, y2_1]) in
+            sample_chunks
+                .iter_mut()
+                .zip(x1_chunks.iter_mut())
+                .zip(x2_chunks.iter_mut())
+                .zip(y1_chunks.iter_mut())
+                .zip(y2_chunks.iter_mut())
+        {
+            let x0 = sanitize_sample(*samp0);
+            let x1_in = sanitize_sample(*samp1);
 
-            let y0 =
-                b0 * x0 + b1 * self.x1[ch] + b2 * self.x2[ch] - a1 * self.y1[ch] - a2 * self.y2[ch];
-            let y1 = b0 * x1_in + b1 * self.x1[ch + 1] + b2 * self.x2[ch + 1]
-                - a1 * self.y1[ch + 1]
-                - a2 * self.y2[ch + 1];
+            let y0 = b0 * x0 + b1 * *x1_0 + b2 * *x2_0 - a1 * *y1_0 - a2 * *y2_0;
+            let y1 = b0 * x1_in + b1 * *x1_1 + b2 * *x2_1 - a1 * *y1_1 - a2 * *y2_1;
 
-            self.x2[ch] = self.x1[ch];
-            self.x1[ch] = x0;
-            self.y2[ch] = self.y1[ch];
-            self.y1[ch] = y0;
+            *x2_0 = *x1_0;
+            *x1_0 = x0;
+            *y2_0 = *y1_0;
+            *y1_0 = y0;
 
-            self.x2[ch + 1] = self.x1[ch + 1];
-            self.x1[ch + 1] = x1_in;
-            self.y2[ch + 1] = self.y1[ch + 1];
-            self.y1[ch + 1] = y1;
+            *x2_1 = *x1_1;
+            *x1_1 = x1_in;
+            *y2_1 = *y1_1;
+            *y1_1 = y1;
 
-            samples[ch] = y0;
-            samples[ch + 1] = y1;
-            ch += 2;
+            *samp0 = y0;
+            *samp1 = y1;
         }
         // Handle odd last channel (scalar)
-        if ch < nc {
-            let x = samples[ch];
-            let y =
-                b0 * x + b1 * self.x1[ch] + b2 * self.x2[ch] - a1 * self.y1[ch] - a2 * self.y2[ch];
-            self.x2[ch] = self.x1[ch];
-            self.x1[ch] = x;
-            self.y2[ch] = self.y1[ch];
-            self.y1[ch] = y;
-            samples[ch] = y;
+        for ((((samp, x1s), x2s), y1s), y2s) in sample_rem
+            .iter_mut()
+            .zip(x1_rem.iter_mut())
+            .zip(x2_rem.iter_mut())
+            .zip(y1_rem.iter_mut())
+            .zip(y2_rem.iter_mut())
+        {
+            let x = sanitize_sample(*samp);
+            let y = b0 * x + b1 * *x1s + b2 * *x2s - a1 * *y1s - a2 * *y2s;
+            *x2s = *x1s;
+            *x1s = x;
+            *y2s = *y1s;
+            *y1s = y;
+            *samp = y;
         }
     }
 
@@ -273,15 +293,25 @@ impl<T: FilterFloat> BiquadBank<T> {
     /// `buffer` contains `num_frames * num_channels` samples in interleaved order:
     /// `[ch0_f0, ch1_f0, ..., chN_f0, ch0_f1, ch1_f1, ..., chN_f1, ...]`
     ///
+    /// Enables Flush-to-Zero / Denormals-Are-Zero for the duration of the block
+    /// via [`ScopedFlushToZero`](crate::denormals::ScopedFlushToZero).
+    ///
     /// # Panics
     ///
     /// Debug-asserts that `buffer.len() >= num_frames * num_channels`.
     pub fn process_interleaved_block(&mut self, buffer: &mut [T], num_frames: usize) {
+        let _ftz = ScopedFlushToZero::new();
         let nc = self.num_channels;
-        let buffer = &mut buffer[..num_frames * nc];
-        for frame_idx in 0..num_frames {
-            let offset = frame_idx * nc;
-            self.process_interleaved_frame(&mut buffer[offset..offset + nc]);
+        if nc == 0 {
+            return;
+        }
+        let total = num_frames.saturating_mul(nc);
+        assert!(
+            buffer.len() >= total,
+            "buffer shorter than num_frames * num_channels"
+        );
+        for frame in buffer.chunks_exact_mut(nc).take(num_frames) {
+            self.process_interleaved_frame(frame);
         }
     }
 }

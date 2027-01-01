@@ -37,7 +37,8 @@ impl EnvelopeFollower {
     }
 
     fn ms_to_coeff(time_ms: f32, sample_rate: f64) -> f32 {
-        if time_ms <= 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        if !time_ms.is_finite() || time_ms <= 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0
+        {
             return 0.0;
         }
         (-1.0 / (f64::from(time_ms) * 0.001 * sample_rate)).exp() as f32
@@ -45,12 +46,12 @@ impl EnvelopeFollower {
 
     /// Process one sample (provide absolute value of input).
     ///
-    /// Returns the current envelope value. NaN/inf inputs are treated as zero
-    /// to prevent permanent envelope corruption.
+    /// Returns the current envelope value. Non-finite inputs are treated as zero
+    /// and negative inputs are clamped to zero to prevent envelope corruption.
     #[inline]
     pub fn process(&mut self, input_abs: f32) -> f32 {
         let input_abs = if input_abs.is_finite() {
-            input_abs
+            input_abs.max(0.0)
         } else {
             0.0
         };

@@ -56,15 +56,27 @@ pub struct SynchronizedSweep {
 }
 
 impl SynchronizedSweep {
+    /// Maximum offline sweep length (`2^26` samples ≈ 23 min at 48 kHz) to
+    /// prevent unbounded allocation on extreme durations or sample rates.
+    const MAX_SAMPLES: usize = 1 << 26;
+
     /// Design a phase-synchronized exponential sweep from `f1_hz` to `f2_hz`
     /// with approximate duration `approx_duration_s` seconds.
     ///
     /// # Panics
     ///
-    /// Panics if `f1_hz <= 0`, `f2_hz <= f1_hz`, `sample_rate <= 2 * f2_hz`,
-    /// or `approx_duration_s <= 0`.
+    /// Panics if any parameter is non-finite, `f1_hz <= 0`, `f2_hz <= f1_hz`,
+    /// `sample_rate <= 2 * f2_hz`, `approx_duration_s <= 0`, or the resulting
+    /// sample count exceeds `2^26`.
     #[must_use]
     pub fn new(f1_hz: f64, f2_hz: f64, approx_duration_s: f64, sample_rate: f64) -> Self {
+        assert!(
+            f1_hz.is_finite()
+                && f2_hz.is_finite()
+                && approx_duration_s.is_finite()
+                && sample_rate.is_finite(),
+            "sweep parameters must be finite"
+        );
         assert!(
             f1_hz > 0.0 && f2_hz > f1_hz,
             "invalid sweep frequency range"
@@ -79,14 +91,19 @@ impl SynchronizedSweep {
         let k = (f1_hz * approx_duration_s / ln_ratio).round().max(1.0);
         let rate_l = k / f1_hz;
         let duration_s = rate_l * ln_ratio;
-        let n_samples = (duration_s * sample_rate).round() as usize;
+        let raw_samples = (duration_s * sample_rate).round();
+        assert!(
+            raw_samples.is_finite() && raw_samples <= Self::MAX_SAMPLES as f64,
+            "sweep sample count exceeds maximum supported length"
+        );
+        let n_samples = (raw_samples as usize).max(16);
 
         Self {
             f1_hz,
             f2_hz,
             sample_rate,
             rate_l,
-            n_samples: n_samples.max(16),
+            n_samples,
         }
     }
 
@@ -204,7 +221,7 @@ pub fn harmonics_to_monomial_branches(harmonics: &[Vec<f64>]) -> Vec<Vec<f64>> {
     if m_max == 0 {
         return Vec::new();
     }
-    let ir_len = harmonics[0].len();
+    let ir_len = harmonics.iter().map(Vec::len).min().unwrap_or(0);
 
     // Forward relation for sin^k(phi) = sum_m A[m][k] * h_m_basis:
     // Specifically for Novak's synchronized sweep (sin phase convention):

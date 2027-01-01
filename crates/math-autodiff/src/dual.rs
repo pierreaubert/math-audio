@@ -10,6 +10,7 @@
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
+use crate::error::AutodiffError;
 use crate::module::{Scalar, fconst};
 
 /// Forward-mode dual number with `P` tangent components.
@@ -30,6 +31,23 @@ impl<T: Scalar, const P: usize> Dual<T, P> {
             val,
             eps: [T::zero(); P],
         }
+    }
+
+    /// Fallible constructor for a seed variable dual number with `eps[index] = 1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `index >= P`.
+    #[inline]
+    pub fn try_variable(val: T, index: usize) -> Result<Self, AutodiffError> {
+        if index >= P {
+            return Err(AutodiffError::Message(format!(
+                "Dual::try_variable index {index} out of bounds for P = {P}"
+            )));
+        }
+        let mut eps = [T::zero(); P];
+        eps[index] = T::one();
+        Ok(Self { val, eps })
     }
 
     /// Create a seed variable dual number with `eps[index] = 1` and all other

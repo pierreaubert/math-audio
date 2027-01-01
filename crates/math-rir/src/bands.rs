@@ -68,6 +68,11 @@ pub struct BandpassWorkspace {
     scratch: Vec<f64>,
     filter: filtfilt::FiltfiltWorkspace<f64>,
     output: Vec<f32>,
+    // Reusable reflection-picker scratch buffers; remain empty unless
+    // `early_reflection_table_with_workspace` is invoked.
+    env_buf: Vec<f64>,
+    cand_buf: Vec<(usize, f64)>,
+    acc_buf: Vec<(usize, f32)>,
 }
 
 impl BandpassWorkspace {
@@ -85,8 +90,10 @@ impl BandpassWorkspace {
     /// are reused. Returns the filtered signal at the same sample rate.
     /// Empty input → empty output.
     ///
-    /// If the band edges are invalid or `order == 0`, the input is returned
-    /// unchanged (copied into the workspace output buffer).
+    /// `order == 0` performs an explicit broadband passthrough (copying `rir`
+    /// into the workspace output buffer). For `order > 0`, invalid or
+    /// above-Nyquist configurations return a zero-filled slice of length
+    /// `rir.len()` instead of leaking unfiltered broadband audio.
     pub fn process(
         &mut self,
         rir: &[f32],
@@ -95,28 +102,68 @@ impl BandpassWorkspace {
         sample_rate: f64,
         order: usize,
     ) -> &[f32] {
-        // Invalid configuration: return the input unchanged.
-        if rir.is_empty()
-            || !sample_rate.is_finite()
-            || sample_rate <= 0.0
-            || !fc.is_finite()
-            || fc <= 0.0
-            || order == 0
-        {
+        if rir.is_empty() {
+            self.output.clear();
+            return &self.output[..0];
+        }
+        if order == 0 {
             self.output.clear();
             self.output.extend_from_slice(rir);
             return &self.output[..rir.len()];
         }
+        if !fc.is_finite() || fc <= 0.0 {
+            self.output.resize(rir.len(), 0.0);
+            self.output.fill(0.0);
+            return &self.output[..rir.len()];
+        }
 
-        let (mut f_low, mut f_high) = width.bandedges(fc);
-        let nyquist = sample_rate * 0.5;
-        // Clamp the band edges so a 16 kHz centre on a 32 kHz sample rate
-        // doesn't ask for a 22 kHz lowpass.
-        f_low = f_low.max(1.0);
-        f_high = f_high.min(nyquist * 0.99);
-        if f_high <= f_low {
+        let (f_low, f_high) = width.bandedges(fc);
+        self.process_edges(rir, f_low, f_high, sample_rate, order)
+    }
+
+    /// Filter `rir` through a zero-phase Butterworth bandpass spanning
+    /// `[f_low, f_high]` Hz while reusing cached coefficients and scratch
+    /// buffers.
+    ///
+    /// `order == 0` returns `rir` unchanged. For `order > 0`, non-finite
+    /// samples, non-finite/non-positive rates or edges, or bands whose lower
+    /// edge reaches or exceeds `0.99 * Nyquist` return a zeroed buffer of
+    /// length `rir.len()`.
+    pub fn process_edges(
+        &mut self,
+        rir: &[f32],
+        f_low: f64,
+        f_high: f64,
+        sample_rate: f64,
+        order: usize,
+    ) -> &[f32] {
+        if rir.is_empty() {
+            self.output.clear();
+            return &self.output[..0];
+        }
+        if order == 0 {
             self.output.clear();
             self.output.extend_from_slice(rir);
+            return &self.output[..rir.len()];
+        }
+        if !crate::is_valid_rir(rir, sample_rate)
+            || !f_low.is_finite()
+            || !f_high.is_finite()
+            || f_low <= 0.0
+            || f_high <= 0.0
+        {
+            self.output.resize(rir.len(), 0.0);
+            self.output.fill(0.0);
+            return &self.output[..rir.len()];
+        }
+
+        let nyquist = sample_rate * 0.5;
+        let max_edge = nyquist * 0.99;
+        let f_low = f_low.max(1.0);
+        let f_high = f_high.min(max_edge);
+        if f_low >= max_edge || f_high <= f_low {
+            self.output.resize(rir.len(), 0.0);
+            self.output.fill(0.0);
             return &self.output[..rir.len()];
         }
 
@@ -162,6 +209,33 @@ impl BandpassWorkspace {
         }
 
         &self.output[..rir.len()]
+    }
+
+    /// Filter `rir` across `[f_low, f_high]` Hz and split-borrow the filtered
+    /// output alongside reusable reflection-picking scratch vectors.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn process_edges_with_scratch(
+        &mut self,
+        rir: &[f32],
+        f_low: f64,
+        f_high: f64,
+        sample_rate: f64,
+        order: usize,
+    ) -> (
+        &[f32],
+        &mut Vec<f64>,
+        &mut Vec<(usize, f64)>,
+        &mut Vec<(usize, f32)>,
+    ) {
+        let len = self
+            .process_edges(rir, f_low, f_high, sample_rate, order)
+            .len();
+        (
+            &self.output[..len],
+            &mut self.env_buf,
+            &mut self.cand_buf,
+            &mut self.acc_buf,
+        )
     }
 }
 
@@ -234,8 +308,8 @@ pub fn analyze_iso3382_bands(
 /// buffers, so long-record memory scales with the pool size rather than the
 /// total number of bands. Results retain the requested band order.
 ///
-/// # Panics
-/// Panics if nonempty bands are supplied with an empty workspace pool.
+/// When `contexts` is empty for a non-empty band list, falls back to a single
+/// temporary workspace without panicking.
 pub fn analyze_iso3382_bands_with_pool(
     rir: &[f32],
     sample_rate: f64,
@@ -244,10 +318,20 @@ pub fn analyze_iso3382_bands_with_pool(
     order: usize,
     contexts: &mut [BandAnalysisContext],
 ) -> Vec<(f64, Iso3382Metrics)> {
-    if bands.is_empty() {
+    if bands.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 {
         return Vec::new();
     }
-    assert!(!contexts.is_empty(), "band workspace pool cannot be empty");
+    if contexts.is_empty() {
+        let mut fallback = [BandAnalysisContext::new()];
+        return analyze_iso3382_bands_with_pool(
+            rir,
+            sample_rate,
+            bands,
+            width,
+            order,
+            &mut fallback,
+        );
+    }
     let mut output = Vec::with_capacity(bands.len());
     for batch in bands.chunks(contexts.len()) {
         output.extend(analyze_iso3382_bands_with_contexts(

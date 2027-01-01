@@ -114,8 +114,19 @@ impl SsirConfig {
     // -- helper conversions --
 
     /// Convert milliseconds to samples at the configured sample rate.
+    ///
+    /// Non-finite or non-positive durations or sample rates map safely to `0`.
     pub(crate) fn ms_to_samples(&self, ms: f64) -> usize {
-        (ms * self.sample_rate / 1000.0).round() as usize
+        if !ms.is_finite() || ms <= 0.0 || !self.sample_rate.is_finite() || self.sample_rate <= 0.0
+        {
+            return 0;
+        }
+        let samples = (ms * self.sample_rate / 1000.0).round();
+        if !samples.is_finite() || samples >= usize::MAX as f64 {
+            usize::MAX
+        } else {
+            samples as usize
+        }
     }
 
     /// LER window length in samples.

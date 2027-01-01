@@ -896,3 +896,108 @@ fn tape_model_head_bump_and_hf_loss_behave_as_declared() {
         "hf_loss should attenuate 12 kHz RMS: {hf_loss} vs {hf_off}"
     );
 }
+
+// ============================================================================
+// T004: Sag/Slew ±Infinity guards & Diode/Triode solver budgets (GAP-ANA-06, GAP-ANA-07)
+// ============================================================================
+
+#[test]
+fn power_supply_sag_and_slew_rate_limiter_reject_infinite_inputs() {
+    let mut sag = PowerSupplySag::new(48_000.0, 5.0, 0.8);
+    // Start at full rail (1.0); +Inf / -Inf / NaN must be treated as 0.0 demand
+    // so the rail stays at 1.0 instead of collapsing toward 0.2.
+    for &bad in &[f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let r = sag.process(bad);
+        assert!(
+            (r - 1.0).abs() < 1e-6,
+            "PowerSupplySag collapsed on non-finite input {bad}: rail={r}"
+        );
+    }
+
+    let mut slew = SlewRateLimiter::new(48_000.0, 0.05);
+    let initial = slew.process(0.25);
+    for &bad in &[f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let out = slew.process(bad);
+        assert_eq!(
+            out, initial,
+            "SlewRateLimiter slewed on non-finite input {bad}: {out} != {initial}"
+        );
+    }
+}
+
+#[test]
+fn diode_clipper_transient_iteration_budget_and_triode_high_drive_lut_coverage() {
+    use math_audio_analog::{DiodeClipperModel, DiodeFlavor, TriodeStageModel};
+
+    let fs = 48_000.0;
+    let frames = 1_024;
+    let spec = ProcessSpec::new(fs, 2, frames);
+
+    // DiodeClipperModel: <= 6 average Newton iterations across driven transients
+    // and 0 fallbacks for both Silicon and Germanium at +24 dB and +36 dB.
+    for flavor in [DiodeFlavor::Silicon, DiodeFlavor::Germanium] {
+        for drive_db in [24.0_f32, 36.0_f32] {
+            let mut model = DiodeClipperModel::new();
+            model.set_flavor(flavor);
+            model.set_drive_db(drive_db).unwrap();
+            model.prepare(spec).unwrap();
+
+            let mut buf: Vec<f32> = (0..frames * 2)
+                .map(|i| {
+                    let n = i / 2;
+                    let tone = (TAU * 1_000.0 * n as f32 / fs).sin();
+                    // Alternate hot sine and step/spike transients
+                    if n % 64 < 8 {
+                        if i % 2 == 0 { 1.0 } else { -1.0 }
+                    } else {
+                        tone
+                    }
+                })
+                .collect();
+            model.process_interleaved(&mut buf, frames).unwrap();
+            assert!(buf.iter().all(|v| v.is_finite()));
+
+            let (solves, fallbacks) = model.solve_stats();
+            let iters = model.solve_iterations();
+            let avg_iters = iters as f64 / solves.max(1) as f64;
+            assert_eq!(
+                fallbacks, 0,
+                "DiodeClipper({flavor:?}, {drive_db} dB) had {fallbacks} fallbacks"
+            );
+            assert!(
+                avg_iters <= 6.0,
+                "DiodeClipper({flavor:?}, {drive_db} dB) avg iterations {avg_iters:.2} > 6.0 (solves={solves}, iters={iters})"
+            );
+        }
+    }
+
+    // TriodeStageModel: +24 dB and +36 dB drive (including ±16.0 peak rails)
+    // must achieve 0 Newton fallbacks via full-range O(1) LUT + cutoff coverage.
+    for drive_db in [24.0_f32, 36.0_f32] {
+        let mut model = TriodeStageModel::new();
+        model.set_drive_db(drive_db).unwrap();
+        model.prepare(spec).unwrap();
+
+        let mut buf: Vec<f32> = (0..frames * 2)
+            .map(|i| {
+                let n = i / 2;
+                let amp = if n < 512 { 1.0 } else { 16.0 };
+                amp * (TAU * 440.0 * n as f32 / fs).sin()
+            })
+            .collect();
+        model.process_interleaved(&mut buf, frames).unwrap();
+        assert!(buf.iter().all(|v| v.is_finite()));
+
+        let (solves, fallbacks) = model.solve_stats();
+        let newton_fallbacks = model.newton_fallbacks();
+        assert_eq!(solves, (frames * 2) as u64);
+        assert_eq!(
+            fallbacks, 0,
+            "TriodeStage({drive_db} dB) had {fallbacks} loose/hold fallbacks"
+        );
+        assert_eq!(
+            newton_fallbacks, 0,
+            "TriodeStage({drive_db} dB) dropped out of O(1) LUT into Newton {newton_fallbacks} times"
+        );
+    }
+}

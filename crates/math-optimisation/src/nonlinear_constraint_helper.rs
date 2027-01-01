@@ -1,7 +1,57 @@
 use super::deconfig::DEConfig;
 use super::types::VectorConstraintFn;
 use ndarray::Array1;
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_HELPER_ID: AtomicU64 = AtomicU64::new(1);
+
+struct ThreadLocalNlcCache {
+    helper_id: u64,
+    x: Vec<f64>,
+    y: Vec<f64>,
+}
+
+thread_local! {
+    static NLC_CACHE: RefCell<ThreadLocalNlcCache> = const {
+        RefCell::new(ThreadLocalNlcCache {
+            helper_id: 0,
+            x: Vec::new(),
+            y: Vec::new(),
+        })
+    };
+}
+
+/// Evaluate `fun(x)` at most once per `(helper_id, x)` on the current thread
+/// and return component `index`, or `None` if `fun(x)` returned fewer than
+/// `index + 1` elements.
+fn eval_cached_component(
+    helper_id: u64,
+    fun: &VectorConstraintFn,
+    x: &Array1<f64>,
+    index: usize,
+) -> Option<f64> {
+    NLC_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache.helper_id == helper_id
+            && cache.x.len() == x.len()
+            && cache
+                .x
+                .iter()
+                .zip(x.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+        if !hit {
+            let y = (fun)(x);
+            cache.helper_id = helper_id;
+            cache.x.clear();
+            cache.x.extend(x.iter().copied());
+            cache.y.clear();
+            cache.y.extend(y.iter().copied());
+        }
+        cache.y.get(index).copied()
+    })
+}
 
 /// SciPy-like nonlinear constraint helper: vector-valued fun(x) with lb <= fun(x) <= ub.
 #[derive(Clone)]
@@ -15,10 +65,16 @@ pub struct NonlinearConstraintHelper {
 }
 
 impl NonlinearConstraintHelper {
-    /// Apply helper by emitting penalty closures per component.
-    /// lb <= f_i(x) <= ub becomes two inequalities: f_i(x)-ub <= 0 and lb - f_i(x) <= 0.
-    /// If lb==ub, emit an equality penalty for f_i(x)-lb.
+    /// Apply helper by emitting penalty closures per component backed by a
+    /// thread-local per-candidate cache so `self.fun` is invoked at most once
+    /// per candidate vector across all `m` components.
+    ///
+    /// `lb <= f_i(x) <= ub` emits inequalities `f_i(x) - ub <= 0` and
+    /// `lb - f_i(x) <= 0`. If `lb == ub`, emits an equality penalty for
+    /// `f_i(x) - lb`. Short output vectors (`y.len() <= i`) or `NaN`
+    /// components map to `f64::INFINITY` without panicking.
     pub fn apply_to(&self, cfg: &mut DEConfig, weight_ineq: f64, weight_eq: f64) {
+        let helper_id = NEXT_HELPER_ID.fetch_add(1, Ordering::Relaxed);
         let f = self.fun.clone();
         let lb = self.lb.clone();
         let ub = self.ub.clone();
@@ -34,8 +90,10 @@ impl NonlinearConstraintHelper {
                 let fi = f.clone();
                 cfg.penalty_eq.push((
                     Arc::new(move |x: &Array1<f64>| {
-                        let y = (fi)(x);
-                        y[i] - l
+                        match eval_cached_component(helper_id, &fi, x, i) {
+                            Some(yi) if !yi.is_nan() => yi - l,
+                            _ => f64::INFINITY,
+                        }
                     }),
                     weight_eq,
                 ));
@@ -44,8 +102,10 @@ impl NonlinearConstraintHelper {
                     let fi_u = f.clone();
                     cfg.penalty_ineq.push((
                         Arc::new(move |x: &Array1<f64>| {
-                            let y = (fi_u)(x);
-                            y[i] - u
+                            match eval_cached_component(helper_id, &fi_u, x, i) {
+                                Some(yi) if !yi.is_nan() => yi - u,
+                                _ => f64::INFINITY,
+                            }
                         }),
                         weight_ineq,
                     ));
@@ -54,8 +114,10 @@ impl NonlinearConstraintHelper {
                     let fi_l = f.clone();
                     cfg.penalty_ineq.push((
                         Arc::new(move |x: &Array1<f64>| {
-                            let y = (fi_l)(x);
-                            l - y[i]
+                            match eval_cached_component(helper_id, &fi_l, x, i) {
+                                Some(yi) if !yi.is_nan() => l - yi,
+                                _ => f64::INFINITY,
+                            }
                         }),
                         weight_ineq,
                     ));

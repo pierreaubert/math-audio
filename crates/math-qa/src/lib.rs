@@ -13,12 +13,21 @@
 //!   case-local tolerances recorded in `validation-manifest.toml`.
 //! - Passing comparison tests print one `QA_RESULT:` JSON line.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+
+static CACHED_MANIFEST: LazyLock<Result<toml::Value, String>> = LazyLock::new(|| {
+    toml::from_str(include_str!("../validation-manifest.toml"))
+        .map_err(|e| format!("invalid validation-manifest.toml: {e}"))
+});
+
+const ROUNDTRIP_REL_TOL: f64 = 1e-12;
 
 /// Relative error `|a − b| / |b|` with deterministic zero handling: 0 when
 /// both are zero (or both non-finite-equal), ∞ when only the reference is
@@ -128,23 +137,73 @@ pub fn reference(case: &str, script: &str) -> Option<serde_json::Value> {
     }
 }
 
+/// Fallible [`reference_with`]: load and parse a checked-in golden JSON file.
+///
+/// # Errors
+/// Returns an error if the golden file cannot be read or is not valid JSON.
+pub fn try_reference_with(case: &str, golden_dir: &Path) -> Result<serde_json::Value, String> {
+    let path = golden_dir.join(format!("{case}.json"));
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        format!(
+            "required golden {} is unavailable: {error} (run `just qa-goldens`)",
+            path.display()
+        )
+    })?;
+    serde_json::from_str(&text)
+        .map_err(|error| format!("golden {} is not JSON: {error}", path.display()))
+}
+
 /// [`reference`] against an explicit golden directory (no env lookup), so
 /// reference branches are unit-testable without touching process env.
 ///
 /// # Panics
 /// Panics if the golden is missing, unreadable, or invalid JSON.
-pub fn reference_with(case: &str, golden_dir: &std::path::Path) -> Option<serde_json::Value> {
-    let path = golden_dir.join(format!("{case}.json"));
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(
-            serde_json::from_str(&text)
-                .unwrap_or_else(|error| panic!("golden {} is not JSON: {error}", path.display())),
-        ),
-        Err(error) => panic!(
-            "required golden {} is unavailable: {error} (run `just qa-goldens`)",
-            path.display()
-        ),
+pub fn reference_with(case: &str, golden_dir: &Path) -> Option<serde_json::Value> {
+    match try_reference_with(case, golden_dir) {
+        Ok(value) => Some(value),
+        Err(message) => panic!("{message}"),
     }
+}
+
+/// Fallible [`run_wolfram_script_with`]: run a `.wls` script through the engine.
+///
+/// # Errors
+/// Returns an error if the executable cannot be launched, exits non-zero, or
+/// emits non-JSON output.
+pub fn try_run_wolfram_script_with(
+    executable: &std::ffi::OsStr,
+    script: &str,
+) -> Result<serde_json::Value, String> {
+    let path = wolfram_script(script);
+    let mut command = Command::new(executable);
+    command.arg("-file").arg(&path);
+    #[cfg(target_os = "macos")]
+    if env::var_os("WolframKernel").is_none() {
+        let kernel = PathBuf::from(
+            "/Applications/Wolfram Engine.app/Contents/Resources/Wolfram Player.app/Contents/MacOS/WolframKernel",
+        );
+        if kernel.is_file() {
+            command.env("WolframKernel", kernel);
+        }
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("failed to launch {executable:?}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Wolfram script {script} failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json = stdout
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'))
+        .unwrap_or(&stdout);
+    serde_json::from_str(json).map_err(|error| {
+        format!("Wolfram script {script} output was not JSON: {error}\nstdout:\n{stdout}")
+    })
 }
 
 /// Run a `.wls` script through the required live engine.
@@ -161,36 +220,147 @@ pub fn run_wolfram_script_with(
     executable: &std::ffi::OsStr,
     script: &str,
 ) -> Option<serde_json::Value> {
-    let path = wolfram_script(script);
-    let mut command = Command::new(executable);
-    command.arg("-file").arg(&path);
-    #[cfg(target_os = "macos")]
-    if env::var_os("WolframKernel").is_none() {
-        let kernel = PathBuf::from(
-            "/Applications/Wolfram Engine.app/Contents/Resources/Wolfram Player.app/Contents/MacOS/WolframKernel",
-        );
-        if kernel.is_file() {
-            command.env("WolframKernel", kernel);
+    match try_run_wolfram_script_with(executable, script) {
+        Ok(value) => Some(value),
+        Err(message) => panic!("{message}"),
+    }
+}
+
+/// Borrow the once-parsed checked-in `validation-manifest.toml`.
+fn cached_manifest() -> Result<&'static toml::Value, String> {
+    CACHED_MANIFEST.as_ref().map_err(Clone::clone)
+}
+
+/// Return the unique ordered list of integration test target names declared
+/// in the checked-in `validation-manifest.toml` for `tier` (`"smoke"` or `"deep"`).
+///
+/// # Errors
+/// Returns an error if `tier` is not `"smoke"` or `"deep"`, or if the manifest
+/// is malformed.
+pub fn manifest_tests_for_tier(tier: &str) -> Result<Vec<String>, String> {
+    if !matches!(tier, "smoke" | "deep") {
+        return Err(format!(
+            "unknown manifest tier '{tier}' (expected 'smoke' or 'deep')"
+        ));
+    }
+    let manifest = cached_manifest()?;
+    let cases = manifest
+        .get("case")
+        .and_then(toml::Value::as_array)
+        .ok_or("manifest has no cases")?;
+    let mut seen = BTreeSet::new();
+    let mut tests = Vec::new();
+    for case in cases {
+        if case.get("tier").and_then(toml::Value::as_str) != Some(tier) {
+            continue;
+        }
+        let target = case
+            .get("test")
+            .and_then(toml::Value::as_str)
+            .ok_or("manifest case has no test target")?;
+        if seen.insert(target.to_owned()) {
+            tests.push(target.to_owned());
         }
     }
-    let output = match command.output() {
-        Ok(output) => output,
-        Err(error) => panic!("failed to launch {executable:?}: {error}"),
-    };
-    assert!(
-        output.status.success(),
-        "Wolfram script {script} failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json = stdout
+    Ok(tests)
+}
+
+/// Look up the manifest case id associated with a golden filename (e.g. `"sti.json"`).
+///
+/// # Errors
+/// Returns an error if the checked-in manifest cannot be parsed.
+pub fn manifest_case_id_for_golden(golden_filename: &str) -> Result<Option<String>, String> {
+    let manifest = cached_manifest()?;
+    let cases = manifest
+        .get("case")
+        .and_then(toml::Value::as_array)
+        .ok_or("manifest has no cases")?;
+    for case in cases {
+        if case.get("golden").and_then(toml::Value::as_str) == Some(golden_filename) {
+            return Ok(case
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .map(ToOwned::to_owned));
+        }
+    }
+    Ok(None)
+}
+
+/// Extract and validate the last JSON object line from Wolfram engine stdout.
+///
+/// # Errors
+/// Returns an error if no `{`-prefixed JSON object line exists, if it fails to
+/// parse as a JSON object with a non-empty `"case"` string, or if `"case"`
+/// disagrees with `expected_case`.
+pub fn extract_golden_json(
+    stdout: &str,
+    expected_case: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let json_line = stdout
         .lines()
         .rev()
         .find(|line| line.trim_start().starts_with('{'))
-        .unwrap_or(&stdout);
-    Some(serde_json::from_str(json).unwrap_or_else(|error| {
-        panic!("Wolfram script {script} output was not JSON: {error}\nstdout:\n{stdout}")
-    }))
+        .ok_or_else(|| "engine stdout contained no JSON object line".to_string())?;
+    let value: serde_json::Value = serde_json::from_str(json_line)
+        .map_err(|error| format!("invalid golden JSON payload: {error}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "golden JSON payload must be a JSON object".to_string())?;
+    let case_id = obj
+        .get("case")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "golden JSON payload missing non-empty 'case' field".to_string())?;
+    if let Some(expected) = expected_case
+        && case_id != expected
+    {
+        return Err(format!(
+            "golden 'case' mismatch: expected '{expected}', got '{case_id}'"
+        ));
+    }
+    Ok(value)
+}
+
+/// Atomically extract, validate, and write a golden JSON payload from engine stdout.
+///
+/// # Errors
+/// Returns an error if JSON extraction/validation fails or if writing/renaming
+/// the temporary file fails.
+pub fn write_golden_atomic(
+    stdout: &str,
+    dest: &Path,
+    expected_case: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let value = extract_golden_json(stdout, expected_case)?;
+    let serialized = serde_json::to_string(&value)
+        .map_err(|error| format!("failed to serialize golden JSON: {error}"))?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| format!("destination has no parent directory: {}", dest.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("failed to create golden dir {}: {error}", parent.display()))?;
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        dest.file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("golden"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    std::fs::write(&tmp_path, format!("{serialized}\n")).map_err(|error| {
+        format!(
+            "failed to write temp golden {}: {error}",
+            tmp_path.display()
+        )
+    })?;
+    if let Err(error) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to move temp golden into {}: {error}",
+            dest.display()
+        ));
+    }
+    Ok(value)
 }
 
 /// Hash the paths and values of every numeric tolerance in a reference.
@@ -265,20 +435,34 @@ fn normalized_allowances(
 }
 
 impl NormalizedErrors {
-    /// Create an accumulator using the checked-in manifest.
-    pub fn new(case_id: &str) -> Self {
-        let manifest: toml::Value =
-            toml::from_str(include_str!("../validation-manifest.toml")).expect("valid manifest");
-        let case = manifest["case"]
-            .as_array()
-            .unwrap()
+    /// Fallibly create an accumulator using the cached checked-in manifest.
+    ///
+    /// # Errors
+    /// Returns an error if the manifest cannot be parsed, `case_id` is absent,
+    /// or the case lacks valid normalized `allowances`.
+    pub fn try_new(case_id: &str) -> Result<Self, String> {
+        let manifest = cached_manifest()?;
+        let cases = manifest
+            .get("case")
+            .and_then(toml::Value::as_array)
+            .ok_or("manifest has no cases")?;
+        let case = cases
             .iter()
-            .find(|case| case["id"].as_str() == Some(case_id))
-            .expect("manifest case");
-        Self {
-            allowances: normalized_allowances(case).expect("normalized allowances"),
-            errors: Default::default(),
-        }
+            .find(|case| case.get("id").and_then(toml::Value::as_str) == Some(case_id))
+            .ok_or_else(|| format!("manifest case not found: {case_id}"))?;
+        Ok(Self {
+            allowances: normalized_allowances(case)?,
+            errors: BTreeMap::new(),
+        })
+    }
+
+    /// Create an accumulator using the cached checked-in manifest.
+    ///
+    /// # Panics
+    /// Panics if `case_id` is not present in the checked-in manifest with valid
+    /// normalized allowances.
+    pub fn new(case_id: &str) -> Self {
+        Self::try_new(case_id).expect("manifest case with valid normalized allowances")
     }
 
     /// Record one raw nonnegative error under its canonical allowance ID.
@@ -291,20 +475,61 @@ impl NormalizedErrors {
             .or_insert(error);
     }
 
+    /// Format the normalized JSON summary record without writing to stdout.
+    ///
+    /// # Errors
+    /// Returns an error if any declared component is missing or if
+    /// [`allowance_digest`] rejects the reference payload.
+    pub fn try_format_record(
+        &self,
+        case: &str,
+        reference: &serde_json::Value,
+    ) -> Result<String, String> {
+        if self.errors.len() != self.allowances.len() {
+            return Err("missing normalized components".to_string());
+        }
+        let mut error = 0.0_f64;
+        for (id, allowance) in &self.allowances {
+            let raw = self
+                .errors
+                .get(id)
+                .ok_or_else(|| format!("missing normalized component {id}"))?;
+            error = error.max(raw / allowance);
+        }
+        let digest = allowance_digest(reference)?;
+        let result = serde_json::json!({
+            "case": case,
+            "pass": true,
+            "metric": "max_error_over_entry_tolerance",
+            "unit": "ratio",
+            "error": error,
+            "tolerance": 1.0,
+            "allowance_sha256": digest,
+            "provenance": provenance(),
+            "components": self.errors,
+        });
+        Ok(result.to_string())
+    }
+
+    /// Fallibly emit a summary containing raw maxima and their derived ratio.
+    ///
+    /// # Errors
+    /// Returns an error if any declared component is missing or if
+    /// [`allowance_digest`] rejects the reference payload.
+    pub fn try_emit(self, case: &str, reference: &serde_json::Value) -> Result<(), String> {
+        let json = self.try_format_record(case, reference)?;
+        println!("QA_RESULT: {json}");
+        Ok(())
+    }
+
     /// Emit a summary containing raw maxima and their derived ratio.
+    ///
+    /// # Panics
+    /// Panics if any declared component was not recorded or if the reference
+    /// contains invalid oracle tolerances.
     pub fn emit(self, case: &str, reference: &serde_json::Value) {
-        assert_eq!(
-            self.errors.len(),
-            self.allowances.len(),
-            "missing normalized components"
-        );
-        let error = self
-            .errors
-            .iter()
-            .map(|(id, raw)| raw / self.allowances[id])
-            .fold(0.0_f64, f64::max);
-        let result = serde_json::json!({"case": case, "pass": true, "metric": "max_error_over_entry_tolerance", "unit": "ratio", "error": error, "tolerance": 1.0, "allowance_sha256": allowance_digest(reference).expect("numeric oracle allowances"), "provenance": provenance(), "components": self.errors});
-        println!("QA_RESULT: {result}");
+        self.try_emit(case, reference)
+            .expect("valid normalized error summary");
     }
 }
 
@@ -343,7 +568,6 @@ pub fn emit_result(result: &QaResult) {
 /// Rejects malformed records, missing/duplicate/unknown cases, unsuccessful
 /// comparisons, invalid numeric diagnostics, and unknown reference provenance.
 pub fn verify_result_records(log: &str, manifest: &str) -> Result<usize, String> {
-    use std::collections::{BTreeMap, BTreeSet};
     let manifest: toml::Value = toml::from_str(manifest).map_err(|e| format!("manifest: {e}"))?;
     let cases = manifest
         .get("case")
@@ -406,26 +630,36 @@ pub fn verify_result_records(log: &str, manifest: &str) -> Result<usize, String>
         };
         let record: serde_json::Value =
             serde_json::from_str(payload).map_err(|e| format!("QA_RESULT: {e}"))?;
-        let id = record["case"].as_str().ok_or("comparison has no case id")?;
+        let id = record
+            .get("case")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("comparison has no case id")?;
         let (metric, unit, limit, allowance, components) = expected
             .get(id)
             .ok_or_else(|| format!("unknown comparison: {id}"))?;
-        if record["metric"].as_str() != Some(*metric) || record["unit"].as_str() != Some(*unit) {
+        if record.get("metric").and_then(serde_json::Value::as_str) != Some(*metric)
+            || record.get("unit").and_then(serde_json::Value::as_str) != Some(*unit)
+        {
             return Err(format!("{id}: wrong or missing metric/unit"));
         }
-        if record["allowance_sha256"].as_str() != Some(*allowance) {
+        if record
+            .get("allowance_sha256")
+            .and_then(serde_json::Value::as_str)
+            != Some(*allowance)
+        {
             return Err(format!("{id}: reference allowances differ from manifest"));
         }
         if !seen.insert(id.to_owned()) {
             return Err(format!("duplicate comparison: {id}"));
         }
-        if record["pass"].as_bool() != Some(true) {
+        if record.get("pass").and_then(serde_json::Value::as_bool) != Some(true) {
             return Err(format!("failed comparison: {id}"));
         }
         let mut numeric = [0.0_f64; 2];
         for (slot, key) in numeric.iter_mut().zip(["error", "tolerance"]) {
-            let value = record[key]
-                .as_f64()
+            let value = record
+                .get(key)
+                .and_then(serde_json::Value::as_f64)
                 .ok_or_else(|| format!("{id}: invalid {key}"))?;
             if !value.is_finite() || value < 0.0 {
                 return Err(format!("{id}: invalid {key}"));
@@ -433,8 +667,9 @@ pub fn verify_result_records(log: &str, manifest: &str) -> Result<usize, String>
             *slot = value;
         }
         if let Some(allowances) = components {
-            let raw = record["components"]
-                .as_object()
+            let raw = record
+                .get("components")
+                .and_then(serde_json::Value::as_object)
                 .ok_or_else(|| format!("{id}: missing components"))?;
             if raw.len() != allowances.len() {
                 return Err(format!("{id}: wrong component set"));
@@ -448,23 +683,28 @@ pub fn verify_result_records(log: &str, manifest: &str) -> Result<usize, String>
                     .ok_or_else(|| format!("{id}: invalid component {key}"))?;
                 ratio = ratio.max(value / allowance);
             }
-            if ratio != numeric[0] {
+            if (ratio - numeric[0]).abs() > ROUNDTRIP_REL_TOL * ratio.max(1.0) {
                 return Err(format!("{id}: normalized error does not match components"));
             }
+            if ratio > *limit {
+                return Err(format!(
+                    "{id}: recomputed ratio {ratio} exceeds limit {limit}"
+                ));
+            }
         }
-        if numeric[1] != *limit {
+        if (numeric[1] - *limit).abs() > ROUNDTRIP_REL_TOL * limit.max(1.0) {
             return Err(format!("{id}: tolerance differs from manifest"));
         }
         // A self-reported pass is not evidence: the recorded error must
-        // actually meet the recorded tolerance.
-        if numeric[0] > numeric[1] {
+        // strictly satisfy the manifest limit and recorded tolerance.
+        if numeric[0] > *limit || numeric[0] > numeric[1] {
             return Err(format!(
-                "{id}: error {} exceeds tolerance {}",
-                numeric[0], numeric[1]
+                "{id}: error {} exceeds limit {}",
+                numeric[0], limit
             ));
         }
         if !matches!(
-            record["provenance"].as_str(),
+            record.get("provenance").and_then(serde_json::Value::as_str),
             Some("live-engine" | "checked-in-golden")
         ) {
             return Err(format!("{id}: invalid provenance"));
@@ -756,5 +996,76 @@ mod tests {
         // covered by the live-path test and the golden-mode comparisons.
         assert_eq!(provenance_with(true), "live-engine");
         assert_eq!(provenance_with(false), "checked-in-golden");
+    }
+
+    #[test]
+    fn normalized_errors_try_new_and_try_emit_validate_inputs() {
+        assert!(NormalizedErrors::try_new("nonexistent.case.v99").is_err());
+        assert!(NormalizedErrors::try_new("math-qa.biquad-response.v1").is_err());
+        let mut errs = NormalizedErrors::try_new("math-qa.comb-first-dip.v1").expect("valid case");
+        errs.record("entry0", 1e-4);
+        let incomplete = errs.try_emit(
+            "math-qa.comb-first-dip.v1",
+            &serde_json::json!({"case": "math-qa.comb-first-dip.v1"}),
+        );
+        assert!(incomplete.is_err());
+
+        let mut complete = NormalizedErrors::new("math-qa.comb-first-dip.v1");
+        complete.record("entry0", 1e-4);
+        complete.record("entry1", 1e-7);
+        complete.record("entry2", 1e-7);
+        let formatted = complete
+            .try_format_record(
+                "math-qa.comb-first-dip.v1",
+                &serde_json::json!({"case": "math-qa.comb-first-dip.v1", "entries": [{"tolerance": 0.005}]}),
+            )
+            .expect("complete format succeeds");
+        let parsed: serde_json::Value = serde_json::from_str(&formatted).expect("valid json");
+        assert_eq!(parsed["case"], "math-qa.comb-first-dip.v1");
+        assert_eq!(parsed["pass"], true);
+    }
+
+    #[test]
+    fn manifest_tier_and_golden_lookup_helpers() {
+        let smoke = manifest_tests_for_tier("smoke").expect("smoke tier");
+        let deep = manifest_tests_for_tier("deep").expect("deep tier");
+        assert!(smoke.len() >= 100);
+        assert!(smoke.contains(&"wolfram_biquad_response".to_string()));
+        assert!(deep.contains(&"wolfram_waterfall_spots".to_string()));
+        assert!(deep.contains(&"wolfram_morlet_spots".to_string()));
+        assert!(manifest_tests_for_tier("bogus").is_err());
+
+        assert_eq!(
+            manifest_case_id_for_golden("biquad_response.json").expect("lookup"),
+            Some("math-qa.biquad-response.v1".to_string())
+        );
+        assert_eq!(
+            manifest_case_id_for_golden("does_not_exist.json").expect("lookup"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_and_write_golden_atomic_handles_noise_and_errors() {
+        let noisy =
+            "Wolfram Engine banner\nWarning: something\n{\"case\":\"demo.v1\",\"v\":1.25}\n\n";
+        let parsed = extract_golden_json(noisy, Some("demo.v1")).expect("extracts payload");
+        assert_eq!(parsed["v"], 1.25);
+
+        assert!(extract_golden_json("no json here\n", None).is_err());
+        assert!(extract_golden_json("{bad json\n", None).is_err());
+        assert!(extract_golden_json("{\"v\":1}\n", None).is_err());
+        assert!(extract_golden_json("{\"case\":\"other.v1\"}\n", Some("demo.v1")).is_err());
+
+        let dir =
+            std::env::temp_dir().join(format!("math-qa-atomic-golden-{}", std::process::id()));
+        let dest = dir.join("demo.json");
+        let written = write_golden_atomic(noisy, &dest, Some("demo.v1")).expect("atomic write");
+        assert_eq!(written["case"], "demo.v1");
+        let disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&dest).expect("read back"))
+                .expect("valid json on disk");
+        assert_eq!(disk, written);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

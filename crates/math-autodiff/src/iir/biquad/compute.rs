@@ -279,31 +279,31 @@ fn compute_filter_dual<const P: usize>(
         }
         BiquadFilterType::Lowshelf => {
             let a = Dual::exp_base(10.0, gain_db_d.scale(1.0 / 40.0));
-            let ap1 = a + one;
-            let am1 = a - one;
             let bsn = two * a.sqrt() * alpha;
             let two_ap1_m_am1_cs = two * (c_half_sq + a * s_half_sq);
             let two_ap1_p_am1_cs = two * (a * c_half_sq + s_half_sq);
+            let two_am1_m_ap1_cs = two * (a * s_half_sq - c_half_sq);
+            let two_am1_p_ap1_cs = two * (a * c_half_sq - s_half_sq);
             let b0 = a * (two_ap1_m_am1_cs + bsn);
-            let b1 = two * a * (am1 - ap1 * cs);
+            let b1 = two * a * two_am1_m_ap1_cs;
             let b2 = a * (two_ap1_m_am1_cs - bsn);
             let a0 = two_ap1_p_am1_cs + bsn;
-            let a1 = neg_two * (am1 + ap1 * cs);
+            let a1 = neg_two * two_am1_p_ap1_cs;
             let a2 = two_ap1_p_am1_cs - bsn;
             ([b0, b1, b2], [a0, a1, a2])
         }
         BiquadFilterType::Highshelf => {
             let a = Dual::exp_base(10.0, gain_db_d.scale(1.0 / 40.0));
-            let ap1 = a + one;
-            let am1 = a - one;
             let bsn = two * a.sqrt() * alpha;
             let two_ap1_m_am1_cs = two * (c_half_sq + a * s_half_sq);
             let two_ap1_p_am1_cs = two * (a * c_half_sq + s_half_sq);
+            let two_am1_m_ap1_cs = two * (a * s_half_sq - c_half_sq);
+            let two_am1_p_ap1_cs = two * (a * c_half_sq - s_half_sq);
             let b0 = a * (two_ap1_p_am1_cs + bsn);
-            let b1 = neg_two * a * (am1 + ap1 * cs);
+            let b1 = neg_two * a * two_am1_p_ap1_cs;
             let b2 = a * (two_ap1_p_am1_cs - bsn);
             let a0 = two_ap1_m_am1_cs + bsn;
-            let a1 = two * (am1 - ap1 * cs);
+            let a1 = two * two_am1_m_ap1_cs;
             let a2 = two_ap1_m_am1_cs - bsn;
             ([b0, b1, b2], [a0, a1, a2])
         }

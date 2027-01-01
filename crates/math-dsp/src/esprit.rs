@@ -47,11 +47,10 @@ pub fn estimate_model_order(
     criterion: ModelOrderCriterion,
 ) -> usize {
     let m = singular_values.len();
-    let n = num_snapshots as f64;
-
-    if m == 0 {
+    if m == 0 || num_snapshots == 0 || singular_values.iter().any(|s| !s.is_finite()) {
         return 0;
     }
+    let n = num_snapshots as f64;
 
     let mut best_p = 0;
     let mut best_cost = f64::INFINITY;
@@ -119,7 +118,11 @@ pub fn esprit(
     window_size: Option<usize>,
 ) -> Vec<SinusoidEstimate> {
     let n = signal.len();
-    if n < 4 {
+    if n < 4
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || signal.iter().any(|s| !s.is_finite())
+    {
         return Vec::new();
     }
 

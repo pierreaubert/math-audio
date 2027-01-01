@@ -10,12 +10,13 @@ pub(crate) fn apply_integrality<S>(
 {
     for i in 0..x.len() {
         if i < mask.len() && mask[i] {
-            x[i] = x[i].round();
-            if x[i] < lower[i] {
-                x[i] = lower[i].ceil();
-            }
-            if x[i] > upper[i] {
-                x[i] = upper[i].floor();
+            let int_lo = lower[i].ceil();
+            let int_hi = upper[i].floor();
+            if int_lo <= int_hi {
+                x[i] = x[i].round().clamp(int_lo, int_hi);
+            } else {
+                // Defensive clamp if caller bypassed setup validation on an empty integer interval.
+                x[i] = x[i].clamp(lower[i], upper[i]);
             }
             if x[i] == 0.0 {
                 x[i] = 0.0;

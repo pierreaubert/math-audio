@@ -6,7 +6,6 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-2π, 2π]
 pub fn xin_she_yang_n2(x: &Array1<f64>) -> f64 {
-    use std::f64::consts::PI;
     let sum_abs: f64 = x.iter().map(|&xi| xi.abs()).sum();
     let exp_sum_sin_sq: f64 = (-x.iter().map(|&xi| xi.powi(2).sin()).sum::<f64>()).exp();
     sum_abs * exp_sum_sin_sq

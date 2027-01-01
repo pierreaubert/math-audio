@@ -60,6 +60,9 @@ pub fn iso226_hearing_threshold_db(freq_hz: f64) -> f64 {
 
 /// Exact ISO 226:2023 SPL (dB) required at `freq_hz` to match `phon`.
 pub fn iso226_spl_for_phon(freq_hz: f64, phon: f64) -> f64 {
+    if !freq_hz.is_finite() || !phon.is_finite() {
+        return f64::NAN;
+    }
     let ln_clamped = phon.clamp(0.0, 110.0);
     let alpha_f = interp_iso226(&ISO226_ALPHA_F, freq_hz);
     let l_u = interp_iso226(&ISO226_L_U_DB, freq_hz);

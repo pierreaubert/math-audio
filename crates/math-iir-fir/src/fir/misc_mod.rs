@@ -4,3 +4,8 @@
 pub(super) fn uses_f64_simd<T: 'static>() -> bool {
     std::any::TypeId::of::<T>() == std::any::TypeId::of::<f64>()
 }
+
+#[inline]
+pub(super) fn uses_f32_simd<T: 'static>() -> bool {
+    std::any::TypeId::of::<T>() == std::any::TypeId::of::<f32>()
+}

@@ -1,4 +1,4 @@
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{Array3, ArrayD, IxDyn};
 use num_complex::Complex;
 use num_traits::Zero;
 
@@ -32,14 +32,16 @@ pub(crate) fn fnv1a_step(hash: u64, value: u64) -> u64 {
 
 /// Cast an `f64` constant to generic float code. Infallible for `f32`/`f64`,
 /// the only types modules are implemented for.
-pub(crate) fn fconst<T: num_traits::NumCast>(x: f64) -> T {
-    num_traits::NumCast::from(x).expect("audio constants fit f32/f64")
+#[inline]
+pub(crate) fn fconst<T: num_traits::Float>(x: f64) -> T {
+    T::from(x).unwrap_or_else(T::zero)
 }
 
 /// Cast a generic scalar to `f64` for cross-crate calls. Infallible for
 /// `f32`/`f64`, the only types modules are implemented for.
-pub(crate) fn to_f64<T: num_traits::NumCast>(x: T) -> f64 {
-    num_traits::NumCast::from(x).expect("f32/f64 convert to f64")
+#[inline]
+pub(crate) fn to_f64<T: num_traits::ToPrimitive + Copy>(x: T) -> f64 {
+    x.to_f64().unwrap_or(0.0)
 }
 
 /// Bit representation for cache-validation fingerprints over generic floats.
@@ -98,6 +100,76 @@ where
         tensor.data.fill(Complex::zero());
     } else {
         tensor.data = ArrayD::from_elem(IxDyn(shape), Complex::zero());
+    }
+}
+
+/// Resize `tensor` to `input_shape` with `axis` replaced by `axis_len` (zeroed),
+/// reusing the allocation with zero heap allocations when the shape already matches.
+pub(crate) fn reset_buffer_with_axis<T>(
+    tensor: &mut DiffTensor<T>,
+    input_shape: &[usize],
+    axis: usize,
+    axis_len: usize,
+) where
+    T: Clone + num_traits::Num,
+{
+    let cur = tensor.data.shape();
+    let matches = cur.len() == input_shape.len()
+        && cur
+            .iter()
+            .enumerate()
+            .all(|(i, &d)| d == if i == axis { axis_len } else { input_shape[i] });
+    if matches && tensor.data.is_standard_layout() {
+        tensor.data.fill(Complex::zero());
+    } else {
+        let mut shape = input_shape.to_vec();
+        shape[axis] = axis_len;
+        tensor.data = ArrayD::from_elem(IxDyn(&shape), Complex::zero());
+    }
+}
+
+/// Ensure `tensor` has `input_shape` with `axis` replaced by `axis_len` in standard layout,
+/// reusing existing storage without zero-filling when the caller overwrites every element.
+pub(crate) fn ensure_buffer_with_axis<T>(
+    tensor: &mut DiffTensor<T>,
+    input_shape: &[usize],
+    axis: usize,
+    axis_len: usize,
+) where
+    T: Clone + num_traits::Num,
+{
+    let cur = tensor.data.shape();
+    let matches = cur.len() == input_shape.len()
+        && cur
+            .iter()
+            .enumerate()
+            .all(|(i, &d)| d == if i == axis { axis_len } else { input_shape[i] });
+    if !(matches && tensor.data.is_standard_layout()) {
+        let mut shape = input_shape.to_vec();
+        shape[axis] = axis_len;
+        tensor.data = ArrayD::from_elem(IxDyn(&shape), Complex::zero());
+    }
+}
+
+/// Ensure `tensor` has exact `shape` in standard layout without reallocating when it matches.
+pub(crate) fn ensure_buffer<T>(tensor: &mut DiffTensor<T>, shape: &[usize])
+where
+    T: Clone + num_traits::Num,
+{
+    if !(tensor.data.shape() == shape && tensor.data.is_standard_layout()) {
+        tensor.data = ArrayD::from_elem(IxDyn(shape), Complex::zero());
+    }
+}
+
+/// Copy `src` into `dst` without heap allocation when `dst` already has the same shape.
+pub(crate) fn copy_tensor_into<T>(src: &DiffTensor<T>, dst: &mut DiffTensor<T>)
+where
+    T: Clone + num_traits::Num,
+{
+    if dst.data.shape() == src.data.shape() {
+        dst.data.assign(&src.data);
+    } else {
+        dst.data.clone_from(&src.data);
     }
 }
 
@@ -236,4 +308,60 @@ pub trait DiffModule<T> {
 
     /// Zero all accumulated parameter gradients.
     fn zero_grad(&mut self);
+
+    /// Visit every parameter tensor of this module without heap allocation.
+    ///
+    /// Built-in modules override this to avoid constructing a temporary `Vec`
+    /// when computing cache fingerprints. The default implementation falls back
+    /// to [`parameters`](Self::parameters).
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        for p in self.parameters() {
+            visitor(p);
+        }
+    }
+
+    /// Return `true` if this module owns at least one parameter tensor.
+    fn has_parameters(&self) -> bool {
+        let mut any = false;
+        self.fold_parameters(&mut |_| any = true);
+        any
+    }
+
+    /// Write this module's `(n_bins, output_channels, input_channels)` complex
+    /// transfer matrix directly into `out` if the module is an LTI operator.
+    ///
+    /// Returns `Ok(true)` if `out` was populated directly, or `Ok(false)` to
+    /// indicate that callers should fall back to probing `forward` with an
+    /// identity spectrum.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the module's internal parameters are invalid or
+    /// non-finite.
+    fn transfer_response_into(&self, _out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        Ok(false)
+    }
+}
+
+/// Fold all parameter tensors of `module` into an existing FNV-1a fingerprint
+/// without allocating a `Vec`.
+pub(crate) fn fold_module_param_fingerprint<T: Scalar>(
+    module: &dyn DiffModule<T>,
+    mut hash: u64,
+) -> u64 {
+    module.fold_parameters(&mut |parameter| {
+        for &dim in parameter.shape() {
+            hash = fnv1a_step(hash, dim as u64);
+        }
+        if let Some(slice) = parameter.as_slice() {
+            for &value in slice {
+                hash = fnv1a_step(hash, value.hash_bits());
+            }
+        } else {
+            for &value in parameter {
+                hash = fnv1a_step(hash, value.hash_bits());
+            }
+        }
+    });
+    hash
 }

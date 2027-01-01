@@ -10,7 +10,10 @@
 //!
 //! Reference: Zavalishin, V. (2012). "The Art of VA Filter Design", Chapter 3.
 
-use crate::traits::{FilterFloat, lit};
+use crate::denormals::ScopedFlushToZero;
+use crate::traits::{
+    FilterFloat, lit, sanitize_gain_db, sanitize_q, sanitize_rate_and_freq, sanitize_sample,
+};
 use num_complex::Complex;
 
 /// SVF filter type.
@@ -145,13 +148,17 @@ impl<T: FilterFloat> SvfFilter<T> {
     }
 
     fn update_coefficients(&mut self) {
+        let (sample_rate, freq) = sanitize_rate_and_freq(self.sample_rate, self.freq);
+        let q = sanitize_q(self.q, lit::<T>(0.01));
+        let gain_db = sanitize_gain_db(self.gain_db);
+        self.sample_rate = sample_rate;
+        self.freq = freq;
+        self.q = q;
+        self.gain_db = gain_db;
+
         // sqrt of linear gain: a = 10^(gain_db/40)
-        let a = lit::<T>(10.0).powf(self.gain_db / lit::<T>(40.0));
-        let clamped_freq = self
-            .freq
-            .clamp(T::one(), self.sample_rate * lit::<T>(0.499));
-        self.g = (T::PI() * clamped_freq / self.sample_rate).tan();
-        let q = self.q.max(lit::<T>(0.01));
+        let a = lit::<T>(10.0).powf(gain_db / lit::<T>(40.0));
+        self.g = (T::PI() * freq / sample_rate).tan();
 
         match self.filter_type {
             SvfFilterType::Lowpass => {
@@ -239,6 +246,7 @@ impl<T: FilterFloat> SvfFilter<T> {
     /// Process one sample through the filter.
     #[inline]
     pub fn process(&mut self, input: T) -> T {
+        let input = sanitize_sample(input);
         // TPT SVF tick (Zavalishin's linearized form)
         let v3 = input - self.ic2eq;
         let v1 = self.a1 * self.ic1eq + self.a2 * v3;
@@ -249,10 +257,33 @@ impl<T: FilterFloat> SvfFilter<T> {
     }
 
     /// Process a block of samples in-place.
+    ///
+    /// Enables Flush-to-Zero / Denormals-Are-Zero for the duration of the block
+    /// via [`ScopedFlushToZero`](crate::denormals::ScopedFlushToZero).
     pub fn process_block(&mut self, buffer: &mut [T]) {
+        let _ftz = ScopedFlushToZero::new();
+        let a1 = self.a1;
+        let a2 = self.a2;
+        let a3 = self.a3;
+        let m0 = self.m0;
+        let m1 = self.m1;
+        let m2 = self.m2;
+        let two = lit::<T>(2.0);
+        let mut ic1eq = self.ic1eq;
+        let mut ic2eq = self.ic2eq;
+
         for sample in buffer.iter_mut() {
-            *sample = self.process(*sample);
+            let input = sanitize_sample(*sample);
+            let v3 = input - ic2eq;
+            let v1 = a1 * ic1eq + a2 * v3;
+            let v2 = ic2eq + a2 * ic1eq + a3 * v3;
+            ic1eq = two * v1 - ic1eq;
+            ic2eq = two * v2 - ic2eq;
+            *sample = m0 * input + m1 * v1 + m2 * v2;
         }
+
+        self.ic1eq = ic1eq;
+        self.ic2eq = ic2eq;
     }
 
     /// Reset filter state to zero.
@@ -333,6 +364,7 @@ impl SvfFilter<f64> {
     /// Process a block of f32 samples in-place through an f64 filter.
     #[deprecated(note = "Use SvfFilter<f32> instead")]
     pub fn process_block_f32(&mut self, buffer: &mut [f32]) {
+        let _ftz = ScopedFlushToZero::new();
         for sample in buffer.iter_mut() {
             *sample = self.process(*sample as f64) as f32;
         }

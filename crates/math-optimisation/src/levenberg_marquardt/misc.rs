@@ -36,6 +36,10 @@ pub(super) fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Option<Ar
     debug_assert_eq!(a.nrows(), n);
     debug_assert_eq!(a.ncols(), n);
 
+    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+
     // Scale-aware pivot threshold derived from the largest entry of `A`.
     let mut anorm: f64 = 0.0;
     for v in a.iter() {
@@ -68,8 +72,8 @@ pub(super) fn solve_linear_system(a: &Array2<f64>, b: &Array1<f64>) -> Option<Ar
             }
         }
 
-        if max_val < pivot_tol {
-            return None; // Singular
+        if !max_val.is_finite() || max_val < pivot_tol {
+            return None; // Singular or non-finite
         }
 
         // Swap rows

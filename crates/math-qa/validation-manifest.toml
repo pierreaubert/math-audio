@@ -1549,3 +1549,73 @@ unit = "amplitude"
 limit = 1e-6
 tolerance = "DynamicsCore Off sidechain filter and Peak detection NaN/Inf sanitization <= 1e-6 absolute"
 tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-continuous-area-cvar.v1"
+owner = "math-optimisation"
+script = "opt_continuous_area_cvar.wls"
+golden = "opt_continuous_area_cvar.json"
+allowance_sha256 = "64de6984f6f498cc2d20fe6c5035c1c372747812aeb89023daab2b834ec6a39c"
+test = "wolfram_opt_continuous_area_cvar"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+allowances = { gl_2d = 1e-12, gl_3d = 1e-12, gl_custom = 1e-12, cvar_uniform = 2e-3, trunc_gaussian = 5e-3 }
+limit = 1.0
+tolerance = "2D/3D/custom GL <= 1e-12 rel; Sobol Uniform CVaR <= 2e-3 rel; truncated-Gaussian variance <= 5e-3 rel"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-rbf-surrogate-interp.v1"
+owner = "math-optimisation"
+script = "opt_rbf_surrogate_interp.wls"
+golden = "opt_rbf_surrogate_interp.json"
+allowance_sha256 = "7ca2d11a197a01160750db09a100cbc5764d76fcab9b923243cb2ec61859c325"
+test = "wolfram_opt_rbf_surrogate_interp"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+allowances = { affine = 1e-10, saddle = 1e-6 }
+limit = 1.0
+tolerance = "RBF affine-tail reproduction <= 1e-10 rel; Cubic/Gaussian/Multiquadric saddle-point interp <= 1e-6 rel"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.opt-ehvi-hypervolume.v1"
+owner = "math-optimisation"
+script = "opt_ehvi_hypervolume.wls"
+golden = "opt_ehvi_hypervolume.json"
+allowance_sha256 = "fc68557679c9111283a7fef9002c4cdc647cae9a7f92c8ae6909099b5fb6759e"
+test = "wolfram_opt_ehvi_hypervolume"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+allowances = { discrete_3d = 1e-12, hv_2d_gap = 0.12, hv_3d_gap = 0.35 }
+limit = 1.0
+tolerance = "3D box-decomposition HV <= 1e-12 rel; 2D Schaffer qEHVI HV gap <= 0.12; 3D simplex qEHVI HV gap <= 0.35"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.iir-lr-crossover-filtfilt.v1"
+owner = "math-iir-fir"
+script = "iir_lr_crossover_filtfilt.wls"
+golden = "iir_lr_crossover_filtfilt.json"
+allowance_sha256 = "e4c692504290771fcf1180410a317e3de601991b195685d56d453e8b730b5787"
+test = "wolfram_iir_lr_crossover_filtfilt"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+allowances = { lr4 = 1e-8, lr8 = 1e-8, filtfilt = 1e-8 }
+limit = 1.0
+tolerance = "LR4/LR8 complex responses & unity sum <= 1e-8 rel; filtfilt zero-phase |H|^2 <= 1e-8"
+tier = "smoke"
+
+[[case]]
+id = "math-qa.rir-iso3382-metrics.v1"
+owner = "math-rir"
+script = "rir_iso3382_metrics.wls"
+golden = "rir_iso3382_metrics.json"
+allowance_sha256 = "492d4b0300cae3c09654e2f202aa2201ebb0dc8b99ae62f49e96f119f0bf7925"
+test = "wolfram_rir_iso3382_metrics"
+metric = "max_error_over_entry_tolerance"
+unit = "ratio"
+allowances = { decay = 5e-3, clarity_db = 0.05, definition = 2e-3, ts = 5e-3, mixing_time_ms = 10.0 }
+limit = 1.0
+tolerance = "ISO 3382 EDT/T20/T30 <= 5e-3 rel, C50/C80 <= 0.05 dB, D50 <= 2e-3 rel, Ts <= 5e-3 rel, mixing time <= 10 ms"
+tier = "smoke"

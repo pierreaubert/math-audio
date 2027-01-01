@@ -6,6 +6,9 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-100, 100]
 pub fn salomon_corrected(x: &Array1<f64>) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
     let norm = x.iter().map(|&xi| xi.powi(2)).sum::<f64>().sqrt();
     if norm == 0.0 {
         0.0

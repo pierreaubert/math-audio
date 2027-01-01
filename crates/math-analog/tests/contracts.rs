@@ -392,3 +392,139 @@ fn deterministic_stimuli_remain_finite_for_every_model() {
         }
     }
 }
+
+#[test]
+fn static_and_hammerstein_automation_are_partition_independent_across_settling_and_aa_modes() {
+    use math_audio_analog::{AntiAliasing, HammersteinModel};
+
+    // At 48 kHz with 10 ms smoothing (tau = 480 frames), a 1e-4 step settles to
+    // the 1e-6 snap threshold around frame ~2210 inside a 3,072-frame buffer.
+    // The single-block call runs process_frame throughout while partitioned
+    // calls cross into process_off_batch once smoothers settle.
+    let channels = 2;
+    let total_frames = 3_072;
+    let process_spec = ProcessSpec::new(48_000.0, channels, total_frames);
+    let input: Vec<f32> = (0..total_frames * channels)
+        .map(|i| ((i as f32) * 0.137).sin() * 0.85)
+        .collect();
+    let chunk_pattern = [7_usize, 13, 5, 29, 1, 41, 17, 64, 3];
+
+    for curve in [
+        StaticCurve::TanhStyle,
+        StaticCurve::SoftClipStyle,
+        StaticCurve::HardClipStyle,
+    ] {
+        for mode in [AntiAliasing::Off, AntiAliasing::Adaa1, AntiAliasing::Adaa2] {
+            let mut single = StaticColorModel::new(curve);
+            single.set_anti_aliasing(mode);
+            single.set_drive_db(6.0).unwrap();
+            single.set_character(0.65).unwrap();
+            single.prepare(process_spec).unwrap();
+            single.set_drive_db(6.0001).unwrap();
+            single.set_character(0.6501).unwrap();
+
+            let mut partitioned = StaticColorModel::new(curve);
+            partitioned.set_anti_aliasing(mode);
+            partitioned.set_drive_db(6.0).unwrap();
+            partitioned.set_character(0.65).unwrap();
+            partitioned.prepare(process_spec).unwrap();
+            partitioned.set_drive_db(6.0001).unwrap();
+            partitioned.set_character(0.6501).unwrap();
+
+            let mut expected = input.clone();
+            single
+                .process_interleaved(&mut expected, total_frames)
+                .unwrap();
+
+            let mut actual = input.clone();
+            let mut offset = 0;
+            let mut pat_idx = 0;
+            while offset < actual.len() {
+                let remaining_frames = (actual.len() - offset) / channels;
+                let frames = chunk_pattern[pat_idx % chunk_pattern.len()].min(remaining_frames);
+                pat_idx += 1;
+                let end = offset + frames * channels;
+                partitioned
+                    .process_interleaved(&mut actual[offset..end], frames)
+                    .unwrap();
+                offset = end;
+            }
+            assert_eq!(
+                expected, actual,
+                "StaticColorModel({curve:?}, {mode:?}) broke partition independence across smoother settling"
+            );
+        }
+    }
+
+    for mode in [AntiAliasing::Off, AntiAliasing::Adaa1, AntiAliasing::Adaa2] {
+        let mut single = HammersteinModel::generic_coloration().unwrap();
+        single.set_anti_aliasing(mode);
+        single.set_drive_db(6.0).unwrap();
+        single.set_character(0.65).unwrap();
+        single.prepare(process_spec).unwrap();
+        single.set_drive_db(6.0001).unwrap();
+        single.set_character(0.6501).unwrap();
+
+        let mut partitioned = HammersteinModel::generic_coloration().unwrap();
+        partitioned.set_anti_aliasing(mode);
+        partitioned.set_drive_db(6.0).unwrap();
+        partitioned.set_character(0.65).unwrap();
+        partitioned.prepare(process_spec).unwrap();
+        partitioned.set_drive_db(6.0001).unwrap();
+        partitioned.set_character(0.6501).unwrap();
+
+        let mut expected = input.clone();
+        single
+            .process_interleaved(&mut expected, total_frames)
+            .unwrap();
+
+        let mut actual = input.clone();
+        let mut offset = 0;
+        let mut pat_idx = 0;
+        while offset < actual.len() {
+            let remaining_frames = (actual.len() - offset) / channels;
+            let frames = chunk_pattern[pat_idx % chunk_pattern.len()].min(remaining_frames);
+            pat_idx += 1;
+            let end = offset + frames * channels;
+            partitioned
+                .process_interleaved(&mut actual[offset..end], frames)
+                .unwrap();
+            offset = end;
+        }
+        assert_eq!(
+            expected, actual,
+            "HammersteinModel({mode:?}) broke partition independence across smoother settling"
+        );
+    }
+}
+
+#[test]
+fn all_models_flush_subnormals_and_restore_thread_fp_state() {
+    let process_spec = ProcessSpec::new(48_000.0, 2, 128);
+    let subnormal = f32::MIN_POSITIVE * 0.25;
+    assert!(subnormal.is_subnormal());
+
+    for model_id in 0..=AnalogModel::TONE_STACK_ID {
+        let mut model = AnalogModel::from_id(model_id).unwrap();
+        model.prepare(process_spec).unwrap();
+
+        // Impulse followed by silence + subnormal excitation.
+        let mut buf = vec![0.0_f32; 128 * 2];
+        buf[0] = subnormal;
+        buf[1] = -subnormal;
+        model.process_interleaved(&mut buf, 128).unwrap();
+        assert!(
+            buf.iter().all(|s| s.is_finite() && !s.is_subnormal()),
+            "model {model_id} emitted subnormal or non-finite output"
+        );
+    }
+
+    // Verify the thread's hardware FTZ/DAZ register was restored after callbacks:
+    // standard arithmetic on a subnormal must still produce a non-zero subnormal
+    // unless the process itself globally armed FTZ.
+    let probe = std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.5_f32);
+    assert!(
+        probe.is_subnormal(),
+        "hardware FTZ leaked past callback scope"
+    );
+}

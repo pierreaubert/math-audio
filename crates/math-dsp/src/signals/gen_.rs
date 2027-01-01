@@ -14,17 +14,17 @@ use std::f32::consts::PI;
 /// * `sample_rate` - Sample rate in Hz
 /// * `duration` - Duration in seconds
 pub fn gen_tone(freq: f32, amp: f32, sample_rate: u32, duration: f32) -> Vec<f32> {
+    if sample_rate == 0 || !freq.is_finite() || !amp.is_finite() {
+        return Vec::new();
+    }
     let n_frames = frames_for(duration, sample_rate);
     let mut signal = Vec::with_capacity(n_frames);
-    let dphi = 2.0 * PI * freq / sample_rate as f32;
-    let mut phase: f32 = 0.0;
+    let omega = 2.0 * std::f64::consts::PI * f64::from(freq) / f64::from(sample_rate);
+    let amp_f64 = f64::from(amp);
 
-    for _ in 0..n_frames {
-        signal.push(clip(amp * phase.sin()));
-        phase += dphi;
-        if phase > 2.0 * PI {
-            phase -= 2.0 * PI;
-        }
+    for n in 0..n_frames {
+        let phase = omega * n as f64;
+        signal.push(clip((amp_f64 * phase.sin()) as f32));
     }
 
     signal
@@ -51,32 +51,29 @@ pub fn gen_two_tone(
     sample_rate: u32,
     duration: f32,
 ) -> Vec<f32> {
+    if sample_rate == 0 || !f1.is_finite() || !f2.is_finite() || !a1.is_finite() || !a2.is_finite()
+    {
+        return Vec::new();
+    }
     let n_frames = frames_for(duration, sample_rate);
     let mut signal = Vec::with_capacity(n_frames);
-    let dphi1 = 2.0 * PI * f1 / sample_rate as f32;
-    let dphi2 = 2.0 * PI * f2 / sample_rate as f32;
-    let mut phase1: f32 = 0.0;
-    let mut phase2: f32 = 0.0;
+    let omega1 = 2.0 * std::f64::consts::PI * f64::from(f1) / f64::from(sample_rate);
+    let omega2 = 2.0 * std::f64::consts::PI * f64::from(f2) / f64::from(sample_rate);
 
     // Auto-normalize if the sum of amplitudes exceeds 1.0 to prevent clipping
-    let sum_amp = a1 + a2;
+    let a1_f64 = f64::from(a1);
+    let a2_f64 = f64::from(a2);
+    let sum_amp = a1_f64 + a2_f64;
     let (norm_a1, norm_a2) = if sum_amp > 1.0 {
-        (a1 / sum_amp, a2 / sum_amp)
+        (a1_f64 / sum_amp, a2_f64 / sum_amp)
     } else {
-        (a1, a2)
+        (a1_f64, a2_f64)
     };
 
-    for _ in 0..n_frames {
-        let sample = norm_a1 * phase1.sin() + norm_a2 * phase2.sin();
-        signal.push(clip(sample));
-        phase1 += dphi1;
-        phase2 += dphi2;
-        if phase1 > 2.0 * PI {
-            phase1 -= 2.0 * PI;
-        }
-        if phase2 > 2.0 * PI {
-            phase2 -= 2.0 * PI;
-        }
+    for n in 0..n_frames {
+        let n_f = n as f64;
+        let sample = norm_a1 * (omega1 * n_f).sin() + norm_a2 * (omega2 * n_f).sin();
+        signal.push(clip(sample as f32));
     }
 
     signal
@@ -503,8 +500,14 @@ pub fn gen_m_noise(amp: f32, sample_rate: u32, duration: f32) -> Vec<f32> {
 
 /// Generate ITU-R 468-weighted noise with a caller-controlled seed.
 pub fn gen_m_noise_seeded(amp: f32, sample_rate: u32, duration: f32, mut seed: u64) -> Vec<f32> {
+    if sample_rate == 0 || !amp.is_finite() {
+        return Vec::new();
+    }
     let n_frames = frames_for(duration, sample_rate);
     let srate = sample_rate as f64;
+    // Skip stages above 0.46 * sample_rate so low sample rates (8–44.1 kHz) do
+    // not pile biquad poles onto Nyquist, while 48 kHz+ retains all 5 stages.
+    let max_stage_hz = 0.46 * srate;
 
     // ITU-R 468 weighting approximation using cascaded biquad filters:
     //   - Highpass at 20 Hz removes sub-bass
@@ -512,13 +515,18 @@ pub fn gen_m_noise_seeded(amp: f32, sample_rate: u32, duration: f32, mut seed: u
     //   - Peak +12 dB at 6.3 kHz is the characteristic ITU-R 468 peak
     //   - Peak -4 dB at 12 kHz shapes the descent above the peak
     //   - Lowpass at 22 kHz rolls off ultrasonics
-    let mut filters = [
-        Biquad::new(BiquadFilterType::Highpass, 20.0, srate, 0.0, 0.0),
-        Biquad::new(BiquadFilterType::Lowshelf, 100.0, srate, 0.6, 5.0),
-        Biquad::new(BiquadFilterType::Peak, 6300.0, srate, 1.0, 12.0),
-        Biquad::new(BiquadFilterType::Peak, 12000.0, srate, 0.8, -4.0),
-        Biquad::new(BiquadFilterType::Lowpass, 22000.0, srate, 0.0, 0.0),
+    let stages = [
+        (BiquadFilterType::Highpass, 20.0, 0.0, 0.0),
+        (BiquadFilterType::Lowshelf, 100.0, 0.6, 5.0),
+        (BiquadFilterType::Peak, 6300.0, 1.0, 12.0),
+        (BiquadFilterType::Peak, 12000.0, 0.8, -4.0),
+        (BiquadFilterType::Lowpass, 22000.0, 0.0, 0.0),
     ];
+    let mut filters: Vec<Biquad> = stages
+        .into_iter()
+        .filter(|&(_, freq, _, _)| freq < max_stage_hz)
+        .map(|(ty, freq, q, gain)| Biquad::new(ty, freq, srate, q, gain))
+        .collect();
 
     // Stream the white noise straight through the biquad chain into the
     // output — no intermediate noise buffer.

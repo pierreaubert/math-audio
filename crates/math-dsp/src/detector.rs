@@ -29,24 +29,33 @@ pub struct LevelDetector {
     sample_rate: f64,
 }
 
+/// Upper bound on sliding RMS window length in samples (~21.8 s at 48 kHz, <= 1 << 22).
+/// Bounds binary energy-tree allocation and prevents `next_power_of_two()` overflow.
+const MAX_RMS_WINDOW_SAMPLES: usize = 1 << 20;
+
 impl LevelDetector {
+    fn rms_window_samples(window_ms: f32, sample_rate: f64) -> usize {
+        if !window_ms.is_finite()
+            || window_ms <= 0.0
+            || !sample_rate.is_finite()
+            || sample_rate <= 0.0
+        {
+            return 1;
+        }
+        let samples = (f64::from(window_ms) * 0.001 * sample_rate).round();
+        if !samples.is_finite() || samples <= 1.0 {
+            1
+        } else {
+            samples.min(MAX_RMS_WINDOW_SAMPLES as f64) as usize
+        }
+    }
+
     pub fn new(mode: DetectionMode, sample_rate: impl Into<f64>) -> Self {
         let sample_rate = sample_rate.into();
         let window_len = match mode {
-            DetectionMode::Peak => 0,
-            DetectionMode::Rms { window_ms } => {
-                if !window_ms.is_finite()
-                    || window_ms <= 0.0
-                    || !sample_rate.is_finite()
-                    || sample_rate <= 0.0
-                {
-                    0
-                } else {
-                    (f64::from(window_ms) * 0.001 * sample_rate).round() as usize
-                }
-            }
-        }
-        .max(1);
+            DetectionMode::Peak => 1,
+            DetectionMode::Rms { window_ms } => Self::rms_window_samples(window_ms, sample_rate),
+        };
 
         let leaf_count = window_len.next_power_of_two();
         Self {
@@ -114,18 +123,9 @@ impl LevelDetector {
         let new_len = match mode {
             DetectionMode::Peak => 1,
             DetectionMode::Rms { window_ms } => {
-                if !window_ms.is_finite()
-                    || window_ms <= 0.0
-                    || !self.sample_rate.is_finite()
-                    || self.sample_rate <= 0.0
-                {
-                    1
-                } else {
-                    (f64::from(window_ms) * 0.001 * self.sample_rate).round() as usize
-                }
+                Self::rms_window_samples(window_ms, self.sample_rate)
             }
-        }
-        .max(1);
+        };
 
         self.window_len = new_len;
         if matches!(mode, DetectionMode::Rms { .. }) {

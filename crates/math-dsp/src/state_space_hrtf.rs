@@ -17,6 +17,7 @@
 //!   `(r + q + 2) * sigma_{r+1}^2` (Theorem 2.3).
 
 use nalgebra::DMatrix;
+use rayon::prelude::*;
 
 /// Number of output ears (`p = 2`: left and right).
 const NUM_EARS: usize = 2;
@@ -451,27 +452,21 @@ impl ProjectedEraHrtf {
         let rows = NUM_EARS * s;
         let cols = num_directions * s;
 
-        // Build H^T in R^{(m*s) x (2*s)} directly so wide Hankel matrices can be
-        // factored via Householder QR + square SVD of R^T.
+        // Factor wide Hankel matrices via parallel block-sparse TSQR + square SVD of R^T.
         if cols > 2 * rows {
-            let mut h_t = DMatrix::<f64>::zeros(cols, rows);
-            for block_col in 0..s {
-                let col_offset = block_col * num_directions;
-                for block_row in 0..s {
+            let (r_mat, _) = hankel_tsqr(s, num_directions, false, |block_col, block| {
+                let active_blocks = s - block_col;
+                for block_row in 0..active_blocks {
                     let k = block_row + block_col + 1;
-                    if k > s {
-                        break;
-                    }
                     let row_offset = block_row * NUM_EARS;
                     for dir in 0..num_directions {
                         let base = (dir * NUM_EARS) * ir_len + k;
-                        h_t[(col_offset + dir, row_offset)] = aligned[base];
-                        h_t[(col_offset + dir, row_offset + 1)] = aligned[base + ir_len];
+                        block[(dir, row_offset)] = aligned[base];
+                        block[(dir, row_offset + 1)] = aligned[base + ir_len];
                     }
                 }
-            }
-            let qr = h_t.qr();
-            let r_t = qr.r().transpose();
+            });
+            let r_t = r_mat.transpose();
             let svd = r_t.svd(false, false);
             Ok(svd.singular_values.as_slice().to_vec())
         } else {
@@ -598,6 +593,77 @@ fn compute_virtual_basis(theta_r: &DMatrix<f64>, q: usize) -> Result<DMatrix<f64
     }
 }
 
+/// Parallel block-sparse Tall-Skinny QR (TSQR) for a wide block-Hankel matrix
+/// `H^T in R^{(block_rows * s) x (2 * s)}` where block `j in 0..s` has only
+/// `2 * (s - j)` nonzero leading columns.
+///
+/// Returns `(R, q_top)` where `R` is the upper-triangular factor and, when
+/// `track_q_top` is `true`, `q_top = Some(Q[0..block_rows, :])`.
+fn hankel_tsqr<F>(
+    s: usize,
+    block_rows: usize,
+    track_q_top: bool,
+    fill_block: F,
+) -> (DMatrix<f64>, Option<DMatrix<f64>>)
+where
+    F: Fn(usize, &mut DMatrix<f64>) + Sync,
+{
+    let mut nodes: Vec<(DMatrix<f64>, Option<DMatrix<f64>>)> = (0..s)
+        .into_par_iter()
+        .map(|block_col| {
+            let width = NUM_EARS * (s - block_col);
+            let mut block = DMatrix::<f64>::zeros(block_rows, width);
+            fill_block(block_col, &mut block);
+            let qr = block.qr();
+            let q_top = if track_q_top && block_col == 0 {
+                Some(qr.q())
+            } else {
+                None
+            };
+            (qr.r(), q_top)
+        })
+        .collect();
+
+    while nodes.len() > 1 {
+        let mut pairs = Vec::with_capacity(nodes.len().div_ceil(2));
+        let mut iter = nodes.into_iter();
+        while let Some(left) = iter.next() {
+            pairs.push((left, iter.next()));
+        }
+        nodes = pairs
+            .into_par_iter()
+            .map(|(left, right)| match right {
+                None => left,
+                Some((r_r, _)) => {
+                    let (r_l, q_l) = left;
+                    let rows_l = r_l.nrows();
+                    let rows_r = r_r.nrows();
+                    let cols = r_l.ncols().max(r_r.ncols());
+                    let mut stacked = DMatrix::<f64>::zeros(rows_l + rows_r, cols);
+                    stacked
+                        .view_mut((0, 0), (rows_l, r_l.ncols()))
+                        .copy_from(&r_l);
+                    stacked
+                        .view_mut((rows_l, 0), (rows_r, r_r.ncols()))
+                        .copy_from(&r_r);
+                    let qr = stacked.qr();
+                    let r_new = qr.r();
+                    let q_new = q_l.map(|q_top| {
+                        let q_merge = qr.q();
+                        q_top * q_merge.rows(0, rows_l)
+                    });
+                    (r_new, q_new)
+                }
+            })
+            .collect();
+    }
+
+    nodes
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| (DMatrix::<f64>::zeros(0, 0), None))
+}
+
 fn projected_hankel_svd(
     h_hat: &DMatrix<f64>,
     s: usize,
@@ -607,28 +673,24 @@ fn projected_hankel_svd(
     let cols = q * s;
 
     if cols > 2 * rows {
-        // Build H_0^T in R^{(q*s) x (2*s)} directly, factor H_0^T = Q * R,
-        // and compute SVD(R^T) = U * Sigma * V_tilde^T.
-        // Then V^T[:, 0..q] = V_tilde^T * Q[0..q, :]^T.
-        let mut h0_t = DMatrix::<f64>::zeros(cols, rows);
-        for block_col in 0..s {
-            let col_offset = block_col * q;
-            for block_row in 0..s {
+        // Factor H_0^T in R^{(q*s) x (2*s)} via parallel block-sparse TSQR,
+        // tracking only Q[0..q, :] along the leftmost merge path, then compute
+        // SVD(R^T) = U * Sigma * V_tilde^T and V^T[:, 0..q] = V_tilde^T * Q[0..q, :]^T.
+        let (r_mat, q_top) = hankel_tsqr(s, q, true, |block_col, block| {
+            let active_blocks = s - block_col;
+            for block_row in 0..active_blocks {
                 let k = block_row + block_col + 1;
-                if k > s {
-                    break;
-                }
                 let src_row = (k - 1) * NUM_EARS;
                 let dst_row = block_row * NUM_EARS;
                 for v_idx in 0..q {
-                    h0_t[(col_offset + v_idx, dst_row)] = h_hat[(src_row, v_idx)];
-                    h0_t[(col_offset + v_idx, dst_row + 1)] = h_hat[(src_row + 1, v_idx)];
+                    block[(v_idx, dst_row)] = h_hat[(src_row, v_idx)];
+                    block[(v_idx, dst_row + 1)] = h_hat[(src_row + 1, v_idx)];
                 }
             }
-        }
-        let qr = h0_t.qr();
-        let q_mat = qr.q();
-        let r_t = qr.r().transpose();
+        });
+        let q_top =
+            q_top.ok_or_else(|| "projected Hankel TSQR failed to produce Q_top".to_string())?;
+        let r_t = r_mat.transpose();
         let svd = r_t.svd(true, true);
         let u = svd
             .u
@@ -636,7 +698,7 @@ fn projected_hankel_svd(
         let v_tilde_t = svd
             .v_t
             .ok_or_else(|| "projected Hankel SVD failed to produce V^T".to_string())?;
-        let v_top_q_t = &v_tilde_t * q_mat.rows(0, q).transpose();
+        let v_top_q_t = &v_tilde_t * q_top.transpose();
         Ok((u, svd.singular_values.as_slice().to_vec(), v_top_q_t))
     } else {
         let mut h0 = DMatrix::<f64>::zeros(rows, cols);

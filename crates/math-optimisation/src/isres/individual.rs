@@ -5,6 +5,9 @@ use super::misc::standard_normal;
 use super::types::Individual;
 use super::types::IsresConstraint;
 use super::types::max_violation_of;
+use crate::bounds_validation::{
+    finite_or_infinity, lerp_bounded, scaled_span_step, validate_bounds_pairs, validate_x0,
+};
 use crate::error::{DEError, Result};
 use ndarray::Array1;
 use rand::rngs::StdRng;
@@ -15,21 +18,25 @@ pub fn isres<F>(f: &F, constraints: &[IsresConstraint], config: IsresConfig) -> 
 where
     F: Fn(&Array1<f64>) -> f64 + Sync,
 {
+    validate_bounds_pairs(&config.bounds)?;
     let n = config.bounds.len();
-    if n == 0 {
-        return Err(DEError::BoundsMismatch {
-            lower_len: 0,
-            upper_len: 0,
+    if let Some(ref x0) = config.x0 {
+        validate_x0(x0, n)?;
+    }
+    if config.maxeval == 0 {
+        return Err(DEError::InvalidConfig {
+            message: "maxeval must be greater than zero".into(),
         });
     }
-    for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
-            return Err(DEError::InvalidBounds {
-                index: i,
-                lower: *lo,
-                upper: *hi,
-            });
-        }
+    if !config.pf.is_finite() || !(0.0..=1.0).contains(&config.pf) {
+        return Err(DEError::InvalidConfig {
+            message: format!("pf must be finite and in [0, 1], got {}", config.pf),
+        });
+    }
+    if !config.gamma.is_finite() || config.gamma < 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: format!("gamma must be finite and >= 0, got {}", config.gamma),
+        });
     }
     if config.mu < 2 {
         return Err(DEError::PopulationTooSmall {
@@ -57,7 +64,7 @@ where
     let sigma_max: Vec<f64> = config
         .bounds
         .iter()
-        .map(|(lo, hi)| ((hi - lo) * 0.2).max(1e-12))
+        .map(|&(lo, hi)| scaled_span_step(lo, hi, 0.2).max(1e-12))
         .collect();
 
     let mut rng: StdRng = match config.seed {
@@ -92,11 +99,11 @@ where
         } else {
             for j in 0..n {
                 let (lo, hi) = config.bounds[j];
-                x[j] = lo + rng.random::<f64>() * (hi - lo);
+                x[j] = lerp_bounded(lo, hi, rng.random::<f64>());
             }
         }
         let sigma = Array1::from(initial_sigma.clone());
-        let fun = f(&x);
+        let fun = finite_or_infinity(f(&x));
         let mv = max_violation_of(&x, constraints);
         nfev += 1;
         population.push(Individual {
@@ -109,15 +116,20 @@ where
             break;
         }
     }
-    // If maxeval was tiny we may have under-filled; pad by cloning best.
-    while population.len() < mu {
-        let last = population.last().cloned().unwrap();
-        population.push(last);
+    // If maxeval was tiny we may have under-filled; pad by cloning last.
+    if let Some(last) = population.last().cloned() {
+        while population.len() < mu {
+            population.push(last.clone());
+        }
     }
 
     // Track global best — ISRES doesn't guarantee monotonic best-of-pop,
     // so we shadow the best-seen individual independently.
-    let mut best = best_individual(&population).clone();
+    let Some(mut best) = best_individual(&population).cloned() else {
+        return Err(DEError::InvalidConfig {
+            message: "ISRES failed to initialize any candidate".into(),
+        });
+    };
     let mut nit = 0usize;
     let mut stagnation_counter = 0usize;
     let mut last_best_fun = best.fun;
@@ -175,7 +187,7 @@ where
                 x_new[j] = reflect_into_bounds(x_new[j], lo, hi);
             }
 
-            let fun = f(&x_new);
+            let fun = finite_or_infinity(f(&x_new));
             let mv = max_violation_of(&x_new, constraints);
             nfev += 1;
             offspring.push(Individual {
@@ -194,11 +206,17 @@ where
 
         // Survival: top μ become next-gen parents.
         offspring.truncate(mu);
+        if let Some(last) = offspring.last().cloned() {
+            while offspring.len() < mu {
+                offspring.push(last.clone());
+            }
+        }
         population = offspring;
 
         // Update global best.
-        let gen_best = best_individual(&population);
-        if individual_better(gen_best, &best) {
+        if let Some(gen_best) = best_individual(&population)
+            && individual_better(gen_best, &best)
+        {
             best = gen_best.clone();
         }
 
@@ -283,18 +301,16 @@ fn stochastic_rank<R: Rng + ?Sized>(pop: &mut [Individual], pf: f64, rng: &mut R
 
 /// Find the population's "best" individual using the same lexicographic
 /// preference as `individual_better`.
-fn best_individual(pop: &[Individual]) -> &Individual {
-    pop.iter()
-        .min_by(|a, b| {
-            if individual_better(a, b) {
-                std::cmp::Ordering::Less
-            } else if individual_better(b, a) {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .expect("non-empty population")
+fn best_individual(pop: &[Individual]) -> Option<&Individual> {
+    pop.iter().min_by(|a, b| {
+        if individual_better(a, b) {
+            std::cmp::Ordering::Less
+        } else if individual_better(b, a) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    })
 }
 
 /// Lexicographic better: feasible beats infeasible; among feasible, lower

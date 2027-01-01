@@ -1,9 +1,18 @@
 /// SIMD-optimized multiply-accumulate for overlap-add synthesis (no window)
 ///
-/// Computes: `dst[i] += src[i] * scale` for all `i`
+/// Computes: `dst[i] += src[i] * scale` for `i` in `0..dst.len().min(src.len())`.
 #[inline]
 pub fn scale_add_simd(dst: &mut [f32], src: &[f32], scale: f32) {
-    assert_eq!(src.len(), dst.len(), "src length must match dst length");
+    let len = dst.len().min(src.len());
+    let dst = &mut dst[..len];
+    let src = &src[..len];
+
+    #[cfg(target_arch = "x86_64")]
+    if super::has_avx2_fma() {
+        // SAFETY: the runtime probe establishes AVX2 and FMA support.
+        unsafe { scale_add_avx2_fma(dst, src, scale) };
+        return;
+    }
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
@@ -11,8 +20,6 @@ pub fn scale_add_simd(dst: &mut [f32], src: &[f32], scale: f32) {
         unsafe { scale_add_avx2(dst, src, scale) };
         return;
     }
-
-    let len = dst.len();
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
@@ -88,6 +95,33 @@ pub fn scale_add_simd_inplace(data: &mut [f32], scale: f32) {
         for sample in data {
             *sample *= scale;
         }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn scale_add_avx2_fma(dst: &mut [f32], src: &[f32], scale: f32) {
+    use std::arch::x86_64::*;
+
+    let len = dst.len();
+    let scale_vec = _mm256_set1_ps(scale);
+    let simd_len = (len / 8) * 8;
+
+    for i in (0..simd_len).step_by(8) {
+        unsafe {
+            let src_ptr = src.as_ptr().add(i);
+            let dst_ptr = dst.as_mut_ptr().add(i);
+
+            let s = _mm256_loadu_ps(src_ptr);
+            let d = _mm256_loadu_ps(dst_ptr);
+            let result = _mm256_fmadd_ps(s, scale_vec, d);
+
+            _mm256_storeu_ps(dst_ptr, result);
+        }
+    }
+
+    for i in simd_len..len {
+        dst[i] += src[i] * scale;
     }
 }
 

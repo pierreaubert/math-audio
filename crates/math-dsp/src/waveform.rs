@@ -31,8 +31,9 @@ pub fn compute_waveform(mono_samples: &[f32]) -> Vec<u8> {
         let mut waveform = Vec::with_capacity(WAVEFORM_SAMPLES);
         for i in 0..WAVEFORM_SAMPLES {
             if i < mono_samples.len() {
-                let amplitude = mono_samples[i].abs();
-                waveform.push((amplitude.min(1.0) * 255.0) as u8);
+                let s = mono_samples[i];
+                let amplitude = if s.is_finite() { s.abs().min(1.0) } else { 0.0 };
+                waveform.push((amplitude * 255.0) as u8);
             } else {
                 waveform.push(0);
             }
@@ -40,8 +41,9 @@ pub fn compute_waveform(mono_samples: &[f32]) -> Vec<u8> {
         return waveform;
     }
 
-    // Compute RMS for each chunk
-    let mut rms_values: Vec<f32> = Vec::with_capacity(WAVEFORM_SAMPLES);
+    // Compute RMS for each chunk in f64 so large f32 amplitudes (> 1.84e19)
+    // do not overflow `s * s` to +Inf and collapse normalized bars to zero.
+    let mut rms_values: Vec<f64> = Vec::with_capacity(WAVEFORM_SAMPLES);
 
     for chunk_idx in 0..WAVEFORM_SAMPLES {
         let start = chunk_idx * samples_per_chunk;
@@ -52,22 +54,32 @@ pub fn compute_waveform(mono_samples: &[f32]) -> Vec<u8> {
         };
 
         let chunk = &mono_samples[start..end];
-        let sum_squares: f32 = chunk.iter().map(|s| s * s).sum();
-        let rms = (sum_squares / chunk.len() as f32).sqrt();
+        let sum_squares: f64 = chunk
+            .iter()
+            .map(|&s| {
+                if s.is_finite() {
+                    let v = f64::from(s);
+                    v * v
+                } else {
+                    0.0
+                }
+            })
+            .sum();
+        let rms = (sum_squares / chunk.len() as f64).sqrt();
         rms_values.push(rms);
     }
 
     // Normalise to 0-255
     let max_rms = rms_values
         .iter()
-        .cloned()
-        .fold(0.0f32, |a, b| a.max(b))
+        .copied()
+        .fold(0.0_f64, f64::max)
         .max(0.001);
 
     let waveform: Vec<u8> = rms_values
         .iter()
         .map(|&rms| {
-            let normalized = rms / max_rms;
+            let normalized = (rms / max_rms).clamp(0.0, 1.0);
             (normalized * 255.0) as u8
         })
         .collect();

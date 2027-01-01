@@ -15,20 +15,34 @@
 /// Uses IEEE 754 bit extraction with a cubic mantissa correction.
 /// Minimax-fitted on [0, 1] with constraint poly(0)=0, poly(1)=1.
 ///
-/// # Valid domain
+/// # Domain and edge cases
 ///
-/// Finite, normal, positive `f32`; max error ~0.0009 there.
-/// `0.0` returns `-inf`. Subnormal inputs are decoded as if they were
-/// normal (wrong by a large margin), and negative or NaN inputs produce
-/// garbage — callers must keep inputs in the valid domain.
+/// Finite positive `f32` (both normal and subnormal): max error ~0.0009.
+/// `x <= 0.0` returns `-inf`, `+inf` returns `+inf`, and `NaN` returns `NaN`.
 #[inline]
 pub fn fast_log2(x: f32) -> f32 {
-    if x == 0.0 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x <= 0.0 {
         return f32::NEG_INFINITY;
     }
+    if x.is_infinite() {
+        return f32::INFINITY;
+    }
     let x_bits = x.to_bits();
-    let exponent = (x_bits >> 23) as i32 - 127;
-    let m = (x_bits & 0x7FFFFF) as f32 / 8388608.0;
+    let raw_exp = (x_bits >> 23) as i32;
+    let (exponent, mantissa) = if raw_exp == 0 {
+        // Positive subnormal: normalize purely in integer bits so FTZ/DAZ
+        // hardware modes cannot flush `x` to zero before rescaling.
+        let mant = x_bits & 0x7F_FFFF;
+        let shift = mant.leading_zeros() - 8; // 1..=23
+        let norm_mant = (mant << shift) & 0x7F_FFFF;
+        (-126 - shift as i32, norm_mant)
+    } else {
+        (raw_exp - 127, x_bits & 0x7F_FFFF)
+    };
+    let m = mantissa as f32 / 8_388_608.0;
 
     // Cubic minimax: log2(1+m) ≈ a*m + b*m² + c*m³, a+b+c=1
     // Grid-searched to minimize max error on [0,1]

@@ -918,3 +918,38 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn gap05_ltv_one_pole_long_block_with_transient_gain_gt_one_remains_finite() {
+    // N = 8192 with transient |a[n]| > 1 followed by a reset (a[4000] = 0.0).
+    // True recurrence stays bounded (s[0..4000] = 0, s[4000] = 1, then decays at 0.5^k),
+    // while unguarded Blelloch tree prefix products overflow to Inf and yield 0.0 * Inf = NaN.
+    let n = 8192_usize;
+    let mut a = vec![0.5_f64; n];
+    let mut b = vec![0.0_f64; n];
+    for val in a.iter_mut().take(4000) {
+        *val = 1.5;
+    }
+    a[4000] = 0.0;
+    b[4000] = 1.0;
+
+    let s = ltv_one_pole_forward(&a, &b, 0.0);
+    assert!(
+        s.iter().all(|x| x.is_finite()),
+        "ltv_one_pole_forward produced non-finite states on N={n}"
+    );
+    assert!((s[4000] - 1.0).abs() < 1e-12);
+    assert!((s[4001] - 0.5).abs() < 1e-12);
+
+    let mut grad_s = vec![0.0_f64; n];
+    grad_s[4001] = 1.0;
+    let grads = ltv_one_pole_backward(&a, &s, 0.0, &grad_s);
+    assert!(
+        grads.grad_a.iter().all(|x| x.is_finite())
+            && grads.grad_b.iter().all(|x| x.is_finite())
+            && grads.grad_s0.is_finite(),
+        "ltv_one_pole_backward produced non-finite gradients on N={n}"
+    );
+    assert!((grads.grad_b[4000] - 0.5).abs() < 1e-12);
+    assert!((grads.grad_a[4001] - 1.0).abs() < 1e-12);
+}

@@ -195,12 +195,17 @@ pub fn measure_transient(
     if let Some(index) = samples.iter().position(|sample| !sample.is_finite()) {
         return Err(SpectralError::NonFiniteSample(index));
     }
-    let (peak_index, peak_amplitude) = samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| (index, sample.abs()))
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))
-        .expect("non-empty samples checked above");
+    let (peak_index, peak_amplitude) = samples.iter().enumerate().fold(
+        (0_usize, 0.0_f32),
+        |(best_index, best_amplitude), (index, sample)| {
+            let amplitude = sample.abs();
+            if amplitude >= best_amplitude {
+                (index, amplitude)
+            } else {
+                (best_index, best_amplitude)
+            }
+        },
+    );
     let sum = samples.iter().map(|sample| f64::from(*sample)).sum::<f64>();
     let energy = samples
         .iter()

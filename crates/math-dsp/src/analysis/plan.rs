@@ -3,30 +3,34 @@ use super::REAL_FFT_PLANNER;
 use super::misc::next_power_of_two;
 use super::types::CrossCorrelationEnvelopeResult;
 use num_complex::Complex64;
-use realfft::RealToComplex;
-use rustfft::FftPlanner;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::num_complex::Complex;
 use std::sync::Arc;
 
 /// Get a cached forward FFT plan for the given size (f32).
 ///
-/// Uses a thread-local planner so repeated calls with the same size
+/// Uses a bounded thread-local planner so repeated calls with the same size
 /// return the same plan without recomputing twiddle factors.
 pub fn plan_fft_forward(size: usize) -> Arc<dyn rustfft::Fft<f32>> {
-    FFT_PLANNER.with(|p| p.borrow_mut().plan_fft_forward(size))
+    FFT_PLANNER.with(|p| p.borrow_mut().plan_forward(size))
 }
 
 /// Get a cached inverse FFT plan for the given size (f32).
 pub fn plan_fft_inverse(size: usize) -> Arc<dyn rustfft::Fft<f32>> {
-    FFT_PLANNER.with(|p| p.borrow_mut().plan_fft_inverse(size))
+    FFT_PLANNER.with(|p| p.borrow_mut().plan_inverse(size))
 }
 
 /// Get a cached real-to-complex FFT plan for the given size (f32).
 ///
 /// The returned plan transforms `size` real samples into `size/2 + 1`
-/// complex bins.  Uses a thread-local planner for plan reuse.
+/// complex bins.  Uses a bounded thread-local planner for plan reuse.
 pub fn plan_real_fft_forward(size: usize) -> Arc<dyn RealToComplex<f32>> {
-    REAL_FFT_PLANNER.with(|p| p.borrow_mut().plan_fft_forward(size))
+    REAL_FFT_PLANNER.with(|p| p.borrow_mut().plan_forward(size))
+}
+
+/// Get a cached complex-to-real inverse FFT plan for the given size (f32).
+pub(crate) fn plan_real_fft_inverse(size: usize) -> Arc<dyn ComplexToReal<f32>> {
+    REAL_FFT_PLANNER.with(|p| p.borrow_mut().plan_inverse(size))
 }
 
 /// Shared f64 ESS deconvolution spectrum used by both the measurement
@@ -59,32 +63,45 @@ pub(crate) fn deconvolve_sweep_f64_spectrum(
         return Err("deconvolve_sweep: inputs must contain only finite samples".to_string());
     }
 
-    let mut y: Vec<Complex64> = recording
-        .iter()
-        .map(|&sample| Complex64::new(sample, 0.0))
-        .collect();
-    let mut x: Vec<Complex64> = reference
-        .iter()
-        .map(|&sample| Complex64::new(sample, 0.0))
-        .collect();
-    y.resize(fft_size, Complex64::new(0.0, 0.0));
-    x.resize(fft_size, Complex64::new(0.0, 0.0));
+    let mut planner = RealFftPlanner::<f64>::new();
+    let r2c = planner.plan_fft_forward(fft_size);
+    let bins = fft_size / 2 + 1;
+    let mut real_buf = vec![0.0_f64; fft_size];
+    let mut scratch = vec![Complex64::new(0.0, 0.0); r2c.get_scratch_len()];
+    let mut y_spec = vec![Complex64::new(0.0, 0.0); bins];
+    let mut x_spec = vec![Complex64::new(0.0, 0.0); bins];
 
-    let mut planner = FftPlanner::<f64>::new();
-    let fft = planner.plan_fft_forward(fft_size);
-    fft.process(&mut y);
-    fft.process(&mut x);
+    real_buf[..recording.len()].copy_from_slice(recording);
+    r2c.process_with_scratch(&mut real_buf, &mut y_spec, &mut scratch)
+        .map_err(|e| format!("deconvolve_sweep: real FFT failed: {e:?}"))?;
 
-    let peak_power = x
+    real_buf.fill(0.0);
+    real_buf[..reference.len()].copy_from_slice(reference);
+    r2c.process_with_scratch(&mut real_buf, &mut x_spec, &mut scratch)
+        .map_err(|e| format!("deconvolve_sweep: real FFT failed: {e:?}"))?;
+
+    let peak_power = x_spec
         .iter()
         .map(|value| value.norm_sqr())
         .fold(0.0_f64, f64::max)
         .max(f64::MIN_POSITIVE);
     let regularization = (peak_power * 1e-6).max(f64::MIN_POSITIVE);
-    for (output, input) in y.iter_mut().zip(&x) {
-        *output = *output * input.conj() / (input.norm_sqr() + regularization);
+
+    // Reconstruct the full conjugate-symmetric spectrum from the real-FFT half-spectrum.
+    let mut full = vec![Complex64::new(0.0, 0.0); fft_size];
+    for k in 0..bins {
+        let input = x_spec[k];
+        full[k] = y_spec[k] * input.conj() / (input.norm_sqr() + regularization);
     }
-    Ok(y)
+    let last_pos = if fft_size.is_multiple_of(2) {
+        bins - 1
+    } else {
+        bins
+    };
+    for k in 1..last_pos {
+        full[fft_size - k] = full[k].conj();
+    }
+    Ok(full)
 }
 
 /// Cross-correlate a probe with a recording and compute the analytic envelope.
@@ -135,43 +152,54 @@ pub fn cross_correlate_envelope(
     // Zero-pad to avoid circular correlation artifacts
     let fft_size = next_power_of_two(probe.len() + recorded.len());
 
-    // Raw FFT (no normalization) — we handle normalization once after IFFT.
-    // Using unnormalized FFT avoids the scale-dependent gain errors that
-    // occur when compute_fft_padded's 1/N normalization interacts with IFFT.
+    // Raw real FFTs (no normalization) with fused Hilbert analytic bin weighting:
+    // 2 real forward FFTs + 1 complex inverse FFT instead of 5 full transforms.
     // Normalize inputs by their max_abs in f64 before f32 FFT so extreme
     // scales (1e-30..1e30) cannot overflow or underflow during correlation.
-    let fft_forward = plan_fft_forward(fft_size);
+    let r2c = plan_real_fft_forward(fft_size);
+    let half = fft_size / 2;
+    let bins = half + 1;
+    let mut real_buf = vec![0.0_f32; fft_size];
+    let mut r2c_scratch = vec![Complex::new(0.0_f32, 0.0); r2c.get_scratch_len()];
+    let mut probe_spec = vec![Complex::new(0.0_f32, 0.0); bins];
+    let mut rec_spec = vec![Complex::new(0.0_f32, 0.0); bins];
 
-    let mut probe_buf: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); fft_size];
-    for (dst, &src) in probe_buf.iter_mut().zip(probe.iter()) {
-        dst.re = (f64::from(src) / probe_scale) as f32;
+    for (dst, &src) in real_buf.iter_mut().zip(probe.iter()) {
+        *dst = (f64::from(src) / probe_scale) as f32;
     }
-    fft_forward.process(&mut probe_buf);
+    r2c.process_with_scratch(&mut real_buf, &mut probe_spec, &mut r2c_scratch)
+        .map_err(|e| format!("Real FFT forward failed: {e:?}"))?;
 
-    let mut rec_buf: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); fft_size];
-    for (dst, &src) in rec_buf.iter_mut().zip(recorded.iter()) {
-        dst.re = (f64::from(src) / rec_scale) as f32;
+    real_buf.fill(0.0);
+    for (dst, &src) in real_buf.iter_mut().zip(recorded.iter()) {
+        *dst = (f64::from(src) / rec_scale) as f32;
     }
-    fft_forward.process(&mut rec_buf);
+    r2c.process_with_scratch(&mut real_buf, &mut rec_spec, &mut r2c_scratch)
+        .map_err(|e| format!("Real FFT forward failed: {e:?}"))?;
 
-    // Cross-correlation: conj(Probe) * Recorded
-    let mut cross_fft: Vec<Complex<f32>> = probe_buf
-        .iter()
-        .zip(rec_buf.iter())
-        .map(|(p, r)| p.conj() * r)
-        .collect();
+    // Cross-correlation conj(Probe) * Recorded fused with analytic Hilbert weights:
+    // DC and Nyquist keep weight 1, positive bins 1..half double, negative bins stay 0.
+    let mut analytic = vec![Complex::new(0.0_f32, 0.0); fft_size];
+    for (k, (dst, (&p, &r))) in analytic
+        .iter_mut()
+        .zip(probe_spec.iter().zip(rec_spec.iter()))
+        .enumerate()
+    {
+        let prod = p.conj() * r;
+        *dst = if k == 0 || k == half {
+            prod
+        } else {
+            prod * 2.0
+        };
+    }
 
-    // IFFT to get cross-correlation in time domain
     let ifft = plan_fft_inverse(fft_size);
-    ifft.process(&mut cross_fft);
+    let mut ifft_scratch = vec![Complex::new(0.0_f32, 0.0); ifft.get_inplace_scratch_len()];
+    ifft.process_with_scratch(&mut analytic, &mut ifft_scratch);
 
-    // Single 1/N normalization (standard for round-trip FFT→IFFT)
+    // Single 1/N normalization yields the exact analytic cross-correlation envelope.
     let norm = 1.0 / fft_size as f32;
-    let xcorr: Vec<f32> = cross_fft.iter().map(|c| c.re * norm).collect();
-
-    // Compute analytic envelope via Hilbert transform
-    let analytic = crate::instantaneous_frequency::analytic_signal(&xcorr);
-    let envelope_norm: Vec<f32> = analytic.iter().map(|c| c.norm()).collect();
+    let envelope_norm: Vec<f32> = analytic.iter().map(|c| c.norm() * norm).collect();
 
     // Positive lags for conj(probe) * recorded occupy 0..recorded.len().
     // The remaining non-zero correlation samples wrap at the end and represent

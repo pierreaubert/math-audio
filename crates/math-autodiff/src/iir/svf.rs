@@ -21,8 +21,9 @@
     reason = "format strings are clearer with explicit arguments in error messages"
 )]
 
-use ndarray::{Array4, Array5, ArrayD, IxDyn};
+use ndarray::{Array3, Array5, ArrayD, IxDyn};
 use num_complex::Complex;
+use std::cell::RefCell;
 use std::f64::consts::PI;
 
 use crate::dual::Dual;
@@ -31,6 +32,7 @@ use crate::iir::response::BasisCache;
 use crate::iir::sos_filter::SosFilter;
 use crate::module::{DiffModule, Scalar, fconst, to_f64, validate_spectral_gradient_shape};
 use crate::tensor::DiffTensor;
+use crate::transfer::{TransferModule, ZContour};
 
 /// SVF filter type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +263,9 @@ pub struct SvFilter<T = f64> {
     pub param: ArrayD<T>,
     /// Accumulated parameter gradients, same shape as `param`.
     pub param_grad: ArrayD<T>,
-    inner: SosFilter<T>,
+    inner: RefCell<SosFilter<T>>,
+    work_db_dparam: Array5<T>,
+    work_da_dparam: Array5<T>,
 }
 
 impl<T: BasisCache> SvFilter<T> {
@@ -326,7 +330,9 @@ impl<T: BasisCache> SvFilter<T> {
             alias_decay_db,
             param,
             param_grad,
-            inner,
+            inner: RefCell::new(inner),
+            work_db_dparam: Array5::zeros((1, 3, n_params, n_out, n_in)),
+            work_da_dparam: Array5::zeros((1, 3, n_params, n_out, n_in)),
         })
     }
 
@@ -386,11 +392,7 @@ impl<T: BasisCache> SvFilter<T> {
         svf_coefficients(fc, R, gain_db, self.fs, self.filter_type)
     }
 
-    /// Build complex coefficients and physical parameter derivatives for the
-    /// current parameters.
-    fn build_coeffs_and_grads(
-        &self,
-    ) -> Result<(Array4<Complex<T>>, Array4<Complex<T>>, Array5<T>, Array5<T>), AutodiffError> {
+    fn sync_inner_coeffs(&self, inner: &mut SosFilter<T>) -> Result<(), AutodiffError> {
         let n_params = self.filter_type.n_params();
         let param_view = self
             .param
@@ -399,78 +401,7 @@ impl<T: BasisCache> SvFilter<T> {
             .map_err(|e| {
                 AutodiffError::Message(format!("SvFilter: failed to reshape param: {e}"))
             })?;
-
-        let mut b = Array4::zeros((1, 3, self.n_out, self.n_in));
-        let mut a = Array4::zeros((1, 3, self.n_out, self.n_in));
-        let mut db_dparam = Array5::zeros((1, 3, n_params, self.n_out, self.n_in));
-        let mut da_dparam = Array5::zeros((1, 3, n_params, self.n_out, self.n_in));
-
-        for out_ch in 0..self.n_out {
-            for in_ch in 0..self.n_in {
-                let fc = param_view[[0, 0, out_ch, in_ch]];
-                let R = param_view[[0, 1, out_ch, in_ch]];
-                let gain_db = if n_params > 2 {
-                    param_view[[0, 2, out_ch, in_ch]]
-                } else {
-                    T::zero()
-                };
-                let coeffs =
-                    svf_coefficients_with_gradients(fc, R, gain_db, self.fs, self.filter_type);
-
-                for tap in 0..3 {
-                    b[[0, tap, out_ch, in_ch]] = Complex::new(coeffs.b[tap], T::zero());
-                    a[[0, tap, out_ch, in_ch]] = Complex::new(coeffs.a[tap], T::zero());
-                    for p in 0..n_params {
-                        db_dparam[[0, tap, p, out_ch, in_ch]] = coeffs.db_dparam[tap][p];
-                        da_dparam[[0, tap, p, out_ch, in_ch]] = coeffs.da_dparam[tap][p];
-                    }
-                }
-            }
-        }
-
-        Ok((b, a, db_dparam, da_dparam))
-    }
-}
-
-impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
-    fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
-        self.validate_state("SvFilter::forward")?;
-        let input_shape = input.data.shape();
-        if input_shape.len() < 3 {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::forward: input must have at least 3 dimensions, got {:?}",
-                input_shape
-            )));
-        }
-        let n_bins = input_shape[1];
-        let n_in = input_shape[2];
-        if n_bins != self.n_bins() {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::forward: expected {} frequency bins, got {}",
-                self.n_bins(),
-                n_bins
-            )));
-        }
-        if n_in != self.n_in {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::forward: expected {} input channels, got {}",
-                self.n_in, n_in
-            )));
-        }
-
-        // The inner filter must track the current physical parameters. Build
-        // only the required SOS storage so the immutable forward path does not
-        // clone the reusable backward state.
-        let mut inner =
-            SosFilter::<T>::new(self.nfft, 1, self.n_out, self.n_in, self.alias_decay_db)?;
-        let n_params = self.filter_type.n_params();
-        let param_view = self
-            .param
-            .view()
-            .into_shape_with_order((1, n_params, self.n_out, self.n_in))
-            .map_err(|e| {
-                AutodiffError::Message(format!("SvFilter::forward: failed to reshape param: {e}"))
-            })?;
+        inner.alias_decay_db = self.alias_decay_db;
         for out_ch in 0..self.n_out {
             for in_ch in 0..self.n_in {
                 let fc = param_view[[0, 0, out_ch, in_ch]];
@@ -487,74 +418,55 @@ impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
                 }
             }
         }
-
-        inner.forward(input)
+        Ok(())
     }
 
-    fn backward(
-        &mut self,
-        input: &DiffTensor<T>,
-        output: &DiffTensor<T>,
-        grad_output: &DiffTensor<T>,
-    ) -> Result<DiffTensor<T>, AutodiffError> {
-        self.validate_state("SvFilter::backward")?;
-        let input_shape = input.data.shape();
-        let grad_shape = grad_output.data.shape();
-        let output_shape = output.data.shape();
-        validate_spectral_gradient_shape(
-            "SvFilter::backward",
-            input_shape,
-            grad_shape,
-            self.n_out,
-        )?;
-        if grad_shape != output_shape {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::backward: grad_output shape {:?} does not match output shape {:?}",
-                grad_shape, output_shape
-            )));
-        }
-        if input_shape.len() < 3 {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::backward: input must have at least 3 dimensions, got {:?}",
-                input_shape
-            )));
-        }
-        let n_bins = input_shape[1];
-        let n_in = input_shape[2];
-        if n_bins != self.n_bins() {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::backward: expected {} frequency bins, got {}",
-                self.n_bins(),
-                n_bins
-            )));
-        }
-        if n_in != self.n_in {
-            return Err(AutodiffError::Message(format!(
-                "SvFilter::backward: expected {} input channels, got {}",
-                self.n_in, n_in
-            )));
-        }
-
+    fn sync_inner_coeffs_and_grads(&mut self) -> Result<(), AutodiffError> {
         let n_params = self.filter_type.n_params();
-        let (b, a, db_dparam, da_dparam) = self.build_coeffs_and_grads()?;
-
-        self.inner.zero_grad();
-
-        // Synchronise the inner SOS coefficients with the current parameters.
+        let param_view = self
+            .param
+            .view()
+            .into_shape_with_order((1, n_params, self.n_out, self.n_in))
+            .map_err(|e| {
+                AutodiffError::Message(format!("SvFilter: failed to reshape param: {e}"))
+            })?;
+        if self.work_db_dparam.dim() != (1, 3, n_params, self.n_out, self.n_in) {
+            self.work_db_dparam = Array5::zeros((1, 3, n_params, self.n_out, self.n_in));
+        }
+        if self.work_da_dparam.dim() != (1, 3, n_params, self.n_out, self.n_in) {
+            self.work_da_dparam = Array5::zeros((1, 3, n_params, self.n_out, self.n_in));
+        }
+        let mut inner = self.inner.borrow_mut();
+        inner.alias_decay_db = self.alias_decay_db;
+        inner.zero_grad();
         for out_ch in 0..self.n_out {
             for in_ch in 0..self.n_in {
+                let fc = param_view[[0, 0, out_ch, in_ch]];
+                let R = param_view[[0, 1, out_ch, in_ch]];
+                let gain_db = if n_params > 2 {
+                    param_view[[0, 2, out_ch, in_ch]]
+                } else {
+                    T::zero()
+                };
+                let coeffs =
+                    svf_coefficients_with_gradients(fc, R, gain_db, self.fs, self.filter_type);
                 for tap in 0..3 {
-                    self.inner.param[[0, tap, out_ch, in_ch]] = b[[0, tap, out_ch, in_ch]].re;
-                    self.inner.param[[0, 3 + tap, out_ch, in_ch]] = a[[0, tap, out_ch, in_ch]].re;
+                    inner.param[[0, tap, out_ch, in_ch]] = coeffs.b[tap];
+                    inner.param[[0, 3 + tap, out_ch, in_ch]] = coeffs.a[tap];
+                    for p in 0..n_params {
+                        self.work_db_dparam[[0, tap, p, out_ch, in_ch]] = coeffs.db_dparam[tap][p];
+                        self.work_da_dparam[[0, tap, p, out_ch, in_ch]] = coeffs.da_dparam[tap][p];
+                    }
                 }
             }
         }
+        Ok(())
+    }
 
-        let grad_input = self.inner.backward(input, output, grad_output)?;
-
-        // Map inner SOS coefficient gradients back to physical parameter gradients.
-        let inner_grad = self
-            .inner
+    fn map_inner_grads_to_param_grad(&mut self) -> Result<(), AutodiffError> {
+        let n_params = self.filter_type.n_params();
+        let inner = self.inner.borrow();
+        let inner_grad = inner
             .param_grad
             .view()
             .into_shape_with_order((1, 6, self.n_out, self.n_in))
@@ -580,15 +492,166 @@ impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
                     for tap in 0..3 {
                         let dl_db = inner_grad[[0, tap, out_ch, in_ch]];
                         let dl_da = inner_grad[[0, 3 + tap, out_ch, in_ch]];
-                        accum += dl_db * db_dparam[[0, tap, p, out_ch, in_ch]];
-                        accum += dl_da * da_dparam[[0, tap, p, out_ch, in_ch]];
+                        accum += dl_db * self.work_db_dparam[[0, tap, p, out_ch, in_ch]];
+                        accum += dl_da * self.work_da_dparam[[0, tap, p, out_ch, in_ch]];
                     }
                     param_grad[[0, p, out_ch, in_ch]] += accum;
                 }
             }
         }
+        Ok(())
+    }
+}
 
+impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
+    fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut out = DiffTensor::zeros(IxDyn(&[0]));
+        self.forward_into(input, &mut out)?;
+        Ok(out)
+    }
+
+    fn forward_into(
+        &self,
+        input: &DiffTensor<T>,
+        out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.validate_state("SvFilter::forward")?;
+        let input_shape = input.data.shape();
+        if input_shape.len() < 3 {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::forward: input must have at least 3 dimensions, got {:?}",
+                input_shape
+            )));
+        }
+        let n_bins = input_shape[1];
+        let n_in = input_shape[2];
+        if n_bins != self.n_bins() {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::forward: expected {} frequency bins, got {}",
+                self.n_bins(),
+                n_bins
+            )));
+        }
+        if n_in != self.n_in {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::forward: expected {} input channels, got {}",
+                self.n_in, n_in
+            )));
+        }
+
+        let mut inner = self.inner.borrow_mut();
+        self.sync_inner_coeffs(&mut inner)?;
+        inner.forward_into(input, out)
+    }
+
+    fn backward(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut grad_input = DiffTensor::zeros(IxDyn(&[0]));
+        self.backward_into(input, output, grad_output, &mut grad_input)?;
         Ok(grad_input)
+    }
+
+    fn backward_into(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+        grad_input_out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.validate_state("SvFilter::backward")?;
+        let input_shape = input.data.shape();
+        let grad_shape = grad_output.data.shape();
+        let output_shape = output.data.shape();
+        validate_spectral_gradient_shape(
+            "SvFilter::backward",
+            input_shape,
+            grad_shape,
+            self.n_out,
+        )?;
+        if grad_shape != output_shape {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: grad_output shape {:?} does not match output shape {:?}",
+                grad_shape, output_shape
+            )));
+        }
+        if input_shape.len() < 3 {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: input must have at least 3 dimensions, got {:?}",
+                input_shape
+            )));
+        }
+        if input_shape[1] != self.n_bins() {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: expected {} frequency bins, got {}",
+                self.n_bins(),
+                input_shape[1]
+            )));
+        }
+        if input_shape[2] != self.n_in {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: expected {} input channels, got {}",
+                self.n_in, input_shape[2]
+            )));
+        }
+
+        self.sync_inner_coeffs_and_grads()?;
+        self.inner
+            .borrow_mut()
+            .backward_into(input, output, grad_output, grad_input_out)?;
+        self.map_inner_grads_to_param_grad()
+    }
+
+    fn backward_params_only(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.validate_state("SvFilter::backward")?;
+        let input_shape = input.data.shape();
+        let grad_shape = grad_output.data.shape();
+        let output_shape = output.data.shape();
+        validate_spectral_gradient_shape(
+            "SvFilter::backward",
+            input_shape,
+            grad_shape,
+            self.n_out,
+        )?;
+        if grad_shape != output_shape {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: grad_output shape {:?} does not match output shape {:?}",
+                grad_shape, output_shape
+            )));
+        }
+        if input_shape.len() < 3 {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: input must have at least 3 dimensions, got {:?}",
+                input_shape
+            )));
+        }
+        if input_shape[1] != self.n_bins() {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: expected {} frequency bins, got {}",
+                self.n_bins(),
+                input_shape[1]
+            )));
+        }
+        if input_shape[2] != self.n_in {
+            return Err(AutodiffError::Message(format!(
+                "SvFilter::backward: expected {} input channels, got {}",
+                self.n_in, input_shape[2]
+            )));
+        }
+
+        self.sync_inner_coeffs_and_grads()?;
+        self.inner
+            .borrow_mut()
+            .backward_params_only(input, output, grad_output)?;
+        self.map_inner_grads_to_param_grad()
     }
 
     fn input_channels(&self) -> usize {
@@ -617,6 +680,37 @@ impl<T: BasisCache> DiffModule<T> for SvFilter<T> {
 
     fn zero_grad(&mut self) {
         self.param_grad.fill(T::zero());
-        self.inner.zero_grad();
+        self.inner.borrow_mut().zero_grad();
+    }
+
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        visitor(&self.param);
+    }
+
+    fn transfer_response_into(&self, out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        self.validate_state("SvFilter::transfer_response_into")?;
+        let mut inner = self.inner.borrow_mut();
+        self.sync_inner_coeffs(&mut inner)?;
+        inner.transfer_response_into(out)
+    }
+}
+
+impl<T: BasisCache> TransferModule<T> for SvFilter<T> {
+    fn input_channels(&self) -> usize {
+        self.n_in
+    }
+
+    fn output_channels(&self) -> usize {
+        self.n_out
+    }
+
+    fn transfer_response(
+        &self,
+        contour: &ZContour<T>,
+    ) -> Result<Array3<Complex<T>>, AutodiffError> {
+        self.validate_state("SvFilter::transfer_response")?;
+        let mut inner = self.inner.borrow_mut();
+        self.sync_inner_coeffs(&mut inner)?;
+        inner.transfer_response(contour)
     }
 }

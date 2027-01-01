@@ -556,20 +556,21 @@ fn test_cell_polygon_and_contains_out_of_bounds() {
     assert!(!v.contains(usize::MAX, 5.0, 5.0));
 }
 
-/// P2: pins the `cell_polygon` epsilon scale assumption — sub-unit boxes
-/// use the absolute 1e-9 floor (`bbox_scale` floors at 1.0).
+/// Sub-unit boxes scale `bbox_scale` and `epsilon` proportionally without a 1.0 floor.
 #[test]
 fn test_bbox_scale_floor_for_subunit_box() {
     let points = vec![(0.0, 0.0), (1e-6, 0.0), (0.0, 1e-6)];
     let d = Delaunay::from_points(&points);
     let v = d.voronoi([0.0, 0.0, 1e-6, 1e-6]);
     assert!(
-        (v.bbox_scale() - 1.0).abs() < 1e-12,
-        "sub-unit box must floor at 1.0"
+        (v.bbox_scale() - 1e-6).abs() < 1e-18,
+        "sub-unit box must scale proportionally, got {}",
+        v.bbox_scale()
     );
     assert!(
-        (v.epsilon() - 1e-9).abs() < 1e-18,
-        "epsilon must floor at absolute 1e-9"
+        (v.epsilon() - 1e-15).abs() < 1e-27,
+        "epsilon must scale proportionally, got {}",
+        v.epsilon()
     );
 }
 
@@ -636,4 +637,79 @@ fn test_voronoi_collinear_strips_single_and_corner_clipping() {
     let v_chord = d_chord.voronoi([0.0, 0.0, 10.0, 10.0]);
     let p_chord = v_chord.cell_polygon(0).expect("chord cell");
     assert!((poly_area(&p_chord) - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_voronoi_ulp_equal_bounds_above_2_pow_53_and_f64_max() {
+    let d = Delaunay::from_points(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]);
+
+    for bounds in [
+        [1e20, 0.0, 1e20, 1.0],
+        [0.0, 1e20, 1.0, 1e20],
+        [-1e20, 0.0, -1e20, 1.0],
+        [f64::MAX, 0.0, f64::MAX, 1.0],
+        [0.0, f64::MAX, 1.0, f64::MAX],
+        [-f64::MAX, 0.0, -f64::MAX, 1.0],
+    ] {
+        let v = d.voronoi(bounds);
+        assert!(
+            v.xmin().is_finite()
+                && v.ymin().is_finite()
+                && v.xmax().is_finite()
+                && v.ymax().is_finite(),
+            "bounds {bounds:?} produced non-finite sanitized bounds {:?}",
+            v.bounds()
+        );
+        assert!(
+            v.xmin() < v.xmax(),
+            "bounds {bounds:?} failed strict x ordering: {:?}",
+            v.bounds()
+        );
+        assert!(
+            v.ymin() < v.ymax(),
+            "bounds {bounds:?} failed strict y ordering: {:?}",
+            v.bounds()
+        );
+    }
+}
+
+#[test]
+fn test_voronoi_sub_nanometer_box_preserves_cells_and_area() {
+    let s = 1.0e-12_f64;
+    let pts = [
+        (0.2 * s, 0.2 * s),
+        (0.8 * s, 0.2 * s),
+        (0.8 * s, 0.8 * s),
+        (0.2 * s, 0.8 * s),
+        (0.5 * s, 0.5 * s),
+    ];
+    let d = Delaunay::from_points(&pts);
+    let v = d.voronoi([0.0, 0.0, s, s]);
+    let polys = v.cell_polygons();
+    assert_eq!(
+        polys.len(),
+        pts.len(),
+        "all 5 cells in 1e-12 box must survive clipping"
+    );
+
+    let total_area: f64 = polys
+        .iter()
+        .map(|(_, poly)| {
+            assert!(poly.len() >= 3);
+            let n = poly.len();
+            let mut sum = 0.0;
+            for k in 0..n {
+                let (x0, y0) = poly[k];
+                let (x1, y1) = poly[(k + 1) % n];
+                sum += x0 * y1 - x1 * y0;
+            }
+            0.5 * sum.abs()
+        })
+        .sum();
+    let expected = s * s;
+    let rel_err = (total_area - expected).abs() / expected;
+    assert!(
+        rel_err < 1e-6,
+        "sub-nanometer Voronoi area mismatch: got {total_area:e}, expected {expected:e}, rel_err={rel_err:e}"
+    );
 }

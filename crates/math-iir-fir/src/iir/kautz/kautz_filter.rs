@@ -1,6 +1,7 @@
 use super::kautz_section::KautzSection;
 use super::misc::qr_least_squares;
-use crate::traits::FilterFloat;
+use crate::denormals::ScopedFlushToZero;
+use crate::traits::{FilterFloat, sanitize_sample};
 use ndarray::Array1;
 use num_complex::Complex;
 
@@ -31,6 +32,11 @@ impl KautzFilter<f64> {
     /// Pole radii are derived from `radius = exp(-π·f / (Q·srate))`.
     /// All gains are initialized to `0.0`.
     pub fn from_room_modes(modes: &[(f64, f64)], sample_rate: f64) -> Self {
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
         let sections = modes
             .iter()
             .map(|&(freq, q)| KautzSection::new(freq, q, 0.0, sample_rate))
@@ -118,7 +124,7 @@ impl KautzFilter<f64> {
     /// weighted sum of all basis function outputs.
     #[inline]
     pub fn process(&mut self, sample: f64) -> f64 {
-        let mut ap_input = sample;
+        let mut ap_input = sanitize_sample(sample);
         let mut output = 0.0f64;
 
         for section in self.sections.iter_mut() {
@@ -132,6 +138,7 @@ impl KautzFilter<f64> {
 
     /// Process a block of samples in-place.
     pub fn process_block(&mut self, buf: &mut [f64]) {
+        let _ftz = ScopedFlushToZero::new();
         for sample in buf.iter_mut() {
             *sample = self.process(*sample);
         }

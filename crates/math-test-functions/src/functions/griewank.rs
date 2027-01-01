@@ -6,6 +6,9 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-600, 600]
 pub fn griewank(x: &Array1<f64>) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
     let sum_squares: f64 = x.iter().map(|&xi| xi.powi(2)).sum();
     let product_cos: f64 = x
         .iter()
@@ -21,7 +24,7 @@ mod tests {
 
     #[test]
     fn test_griewank_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -31,7 +34,7 @@ mod tests {
             .expect("Function griewank should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

@@ -19,22 +19,26 @@
 
 use ndarray::{Array3, Array4, ArrayD, Axis, IxDyn};
 use num_complex::Complex;
+use std::cell::RefCell;
 
 use crate::error::AutodiffError;
 use crate::iir::response::{
-    BasisCache, SosFrequencyBasis, complex_div, sos_coefficient_vjp_with_basis,
-    sos_frequency_response,
+    BasisCache, SosFrequencyBasis, SosVjpScratch, complex_div, sos_coefficient_vjp_with_basis_into,
+    sos_frequency_response_into,
 };
-use crate::module::{DiffModule, Scalar, fconst, validate_spectral_gradient_shape};
+use crate::module::{
+    DiffModule, Scalar, fconst, reset_buffer, reset_buffer_with_axis,
+    validate_spectral_gradient_shape,
+};
 use crate::tensor::DiffTensor;
+use crate::transfer::{TransferModule, ZContour};
 
-/// Split the packed SOS parameter tensor into separate b and a coefficient tensors.
-///
-/// Input shape: `(K, 6, N_out, N_in)` where the 6 slots are `[b0, b1, b2, a0, a1, a2]`.
-/// Output shapes: `(K, 3, N_out, N_in)` for `b` and `(K, 3, N_out, N_in)` for `a`.
-fn split_param<T: Scalar>(
+/// Split the packed SOS parameter tensor into reusable `b` and `a` coefficient tensors.
+fn split_param_into<T: Scalar>(
     param: &ArrayD<T>,
-) -> Result<(Array4<Complex<T>>, Array4<Complex<T>>), AutodiffError> {
+    b: &mut Array4<Complex<T>>,
+    a: &mut Array4<Complex<T>>,
+) -> Result<(), AutodiffError> {
     let shape = param.shape();
     if shape.len() != 4 || shape[1] != 6 {
         return Err(AutodiffError::Message(format!(
@@ -43,21 +47,30 @@ fn split_param<T: Scalar>(
         )));
     }
     let (k, n_out, n_in) = (shape[0], shape[2], shape[3]);
-    let mut b = Array4::zeros((k, 3, n_out, n_in));
-    let mut a = Array4::zeros((k, 3, n_out, n_in));
+    if b.dim() != (k, 3, n_out, n_in) {
+        *b = Array4::zeros((k, 3, n_out, n_in));
+    }
+    if a.dim() != (k, 3, n_out, n_in) {
+        *a = Array4::zeros((k, 3, n_out, n_in));
+    }
     for section in 0..k {
         for out_ch in 0..n_out {
             for in_ch in 0..n_in {
                 for tap in 0..3 {
-                    b[[section, tap, out_ch, in_ch]] =
-                        Complex::new(param[[section, tap, out_ch, in_ch]], T::zero());
-                    a[[section, tap, out_ch, in_ch]] =
-                        Complex::new(param[[section, 3 + tap, out_ch, in_ch]], T::zero());
+                    let b_val = param[[section, tap, out_ch, in_ch]];
+                    let a_val = param[[section, 3 + tap, out_ch, in_ch]];
+                    if !b_val.is_finite() || !a_val.is_finite() {
+                        return Err(AutodiffError::Message(
+                            "SosFilter: coefficients must be finite".to_string(),
+                        ));
+                    }
+                    b[[section, tap, out_ch, in_ch]] = Complex::new(b_val, T::zero());
+                    a[[section, tap, out_ch, in_ch]] = Complex::new(a_val, T::zero());
                 }
             }
         }
     }
-    Ok((b, a))
+    Ok(())
 }
 
 fn validate_stable_denominators<T: Scalar>(a: &Array4<Complex<T>>) -> Result<(), AutodiffError> {
@@ -96,6 +109,13 @@ fn validate_stable_denominators<T: Scalar>(a: &Array4<Complex<T>>) -> Result<(),
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct SosForwardScratch<T> {
+    b: Array4<Complex<T>>,
+    a: Array4<Complex<T>>,
+    h: Array3<Complex<T>>,
+}
+
 /// Generic cascade of second-order sections with learnable coefficients.
 ///
 /// The raw-coefficient interface intentionally exposes pole stability to the
@@ -110,11 +130,12 @@ pub struct SosFilter<T = f64> {
     pub alias_decay_db: T,
     pub param: ArrayD<T>,
     pub param_grad: ArrayD<T>,
+    forward_scratch: RefCell<SosForwardScratch<T>>,
     work_h: Array3<Complex<T>>,
     work_b_response: Array4<Complex<T>>,
     work_a_response: Array4<Complex<T>>,
     work_dl_dh: Array3<Complex<T>>,
-    work_grad_input: ArrayD<Complex<T>>,
+    vjp_scratch: SosVjpScratch<T>,
 }
 
 impl<T: BasisCache> SosFilter<T> {
@@ -172,11 +193,16 @@ impl<T: BasisCache> SosFilter<T> {
             alias_decay_db,
             param,
             param_grad: ArrayD::zeros(IxDyn(&[n_sections, 6, n_out, n_in])),
+            forward_scratch: RefCell::new(SosForwardScratch {
+                b: Array4::zeros((0, 0, 0, 0)),
+                a: Array4::zeros((0, 0, 0, 0)),
+                h: Array3::zeros((0, 0, 0)),
+            }),
             work_h: Array3::zeros((0, 0, 0)),
             work_b_response: Array4::zeros((0, 0, 0, 0)),
             work_a_response: Array4::zeros((0, 0, 0, 0)),
             work_dl_dh: Array3::zeros((0, 0, 0)),
-            work_grad_input: ArrayD::zeros(IxDyn(&[])),
+            vjp_scratch: SosVjpScratch::new(),
         })
     }
 
@@ -193,6 +219,16 @@ impl<T: BasisCache> SosFilter<T> {
 
 impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut out = DiffTensor::zeros(IxDyn(&[0]));
+        self.forward_into(input, &mut out)?;
+        Ok(out)
+    }
+
+    fn forward_into(
+        &self,
+        input: &DiffTensor<T>,
+        out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
             return Err(AutodiffError::Message(format!(
@@ -216,21 +252,22 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
             )));
         }
 
-        let (b, a) = split_param(&self.param)?;
-        validate_stable_denominators(&a)?;
+        let mut scratch = self.forward_scratch.borrow_mut();
+        let SosForwardScratch { b, a, h } = &mut *scratch;
+        split_param_into(&self.param, b, a)?;
+        validate_stable_denominators(a)?;
         let gamma = self.gamma();
-        let h = sos_frequency_response(&b, &a, self.nfft, Some(&gamma))?;
+        let basis = SosFrequencyBasis::new(self.nfft, &gamma);
+        sos_frequency_response_into(b, a, &basis, h);
 
-        let mut output_shape = input_shape.to_vec();
-        output_shape[2] = self.n_out;
-        let mut output = ArrayD::zeros(IxDyn(&output_shape));
+        reset_buffer_with_axis(out, input_shape, 2, self.n_out);
+        let output = &mut out.data;
 
         if input_shape.len() == 3
             && let Some(h_data) = h.as_slice()
             && let Some(input_data) = input.data.as_slice()
             && let Some(output_data) = output.as_slice_mut()
         {
-            // Contiguous fast path: flat indexing, no per-bin view creation.
             let batch = input_shape[0];
             let n_out = self.n_out;
             for out_ch in 0..n_out {
@@ -245,7 +282,7 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
                     }
                 }
             }
-            return Ok(DiffTensor::from_array(output));
+            return Ok(());
         }
 
         for out_ch in 0..self.n_out {
@@ -263,16 +300,88 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
             }
         }
 
-        Ok(DiffTensor::from_array(output))
+        Ok(())
+    }
+
+    fn backward(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut grad_input = DiffTensor::zeros(IxDyn(&[0]));
+        self.backward_into(input, output, grad_output, &mut grad_input)?;
+        Ok(grad_input)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn backward(
+    fn backward_into(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+        grad_input_out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.backward_params_only(input, output, grad_output)?;
+
+        let input_shape = input.data.shape();
+        let grad_shape = grad_output.data.shape();
+        let n_bins = input_shape[1];
+        let n_in = input_shape[2];
+        let n_out = grad_shape[2];
+
+        reset_buffer(grad_input_out, input_shape);
+        let grad_input = &mut grad_input_out.data;
+
+        if input_shape.len() == 3
+            && grad_shape.len() == 3
+            && let Some(h_data) = self.work_h.as_slice()
+            && let Some(grad_data) = grad_output.data.as_slice()
+            && let Some(grad_input_data) = grad_input.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for in_ch in 0..n_in {
+                for out_ch in 0..n_out {
+                    for bin in 0..n_bins {
+                        let h_conj = h_data[(bin * n_out + out_ch) * n_in + in_ch].conj();
+                        for batch_index in 0..batch {
+                            let frame = batch_index * n_bins + bin;
+                            grad_input_data[frame * n_in + in_ch] +=
+                                grad_data[frame * n_out + out_ch] * h_conj;
+                        }
+                    }
+                }
+            }
+        } else {
+            let h = &self.work_h;
+            for in_ch in 0..n_in {
+                for out_ch in 0..n_out {
+                    for bin in 0..n_bins {
+                        let h_conj = h[[bin, out_ch, in_ch]].conj();
+                        let grad_slice = grad_output.data.index_axis(Axis(1), bin);
+                        let grad_bin = grad_slice.index_axis(Axis(1), out_ch);
+                        let mut input_grad_slice = grad_input.index_axis_mut(Axis(1), bin);
+                        let mut input_grad_bin = input_grad_slice.index_axis_mut(Axis(1), in_ch);
+                        for (destination, &gradient) in
+                            input_grad_bin.iter_mut().zip(grad_bin.iter())
+                        {
+                            *destination += gradient * h_conj;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_params_only(
         &mut self,
         input: &DiffTensor<T>,
         _output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
-    ) -> Result<DiffTensor<T>, AutodiffError> {
+    ) -> Result<(), AutodiffError> {
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
         validate_spectral_gradient_shape(
@@ -304,8 +413,10 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
             )));
         }
 
-        let (b, a) = split_param(&self.param)?;
-        validate_stable_denominators(&a)?;
+        let mut fwd = self.forward_scratch.borrow_mut();
+        let SosForwardScratch { b, a, .. } = &mut *fwd;
+        split_param_into(&self.param, b, a)?;
+        validate_stable_denominators(a)?;
         let gamma = self.gamma();
         let basis = SosFrequencyBasis::new(self.nfft, &gamma);
 
@@ -321,21 +432,14 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
         if self.work_a_response.dim() != (self.n_sections, n_bins, n_out, n_in) {
             self.work_a_response = Array4::zeros((self.n_sections, n_bins, n_out, n_in));
         }
-        if self.work_grad_input.shape() != input_shape {
-            self.work_grad_input = ArrayD::zeros(IxDyn(input_shape));
-        }
         self.work_dl_dh.fill(Complex::new(T::zero(), T::zero()));
-        self.work_grad_input
-            .fill(Complex::new(T::zero(), T::zero()));
 
-        // dL/dH[bin, out, in] = sum_b grad_output[b, bin, out] * conj(input[b, bin, in])
         if input_shape.len() == 3
             && grad_shape.len() == 3
             && let Some(grad_data) = grad_output.data.as_slice()
             && let Some(input_data) = input.data.as_slice()
             && let Some(dl_dh_data) = self.work_dl_dh.as_slice_mut()
         {
-            // Contiguous fast path: flat indexing, no per-bin view creation.
             let batch = input_shape[0];
             for out_ch in 0..n_out {
                 for in_ch in 0..n_in {
@@ -368,14 +472,15 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
             }
         }
 
-        let (response_db, response_da) = sos_coefficient_vjp_with_basis(
-            &b,
-            &a,
+        sos_coefficient_vjp_with_basis_into(
+            b,
+            a,
             &basis,
             &self.work_dl_dh,
             &mut self.work_h,
             &mut self.work_b_response,
             &mut self.work_a_response,
+            &mut self.vjp_scratch,
         )?;
 
         {
@@ -391,8 +496,8 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
                 for out_ch in 0..n_out {
                     for in_ch in 0..n_in {
                         for tap in 0..3 {
-                            let accum_b = response_db[[section, tap, out_ch, in_ch]];
-                            let accum_a = response_da[[section, tap, out_ch, in_ch]];
+                            let accum_b = self.vjp_scratch.db[[section, tap, out_ch, in_ch]];
+                            let accum_a = self.vjp_scratch.da[[section, tap, out_ch, in_ch]];
                             param_grad[[section, tap, out_ch, in_ch]] += accum_b;
                             param_grad[[section, 3 + tap, out_ch, in_ch]] += accum_a;
                         }
@@ -400,49 +505,7 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
                 }
             }
         }
-        if input_shape.len() == 3
-            && grad_shape.len() == 3
-            && let Some(h_data) = self.work_h.as_slice()
-            && let Some(grad_data) = grad_output.data.as_slice()
-            && let Some(grad_input_data) = self.work_grad_input.as_slice_mut()
-        {
-            // Contiguous fast path: flat indexing, no per-bin view creation.
-            let batch = input_shape[0];
-            for in_ch in 0..n_in {
-                for out_ch in 0..n_out {
-                    for bin in 0..n_bins {
-                        let h_conj = h_data[(bin * n_out + out_ch) * n_in + in_ch].conj();
-                        for batch_index in 0..batch {
-                            let frame = batch_index * n_bins + bin;
-                            grad_input_data[frame * n_in + in_ch] +=
-                                grad_data[frame * n_out + out_ch] * h_conj;
-                        }
-                    }
-                }
-            }
-        } else {
-            let h = &self.work_h;
-            for in_ch in 0..n_in {
-                for out_ch in 0..n_out {
-                    for bin in 0..n_bins {
-                        let h_conj = h[[bin, out_ch, in_ch]].conj();
-                        let grad_slice = grad_output.data.index_axis(Axis(1), bin);
-                        let grad_bin = grad_slice.index_axis(Axis(1), out_ch);
-                        let mut input_grad_slice =
-                            self.work_grad_input.index_axis_mut(Axis(1), bin);
-                        let mut input_grad_bin = input_grad_slice.index_axis_mut(Axis(1), in_ch);
-                        for (destination, &gradient) in
-                            input_grad_bin.iter_mut().zip(grad_bin.iter())
-                        {
-                            *destination += gradient * h_conj;
-                        }
-                    }
-                }
-            }
-        }
-
-        let grad_input = std::mem::replace(&mut self.work_grad_input, ArrayD::zeros(IxDyn(&[])));
-        Ok(DiffTensor::from_array(grad_input))
+        Ok(())
     }
 
     fn input_channels(&self) -> usize {
@@ -465,5 +528,46 @@ impl<T: BasisCache> DiffModule<T> for SosFilter<T> {
     }
     fn zero_grad(&mut self) {
         self.param_grad.fill(T::zero());
+    }
+
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        visitor(&self.param);
+    }
+
+    fn transfer_response_into(&self, out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        let mut scratch = self.forward_scratch.borrow_mut();
+        let SosForwardScratch { b, a, .. } = &mut *scratch;
+        split_param_into(&self.param, b, a)?;
+        validate_stable_denominators(a)?;
+        let gamma = self.gamma();
+        let basis = SosFrequencyBasis::new(self.nfft, &gamma);
+        sos_frequency_response_into(b, a, &basis, out);
+        Ok(true)
+    }
+}
+
+impl<T: BasisCache> TransferModule<T> for SosFilter<T> {
+    fn input_channels(&self) -> usize {
+        self.n_in
+    }
+
+    fn output_channels(&self) -> usize {
+        self.n_out
+    }
+
+    fn transfer_response(
+        &self,
+        contour: &ZContour<T>,
+    ) -> Result<Array3<Complex<T>>, AutodiffError> {
+        let mut scratch = self.forward_scratch.borrow_mut();
+        let SosForwardScratch { b, a, .. } = &mut *scratch;
+        split_param_into(&self.param, b, a)?;
+        validate_stable_denominators(a)?;
+        let g = contour.gamma;
+        let gamma = [T::one(), g, g * g];
+        let basis = SosFrequencyBasis::new(contour.nfft, &gamma);
+        let mut h = Array3::zeros((contour.n_bins(), self.n_out, self.n_in));
+        sos_frequency_response_into(b, a, &basis, &mut h);
+        Ok(h)
     }
 }

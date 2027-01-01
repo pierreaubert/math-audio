@@ -64,6 +64,9 @@ impl DcBlocker {
         if !sample.is_finite() {
             return 0.0;
         }
+        if channel >= self.channels {
+            return sample;
+        }
         let x_prev = self.x_prev[channel];
         let y_prev = self.y_prev[channel];
         let output = sample - x_prev + self.coeff * y_prev;
@@ -83,18 +86,46 @@ impl DcBlocker {
     /// `buffer`: Interleaved samples `[ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]`
     /// `channels`: Number of interleaved channels.
     /// `num_frames`: Number of frames (samples per channel).
+    ///
+    /// Safely clamps to available frames and configured channel count without panicking.
     pub fn process_block_interleaved(
         &mut self,
         buffer: &mut [f32],
         channels: usize,
         num_frames: usize,
     ) {
-        debug_assert_eq!(channels, self.channels);
-        for frame in 0..num_frames {
-            for ch in 0..channels {
+        if channels == 0 || self.channels == 0 || num_frames == 0 {
+            return;
+        }
+        let active_channels = channels.min(self.channels);
+        let frames = num_frames.min(buffer.len() / channels);
+        if frames == 0 {
+            return;
+        }
+        let coeff = self.coeff;
+        for ch in 0..active_channels {
+            let mut x_prev = self.x_prev[ch];
+            let mut y_prev = self.y_prev[ch];
+            for frame in 0..frames {
                 let idx = frame * channels + ch;
-                buffer[idx] = self.process_sample(buffer[idx], ch);
+                let sample = buffer[idx];
+                if !sample.is_finite() {
+                    buffer[idx] = 0.0;
+                    continue;
+                }
+                let output = sample - x_prev + coeff * y_prev;
+                if output.is_finite() {
+                    x_prev = sample;
+                    y_prev = output;
+                    buffer[idx] = output;
+                } else {
+                    x_prev = 0.0;
+                    y_prev = 0.0;
+                    buffer[idx] = 0.0;
+                }
             }
+            self.x_prev[ch] = x_prev;
+            self.y_prev[ch] = y_prev;
         }
     }
 

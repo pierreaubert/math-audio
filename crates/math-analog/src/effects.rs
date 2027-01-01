@@ -98,6 +98,17 @@ impl TapeEqState {
         }
     }
 
+    pub(crate) fn set_curve(&mut self, curve: Option<&TapeEqCurve>, sample_rate: f32) {
+        let (low_gain, high_gain) = curve.map_or((1.0, 1.0), |curve| {
+            (
+                db_to_gain(curve.gain_db_at(50.0)),
+                db_to_gain(curve.gain_db_at((sample_rate * 0.2).min(18_000.0))),
+            )
+        });
+        self.low_gain = low_gain;
+        self.high_gain = high_gain;
+    }
+
     #[inline]
     pub(crate) fn process(&mut self, input: f32) -> f32 {
         let low = self.lowpass.process(input);
@@ -242,7 +253,7 @@ impl PowerSupplySag {
 
     #[inline]
     pub fn process(&mut self, envelope: f32) -> f32 {
-        let demand = if envelope.is_nan() {
+        let demand = if !envelope.is_finite() {
             0.0
         } else {
             envelope.abs().clamp(0.0, 1.0)
@@ -295,7 +306,7 @@ impl SlewRateLimiter {
 
     #[inline]
     pub fn process(&mut self, input: f32) -> f32 {
-        if input.is_nan() {
+        if !input.is_finite() {
             return self.previous;
         }
         let delta =
@@ -415,6 +426,16 @@ impl DefectState {
 
     pub fn config(&self) -> DefectConfig {
         self.config
+    }
+
+    /// Update defect parameters in place without reallocating the pre-sized
+    /// delay ring buffer.
+    pub fn set_config(&mut self, config: DefectConfig) {
+        let was_active = self.config.is_active();
+        self.config = config;
+        if !was_active && config.is_active() {
+            self.reset();
+        }
     }
 
     #[inline]

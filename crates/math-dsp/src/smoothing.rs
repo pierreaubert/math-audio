@@ -15,6 +15,7 @@ impl Smoother {
     /// Create a new smoother
     /// time_ms: Smoothing time constant (e.g., 10ms - 50ms)
     pub fn new(value: f32, time_ms: f32, sample_rate: impl Into<f64>) -> Self {
+        let value = if value.is_finite() { value } else { 0.0 };
         let coeff = Self::calculate_coeff(time_ms, sample_rate.into());
         Self {
             target: value,
@@ -24,7 +25,8 @@ impl Smoother {
     }
 
     fn calculate_coeff(time_ms: f32, sample_rate: f64) -> f32 {
-        if time_ms <= 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        if !time_ms.is_finite() || time_ms <= 0.0 || !sample_rate.is_finite() || sample_rate <= 0.0
+        {
             0.0
         } else {
             // Standard one-pole coeff: e^(-1 / (tau * fs))
@@ -37,8 +39,11 @@ impl Smoother {
         self.coeff = Self::calculate_coeff(time_ms, sample_rate.into());
     }
 
-    /// Set new target value
+    /// Set new target value. Non-finite targets are ignored to prevent state poisoning.
     pub fn set_target(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
         self.target = value;
         // If smoothing is disabled (coeff = 0), jump immediately
         if self.coeff == 0.0 {
@@ -52,12 +57,15 @@ impl Smoother {
         if n == 0 {
             return self.current;
         }
-        if self.coeff == 0.0 || (self.current - self.target).abs() < 1e-5 {
+        let delta = f64::from(self.current) - f64::from(self.target);
+        if self.coeff == 0.0 || delta.abs() < 1e-5 {
             self.current = self.target;
         } else {
             // current = target + coeff^n * (current - target)
-            let block_coeff = self.coeff.powi(n as i32);
-            self.current = self.target + block_coeff * (self.current - self.target);
+            // Clamp n to i32::MAX so large step counts never wrap to a negative exponent.
+            let steps = n.min(i32::MAX as usize) as i32;
+            let block_coeff = f64::from(self.coeff).powi(steps);
+            self.current = (f64::from(self.target) + block_coeff * delta) as f32;
         }
         self.current
     }
@@ -96,6 +104,7 @@ impl Smoother {
 
     /// Reset to value immediately
     pub fn reset(&mut self, value: f32) {
+        let value = if value.is_finite() { value } else { 0.0 };
         self.target = value;
         self.current = value;
     }
@@ -114,6 +123,7 @@ pub struct LinearSmoother {
 
 impl LinearSmoother {
     pub fn new(value: f32, time_ms: f32, sample_rate: impl Into<f64>) -> Self {
+        let value = if value.is_finite() { value } else { 0.0 };
         Self {
             target: value,
             current: value,
@@ -124,13 +134,27 @@ impl LinearSmoother {
     }
 
     pub fn set_target(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
         self.target = value;
-        if self.time_ms <= 0.0 {
+        if !self.time_ms.is_finite()
+            || self.time_ms <= 0.0
+            || !self.sample_rate.is_finite()
+            || self.sample_rate <= 0.0
+        {
             self.current = value;
             self.step = 0.0;
         } else {
             let samples = (f64::from(self.time_ms) * 0.001 * self.sample_rate).max(1.0);
-            self.step = (f64::from(self.target - self.current) / samples) as f32;
+            let delta = f64::from(self.target) - f64::from(self.current);
+            let step = (delta / samples) as f32;
+            if step.is_finite() {
+                self.step = step;
+            } else {
+                self.current = value;
+                self.step = 0.0;
+            }
         }
     }
 
@@ -144,18 +168,21 @@ impl LinearSmoother {
         if n == 0 {
             return self.current;
         }
-        let total_step = self.step * n as f32;
-        if (self.current - self.target).abs() <= total_step.abs() {
+        let total_step = f64::from(self.step) * (n as f64);
+        let remaining = (f64::from(self.target) - f64::from(self.current)).abs();
+        if !total_step.is_finite() || remaining <= total_step.abs() {
             self.current = self.target;
             self.step = 0.0;
         } else {
-            self.current += total_step;
+            let next = (f64::from(self.current) + total_step) as f32;
+            self.current = if next.is_finite() { next } else { self.target };
         }
         self.current
     }
 
     #[allow(dead_code)]
     pub fn reset(&mut self, value: f32) {
+        let value = if value.is_finite() { value } else { 0.0 };
         self.target = value;
         self.current = value;
         self.step = 0.0;
@@ -184,9 +211,14 @@ pub struct LogSmoother {
 
 impl LogSmoother {
     pub fn new(value: f32, time_ms: f32, sample_rate: impl Into<f64>) -> Self {
+        let value = if value.is_finite() {
+            value.max(1e-7)
+        } else {
+            1e-7
+        };
         Self {
-            target: value.max(1e-7),
-            current: value.max(1e-7),
+            target: value,
+            current: value,
             ratio: 1.0,
             sample_rate: sample_rate.into(),
             time_ms,
@@ -194,14 +226,28 @@ impl LogSmoother {
     }
 
     pub fn set_target(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
         self.target = value.max(1e-7);
-        if self.time_ms <= 0.0 {
+        if !self.time_ms.is_finite()
+            || self.time_ms <= 0.0
+            || !self.sample_rate.is_finite()
+            || self.sample_rate <= 0.0
+        {
             self.current = self.target;
             self.ratio = 1.0;
         } else {
             let samples = (f64::from(self.time_ms) * 0.001 * self.sample_rate).max(1.0);
             // target = current * ratio^samples  => ratio = (target/current)^(1/samples)
-            self.ratio = (f64::from(self.target / self.current).powf(1.0 / samples)) as f32;
+            let span = f64::from(self.target) / f64::from(self.current);
+            let r = span.powf(1.0 / samples);
+            if r.is_finite() && r > 0.0 {
+                self.ratio = r as f32;
+            } else {
+                self.current = self.target;
+                self.ratio = 1.0;
+            }
         }
     }
 
@@ -216,15 +262,20 @@ impl LogSmoother {
             return self.current;
         }
 
-        let new_log = self.current.ln() + self.ratio.ln() * n as f32;
-        self.current = new_log.exp().clamp(1e-7, 1e6);
+        let new_log = f64::from(self.current).ln() + f64::from(self.ratio).ln() * (n as f64);
+        let lo = f64::from(self.current.min(self.target)).max(1e-7);
+        let hi = f64::from(self.current.max(self.target));
+        let candidate = new_log.exp();
 
-        // Check if we passed the target
-        if (self.ratio > 1.0 && self.current >= self.target)
-            || (self.ratio < 1.0 && self.current <= self.target)
+        // Check if we passed the target or overflowed f64 exp
+        if !candidate.is_finite()
+            || (self.ratio > 1.0 && candidate >= f64::from(self.target))
+            || (self.ratio < 1.0 && candidate <= f64::from(self.target))
         {
             self.current = self.target;
             self.ratio = 1.0;
+        } else {
+            self.current = candidate.clamp(lo, hi) as f32;
         }
 
         self.current
@@ -232,7 +283,12 @@ impl LogSmoother {
 
     #[allow(dead_code)]
     pub fn reset(&mut self, value: f32) {
-        self.target = value.max(1e-7);
+        let value = if value.is_finite() {
+            value.max(1e-7)
+        } else {
+            1e-7
+        };
+        self.target = value;
         self.current = self.target;
         self.ratio = 1.0;
     }

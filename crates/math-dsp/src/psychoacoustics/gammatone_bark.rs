@@ -40,7 +40,10 @@ pub fn ecma_hz_to_bark(freq_hz: f64) -> f64 {
 /// ECMA-418-2 critical bandwidth `Delta f(z) = Delta f_0 * cosh(alpha * z)` (Hz).
 #[inline]
 pub fn ecma_critical_bandwidth_hz(z: f64) -> f64 {
-    ECMA_DELTA_F0_HZ * (ECMA_ALPHA * z.max(0.0)).cosh()
+    if !z.is_finite() || z <= 0.0 {
+        return ECMA_DELTA_F0_HZ;
+    }
+    ECMA_DELTA_F0_HZ * (ECMA_ALPHA * z.min(100.0)).cosh()
 }
 
 /// Return all 53 half-Bark center frequencies (`0.5..=26.5` Bark) in Hz.
@@ -75,6 +78,13 @@ impl GammatoneBandParams {
     }
 }
 
+/// Minimum power-of-two FFT exponent (`2^12 = 4096`) for `(n + 2048).next_power_of_two()`.
+const MIN_ANALYTIC_FFT_LOG2: usize = 12;
+/// Maximum cached power-of-two slots (covers FFT sizes up to `2^31`).
+const MAX_ANALYTIC_FFT_SLOTS: usize = 32;
+
+type AnalyticFftPair = (Arc<dyn Fft<f64>>, Arc<dyn Fft<f64>>);
+
 /// Pre-allocated 53-band 4th-order complex gammatone filterbank and FFT Hilbert workspace.
 #[derive(Clone)]
 pub struct GammatoneBankState {
@@ -83,8 +93,8 @@ pub struct GammatoneBankState {
     analytic_fft_buf: Vec<Complex64>,
     fft_scratch: Vec<Complex64>,
     cached_fft_size: usize,
-    fft_fwd: Option<Arc<dyn Fft<f64>>>,
-    fft_inv: Option<Arc<dyn Fft<f64>>>,
+    /// Power-of-two forward/inverse FFT plan cache indexed by `fft_size.trailing_zeros()`.
+    fft_plans: [Option<AnalyticFftPair>; MAX_ANALYTIC_FFT_SLOTS],
 }
 
 impl std::fmt::Debug for GammatoneBankState {
@@ -112,34 +122,72 @@ impl GammatoneBankState {
             analytic_fft_buf: Vec::new(),
             fft_scratch: Vec::new(),
             cached_fft_size: 0,
-            fft_fwd: None,
-            fft_inv: None,
+            fft_plans: std::array::from_fn(|_| None),
         }
     }
 
-    /// Pre-allocate FFT Hilbert workspace for signals up to `max_samples_48k`.
+    /// Pre-allocate FFT Hilbert workspace and power-of-two FFT plans for signals
+    /// up to `max_samples_48k`.
     pub fn prepare(&mut self, max_samples_48k: usize) {
         if max_samples_48k == 0 {
             return;
         }
-        let fft_size = (max_samples_48k + 2048).next_power_of_two();
-        if fft_size > self.cached_fft_size {
+        let max_fft = (max_samples_48k + 2048).next_power_of_two();
+        let max_log2 = (max_fft.trailing_zeros() as usize).min(MAX_ANALYTIC_FFT_SLOTS - 1);
+        let min_log2 = MIN_ANALYTIC_FFT_LOG2.min(max_log2);
+
+        let mut planner = FftPlanner::<f64>::new();
+        let mut required_scratch = self.fft_scratch.len();
+        for (log2, slot) in self
+            .fft_plans
+            .iter_mut()
+            .enumerate()
+            .take(max_log2 + 1)
+            .skip(min_log2)
+        {
+            if slot.is_none() {
+                let sz = 1usize << log2;
+                let fwd = planner.plan_fft_forward(sz);
+                let inv = planner.plan_fft_inverse(sz);
+                required_scratch = required_scratch
+                    .max(fwd.get_inplace_scratch_len())
+                    .max(inv.get_inplace_scratch_len());
+                *slot = Some((fwd, inv));
+            }
+        }
+        if max_fft > self.analytic_fft_buf.len() {
+            self.analytic_fft_buf
+                .resize(max_fft, Complex64::new(0.0, 0.0));
+        }
+        if self.fft_scratch.len() < required_scratch {
+            self.fft_scratch
+                .resize(required_scratch, Complex64::new(0.0, 0.0));
+        }
+        self.cached_fft_size = self.cached_fft_size.max(max_fft);
+    }
+
+    fn ensure_plan(&mut self, fft_size: usize) {
+        let log2 = fft_size.trailing_zeros() as usize;
+        if let Some(slot) = self.fft_plans.get_mut(log2)
+            && slot.is_none()
+        {
             let mut planner = FftPlanner::<f64>::new();
             let fwd = planner.plan_fft_forward(fft_size);
             let inv = planner.plan_fft_inverse(fft_size);
             let scratch_len = fwd
                 .get_inplace_scratch_len()
                 .max(inv.get_inplace_scratch_len());
-            self.analytic_fft_buf
-                .resize(fft_size, Complex64::new(0.0, 0.0));
             if self.fft_scratch.len() < scratch_len {
                 self.fft_scratch
                     .resize(scratch_len, Complex64::new(0.0, 0.0));
             }
-            self.fft_fwd = Some(fwd);
-            self.fft_inv = Some(inv);
-            self.cached_fft_size = fft_size;
+            *slot = Some((fwd, inv));
         }
+        if self.analytic_fft_buf.len() < fft_size {
+            self.analytic_fft_buf
+                .resize(fft_size, Complex64::new(0.0, 0.0));
+        }
+        self.cached_fft_size = self.cached_fft_size.max(fft_size);
     }
 
     /// Reset all 53x4 complex IIR filter states.
@@ -153,44 +201,54 @@ impl GammatoneBankState {
 
     /// Compute the analytic signal of `ear_pressure_48k` into internal scratch buffer.
     ///
-    /// Performs zero allocations once `prepare(ear_pressure_48k.len())` has been called.
+    /// Selects a size-matched power-of-two FFT (`(n + 2048).next_power_of_two()`)
+    /// while reusing pre-allocated workspace capacity, performing zero allocations
+    /// once `prepare(max_n)` has been called with `max_n >= ear_pressure_48k.len()`.
     pub fn compute_analytic(&mut self, ear_pressure_48k: &[f64]) -> &[Complex64] {
         let n = ear_pressure_48k.len();
         if n == 0 {
             return &[];
         }
         let needed_fft = (n + 2048).next_power_of_two();
-        if needed_fft > self.cached_fft_size {
-            self.prepare(n);
-        }
-        let active_fft = self.cached_fft_size;
-
-        let buf = &mut self.analytic_fft_buf[..active_fft];
-        for (slot, &x) in buf[..n].iter_mut().zip(ear_pressure_48k.iter()) {
-            *slot = Complex64::new(x, 0.0);
-        }
-        for slot in &mut buf[n..] {
-            *slot = Complex64::new(0.0, 0.0);
+        let log2 = needed_fft.trailing_zeros() as usize;
+        let has_plan = self.fft_plans.get(log2).is_some_and(Option::is_some);
+        if !has_plan || self.analytic_fft_buf.len() < needed_fft {
+            self.ensure_plan(needed_fft);
         }
 
-        if let (Some(fwd), Some(inv)) = (&self.fft_fwd, &self.fft_inv) {
-            let fwd_scratch = fwd.get_inplace_scratch_len();
-            fwd.process_with_scratch(buf, &mut self.fft_scratch[..fwd_scratch]);
-            let half = active_fft / 2;
-            for bin in &mut buf[1..half] {
-                *bin *= 2.0;
+        if let Some(buf) = self.analytic_fft_buf.get_mut(..needed_fft) {
+            for (slot, &x) in buf.iter_mut().zip(ear_pressure_48k.iter()) {
+                *slot = Complex64::new(x, 0.0);
             }
-            for bin in &mut buf[(half + 1)..] {
-                *bin = Complex64::new(0.0, 0.0);
+            if let Some(tail) = buf.get_mut(n..) {
+                tail.fill(Complex64::new(0.0, 0.0));
             }
-            let inv_scratch = inv.get_inplace_scratch_len();
-            inv.process_with_scratch(buf, &mut self.fft_scratch[..inv_scratch]);
-            let inv_n = 1.0 / active_fft as f64;
-            for sample in &mut buf[..n] {
-                *sample *= inv_n;
+
+            if let Some((fwd, inv)) = self.fft_plans.get(log2).and_then(Option::as_ref) {
+                let fwd_scratch = fwd.get_inplace_scratch_len();
+                if let Some(scratch) = self.fft_scratch.get_mut(..fwd_scratch) {
+                    fwd.process_with_scratch(buf, scratch);
+                }
+                let half = needed_fft / 2;
+                if let Some(pos_bins) = buf.get_mut(1..half) {
+                    for bin in pos_bins {
+                        *bin *= 2.0;
+                    }
+                }
+                if let Some(neg_bins) = buf.get_mut((half + 1)..) {
+                    neg_bins.fill(Complex64::new(0.0, 0.0));
+                }
+                let inv_scratch = inv.get_inplace_scratch_len();
+                if let Some(scratch) = self.fft_scratch.get_mut(..inv_scratch) {
+                    inv.process_with_scratch(buf, scratch);
+                }
+                let inv_n = 1.0 / needed_fft as f64;
+                for sample in buf.iter_mut().take(n) {
+                    *sample *= inv_n;
+                }
             }
         }
-        &self.analytic_fft_buf[..n]
+        self.analytic_fft_buf.get(..n).unwrap_or(&[])
     }
 
     /// Filter the precomputed analytic signal through band `band_idx` (`0..53`),

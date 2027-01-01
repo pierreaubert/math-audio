@@ -935,14 +935,13 @@ fn evaluate_blocked(
         return weighted_sum / weight_total;
     }
     // Outside training time bounds: evaluate nearest block
-    let nearest = blocks
-        .iter()
-        .min_by(|a, b| {
-            let da = (time_s - 0.5 * (a.t_start + a.t_end)).abs();
-            let db = (time_s - 0.5 * (b.t_start + b.t_end)).abs();
-            da.total_cmp(&db)
-        })
-        .expect("blocks non-empty");
+    let Some(nearest) = blocks.iter().min_by(|a, b| {
+        let da = (time_s - 0.5 * (a.t_start + a.t_end)).abs();
+        let db = (time_s - 0.5 * (b.t_start + b.t_end)).abs();
+        da.total_cmp(&db)
+    }) else {
+        return 0.0;
+    };
     let mut pred = 0.0_f64;
     for ((&pos, &t), &a) in nearest
         .positions

@@ -492,4 +492,49 @@ mod batched_real_fft_processor_tests {
         assert_eq!(batched.freq_buffers().len(), channels * spectrum_size);
         assert_eq!(batched.freq_channel(2)[1], Complex::new(21.0, 2.0));
     }
+
+    #[test]
+    fn gap_004_01_dual_window_stft_dc_nyquist_imag_residue_does_not_panic() {
+        let mut stft = DualWindowStft::new(64, 32, 16);
+        let input: Vec<f32> = (0..256).map(|i| (i as f32 * 0.1).sin()).collect();
+        let mut output = vec![0.0_f32; input.len()];
+        stft.process_block(&input, &mut output, |bins| {
+            bins[0].im = 1e-4;
+            let last = bins.len() - 1;
+            bins[last].im = -1e-4;
+        });
+        assert!(output.iter().all(|v| v.is_finite()));
+
+        let mut tail = vec![0.0_f32; stft.latency_samples()];
+        stft.finish_into(&mut tail, |bins| {
+            bins[0].im = -0.25;
+            let last = bins.len() - 1;
+            bins[last].im = 0.25;
+        });
+        assert!(tail.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn gap_004_01_real_and_batched_fft_inverse_zero_dc_nyquist_imag() {
+        for fft_size in [64usize, 63usize] {
+            let mut single = RealFftProcessor::new_bidirectional(fft_size);
+            single.freq_buffer[0] = Complex::new(1.0, 0.5);
+            if fft_size.is_multiple_of(2) {
+                single.freq_buffer[fft_size / 2] = Complex::new(-1.0, -0.5);
+            }
+            single.inverse();
+            assert!(single.time_buffer.iter().all(|v| v.is_finite()));
+
+            let mut batched = BatchedRealFftProcessor::new_bidirectional(2, fft_size);
+            for ch in 0..2 {
+                let bins = batched.freq_channel_mut(ch);
+                bins[0] = Complex::new(1.0, 0.5);
+                if fft_size.is_multiple_of(2) {
+                    bins[fft_size / 2] = Complex::new(-1.0, -0.5);
+                }
+            }
+            batched.inverse_all();
+            assert!(batched.time_buffers().iter().all(|v| v.is_finite()));
+        }
+    }
 }

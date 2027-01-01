@@ -63,10 +63,11 @@ pub(crate) fn build_segments(
     // Enforce minimum segment duration by merging short segments with predecessors
     let mut refined_onsets: Vec<usize> = vec![onsets[0]];
     let mut refined_events: Vec<usize> = vec![0]; // indices into events
+    let mut prev_onset = onsets[0];
+    let mut prev_event_idx = 0usize;
 
     for (i, &raw_onset) in onsets.iter().enumerate().skip(1) {
-        let prev_onset = *refined_onsets.last().unwrap();
-        let prev_toa = events[*refined_events.last().unwrap()].0;
+        let prev_toa = events[prev_event_idx].0;
         let onset = raw_onset.max(prev_toa.saturating_add(1)).min(events[i].0);
         let duration = onset.saturating_sub(prev_onset);
 
@@ -78,6 +79,8 @@ pub(crate) fn build_segments(
 
         refined_onsets.push(onset);
         refined_events.push(i);
+        prev_onset = onset;
+        prev_event_idx = i;
     }
 
     // Build RirSegment list
@@ -131,17 +134,9 @@ fn find_onset_after(rir: &[f32], toa: usize, onset_window: usize, min_onset: usi
         return toa;
     }
 
-    // Compute energy in the onset search window
-    let window: Vec<f64> = (start..=toa.min(rir.len() - 1))
-        .map(|i| (rir[i] as f64).powi(2))
-        .collect();
-
-    if window.is_empty() {
-        return toa;
-    }
-
     // The peak energy is at the TOA (end of window)
-    let peak_energy = *window.last().unwrap();
+    let peak_sample = f64::from(rir[toa]);
+    let peak_energy = peak_sample * peak_sample;
     if !peak_energy.is_finite() || peak_energy <= 1e-60 {
         return toa;
     }
@@ -150,9 +145,10 @@ fn find_onset_after(rir: &[f32], toa: usize, onset_window: usize, min_onset: usi
     // (a common heuristic for transient onset detection)
     let threshold = peak_energy * 0.1;
 
-    for (i, &e) in window.iter().enumerate() {
-        if e >= threshold {
-            return start + i;
+    for (offset, &sample) in rir[start..=toa].iter().enumerate() {
+        let s = f64::from(sample);
+        if s * s >= threshold {
+            return start + offset;
         }
     }
 

@@ -37,6 +37,9 @@ pub fn analytic_signal(signal: &[f32]) -> Vec<Complex<f32>> {
     if n == 0 {
         return Vec::new();
     }
+    if signal.iter().any(|s| !s.is_finite()) {
+        return vec![Complex::new(0.0, 0.0); n];
+    }
 
     // Use exact signal length — zero-padding to a different size
     // changes the circular convolution and produces incorrect results
@@ -49,8 +52,9 @@ pub fn analytic_signal(signal: &[f32]) -> Vec<Complex<f32>> {
     let fft = plan_real_fft_forward(fft_size);
     let mut time_buffer = signal.to_vec();
     let mut freq_buffer = fft.make_output_vec();
-    fft.process(&mut time_buffer, &mut freq_buffer)
-        .expect("real FFT forward failed");
+    if fft.process(&mut time_buffer, &mut freq_buffer).is_err() {
+        return vec![Complex::new(0.0, 0.0); n];
+    }
 
     // Build full complex spectrum for complex IFFT
     // We need to use a complex FFT for the inverse since the result is complex
@@ -59,25 +63,16 @@ pub fn analytic_signal(signal: &[f32]) -> Vec<Complex<f32>> {
     // Apply analytic signal filter:
     // DC: keep as-is (multiply by 1)
     // Positive frequencies: multiply by 2
-    // Nyquist: keep as-is (multiply by 1)
+    // Nyquist (even FFT size): keep as-is (multiply by 1)
     // Negative frequencies: zero
-    full_spectrum[0] = freq_buffer[0];
-
-    for (dst, &src) in full_spectrum[1..spectrum_size - 1]
-        .iter_mut()
-        .zip(&freq_buffer[1..spectrum_size - 1])
-    {
-        *dst = src * 2.0;
-    }
-
-    // Nyquist bin exists only for even FFT sizes; for odd sizes, the last bin
-    // is a positive-frequency bin and should be doubled
-    if spectrum_size > 1 {
-        if fft_size.is_multiple_of(2) {
-            full_spectrum[spectrum_size - 1] = freq_buffer[spectrum_size - 1];
+    let last_bin = spectrum_size.saturating_sub(1);
+    let even_size = fft_size.is_multiple_of(2);
+    for (k, (dst, &src)) in full_spectrum.iter_mut().zip(freq_buffer.iter()).enumerate() {
+        *dst = if k == 0 || (even_size && k == last_bin) {
+            src
         } else {
-            full_spectrum[spectrum_size - 1] = freq_buffer[spectrum_size - 1] * 2.0;
-        }
+            src * 2.0
+        };
     }
 
     // Negative frequencies are already zero
@@ -101,7 +96,11 @@ pub fn analytic_signal(signal: &[f32]) -> Vec<Complex<f32>> {
 /// `InstantaneousFrequencyResult` with per-sample frequencies and amplitudes
 pub fn instantaneous_frequency(signal: &[f32], sample_rate: f32) -> InstantaneousFrequencyResult {
     let n = signal.len();
-    if n < 2 {
+    if n < 2
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || signal.iter().any(|s| !s.is_finite())
+    {
         return InstantaneousFrequencyResult {
             frequencies: vec![0.0; n],
             amplitudes: vec![0.0; n],
@@ -122,13 +121,15 @@ pub fn instantaneous_frequency(signal: &[f32], sample_rate: f32) -> Instantaneou
     let mut frequencies = Vec::with_capacity(n);
     // First sample uses forward difference (same as second sample)
     // to avoid the undefined backward difference at index 0
-    if n >= 2 {
-        frequencies.push(phase_diff(analytic[0], analytic[1]) * factor);
+    if let (Some(&z0), Some(&z1)) = (analytic.first(), analytic.get(1)) {
+        frequencies.push(phase_diff(z0, z1) * factor);
     } else {
         frequencies.push(0.0);
     }
-    for i in 1..n {
-        frequencies.push(phase_diff(analytic[i - 1], analytic[i]) * factor);
+    for pair in analytic.windows(2) {
+        if let [prev, curr] = *pair {
+            frequencies.push(phase_diff(prev, curr) * factor);
+        }
     }
 
     // Instantaneous amplitude = |z(n)|
@@ -187,7 +188,11 @@ pub fn subband_instantaneous_frequency(
     num_bands: Option<usize>,
 ) -> Vec<f32> {
     let n = signal.len();
-    if n < 2 {
+    if n < 2
+        || !sample_rate.is_finite()
+        || sample_rate <= 40.0
+        || signal.iter().any(|s| !s.is_finite())
+    {
         return vec![0.0; n];
     }
 
@@ -225,28 +230,31 @@ pub fn subband_instantaneous_frequency(
             // Compute IF for this subband
             let if_result = instantaneous_frequency(&filtered, sample_rate);
 
-            let mut w_freq = vec![0.0f32; n];
-            let mut w_total = vec![0.0f32; n];
-            for i in 0..n {
-                let w = if_result.amplitudes[i];
-                w_freq[i] = if_result.frequencies[i] * w;
-                w_total[i] = w;
-            }
-            Some((w_freq, w_total))
+            let w_freq: Vec<f32> = if_result
+                .frequencies
+                .iter()
+                .zip(if_result.amplitudes.iter())
+                .map(|(&f, &w)| f * w)
+                .collect();
+            Some((w_freq, if_result.amplitudes))
         })
         .collect();
 
     for (w_freq, w_total) in band_contributions {
-        for i in 0..n {
-            weighted_freq[i] += w_freq[i];
-            total_weight[i] += w_total[i];
+        for ((wf_acc, wt_acc), (&wf, &wt)) in weighted_freq
+            .iter_mut()
+            .zip(total_weight.iter_mut())
+            .zip(w_freq.iter().zip(w_total.iter()))
+        {
+            *wf_acc += wf;
+            *wt_acc += wt;
         }
     }
 
     // Normalize
-    for i in 0..n {
-        if total_weight[i] > 1e-10 {
-            weighted_freq[i] /= total_weight[i];
+    for (wf, &wt) in weighted_freq.iter_mut().zip(total_weight.iter()) {
+        if wt > 1e-10 {
+            *wf /= wt;
         }
     }
 

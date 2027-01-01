@@ -54,9 +54,11 @@ impl WelchBuffers {
     }
 }
 
+const MAX_WELCH_CACHE_ENTRIES: usize = 16;
+
 /// Borrow (creating if necessary) a `WelchBuffers` entry for `fft_size` and
 /// size its scratch buffer for the real-to-complex `fft`, then run `f` with
-/// mutable access.
+/// mutable access. Cache size is bounded to `MAX_WELCH_CACHE_ENTRIES`.
 pub(crate) fn with_welch_buffers<F, R>(
     fft_size: usize,
     fft: &Arc<dyn realfft::RealToComplex<f32>>,
@@ -67,6 +69,12 @@ where
 {
     WELCH_BUFFER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&fft_size)
+            && cache.len() >= MAX_WELCH_CACHE_ENTRIES
+            && let Some(&evict_key) = cache.keys().next()
+        {
+            cache.remove(&evict_key);
+        }
         let buffers = cache
             .entry(fft_size)
             .or_insert_with(|| WelchBuffers::new(fft_size));

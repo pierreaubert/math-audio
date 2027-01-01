@@ -13,7 +13,7 @@
 use math_qa::{assert_close, complex_rel_error, reference, rel_error};
 use num_complex::Complex64;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Scalar relative error: exact agreement is 0, a zero reference is
     // infinite unless both sides are zero.
     assert_eq!(rel_error(2.0, 2.0), 0.0);
@@ -32,10 +32,14 @@ fn main() {
     // Golden lookup without a Wolfram Engine: pick any checked-in golden
     // by name and confirm it parses as JSON.
     let golden = reference("ad_biquad_variants", "ad_biquad_variants.wls")
-        .expect("golden file is checked in");
+        .ok_or("golden file is checked in")?;
     println!(
         "golden ad_biquad_variants: {}",
-        golden["name"].as_str().unwrap_or("<no name>")
+        golden
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("<no name>")
     );
     println!("rel_error and golden lookup OK");
+    Ok(())
 }

@@ -24,6 +24,9 @@ pub enum FeedbackMatrixKind {
     Householder,
 }
 
+/// Maximum number of FDN delay lines (power of 2).
+const MAX_FDN_LINES: usize = 256;
+
 /// Feedback Delay Network for late reverb synthesis.
 ///
 /// N delay lines (default 8) with a unitary Hadamard ($O(N \log N)$ FWHT) or
@@ -31,11 +34,12 @@ pub enum FeedbackMatrixKind {
 /// lowpass absorption for frequency-dependent decay, and stereo output tapping.
 pub struct Fdn {
     num_lines: usize,
-    delay_lines: Vec<Vec<f32>>,
+    /// Single contiguous delay buffer storing all `num_lines` lines back-to-back.
+    delay_slab: Vec<f32>,
+    /// Starting offset of each delay line within `delay_slab`.
+    line_offsets: Vec<usize>,
     delay_lengths: Vec<usize>,
     write_positions: Vec<usize>,
-    /// Unitary feedback matrix (flattened NxN, row-major) for inspection/validation
-    feedback_matrix: Vec<f32>,
     /// Active fast scattering transform
     matrix_kind: FeedbackMatrixKind,
     /// Pre-computed `1 / sqrt(N)` normalization factor for FWHT
@@ -90,15 +94,14 @@ impl Fdn {
             48_000.0
         };
         let num_lines = num_lines
-            .checked_next_power_of_two()
-            .unwrap_or(1 << 16)
-            .max(2);
+            .clamp(2, MAX_FDN_LINES)
+            .next_power_of_two()
+            .min(MAX_FDN_LINES);
 
         // Mutually-prime delay lengths based on room size ~medium room
         let base_delays = prime_delays(num_lines, sample_rate_f64);
-        let delay_lines: Vec<Vec<f32>> = base_delays.iter().map(|&len| vec![0.0; len]).collect();
+        let (delay_slab, line_offsets) = build_delay_slab(&base_delays);
 
-        let feedback_matrix = hadamard_flat(num_lines);
         let scale = 1.0 / (num_lines as f32).sqrt();
 
         // Distribute input and output across lines
@@ -112,10 +115,10 @@ impl Fdn {
 
         Self {
             num_lines,
-            delay_lines,
+            delay_slab,
+            line_offsets,
             delay_lengths: base_delays,
             write_positions: vec![0; num_lines],
-            feedback_matrix,
             matrix_kind: FeedbackMatrixKind::Hadamard,
             hadamard_scale: scale,
             feedback_gains: vec![0.7; num_lines],
@@ -181,12 +184,11 @@ impl Fdn {
     }
 
     /// Select the unitary feedback scattering matrix (`Hadamard` FWHT or `Householder`).
+    ///
+    /// Performs zero heap allocations because scattering runs matrix-free via
+    /// FWHT or Householder reflection.
     pub fn set_feedback_matrix_kind(&mut self, kind: FeedbackMatrixKind) {
         self.matrix_kind = kind;
-        self.feedback_matrix = match kind {
-            FeedbackMatrixKind::Hadamard => hadamard_flat(self.num_lines),
-            FeedbackMatrixKind::Householder => householder_flat(self.num_lines),
-        };
     }
 
     /// Active feedback scattering matrix family.
@@ -208,10 +210,10 @@ impl Fdn {
         sample_rate: S,
     ) {
         let sample_rate = sample_rate.into();
-        let safe_size = if size.is_nan() {
-            1.0
+        let safe_size = if size.is_finite() {
+            size.clamp(0.0, 10.0)
         } else {
-            size.clamp(0.0, 100.0)
+            1.0
         };
 
         if sample_rate.is_finite() && sample_rate > 0.0 {
@@ -231,23 +233,41 @@ impl Fdn {
                     self.velvet_scratch = None;
                 }
             }
-            // Scale delay lengths by room size
+            // Scale delay lengths by room size, rebuilding the contiguous slab only if needed
             let base_delays = prime_delays(self.num_lines, sample_rate);
+            let mut new_lengths = Vec::with_capacity(self.num_lines);
+            let mut changed = false;
             for (i, &base) in base_delays.iter().enumerate() {
                 let new_len = ((base as f64 * f64::from(safe_size)) as usize).max(1);
                 if new_len != self.delay_lengths[i] {
-                    self.delay_lengths[i] = new_len;
-                    self.delay_lines[i].resize(new_len, 0.0);
-                    self.write_positions[i] %= new_len;
+                    changed = true;
                 }
+                new_lengths.push(new_len);
+            }
+            if changed {
+                let (mut new_slab, new_offsets) = build_delay_slab(&new_lengths);
+                for i in 0..self.num_lines {
+                    let copy_len = self.delay_lengths[i].min(new_lengths[i]);
+                    let old_start = self.line_offsets[i];
+                    let new_start = new_offsets[i];
+                    new_slab[new_start..new_start + copy_len]
+                        .copy_from_slice(&self.delay_slab[old_start..old_start + copy_len]);
+                    self.write_positions[i] %= new_lengths[i];
+                }
+                self.delay_slab = new_slab;
+                self.line_offsets = new_offsets;
+                self.delay_lengths = new_lengths;
             }
 
             // Per-line feedback gain from RT60 (Jot & Chaigne): each line must
             // decay by 60 dB over `rt60` seconds, and line `i` applies its gain
             // once per `m_i` samples, so g_i = 10^(-3 * m_i / (RT60 * SR)).
-            // A single global gain derived from the average delay would make
-            // short lines decay too fast and long lines too slowly.
-            let rt60_samples = f64::from(rt60) * sample_rate;
+            // Non-finite or non-positive RT60 zeroes feedback gains cleanly.
+            let rt60_samples = if rt60.is_finite() && rt60 > 0.0 {
+                f64::from(rt60) * sample_rate
+            } else {
+                0.0
+            };
             for (i, &len) in self.delay_lengths.iter().enumerate() {
                 self.feedback_gains[i] = if rt60_samples > 0.0 {
                     10.0_f64
@@ -261,11 +281,11 @@ impl Fdn {
             self.feedback_gains.fill(0.0);
         }
 
-        // Absorption from damping (guard NaN so absorption_coeff cannot be poisoned)
-        let damp = if damping.is_nan() {
-            0.0
-        } else {
+        // Absorption from damping (guard non-finite so absorption_coeff cannot be poisoned)
+        let damp = if damping.is_finite() {
             damping.clamp(0.0, 1.0)
+        } else {
+            0.0
         };
         self.absorption_coeff.fill(damp * 0.6 + 0.1); // 0.1 (bright) to 0.7 (dark)
     }
@@ -286,10 +306,10 @@ impl Fdn {
         // overflow `left + right` to infinity and collapse to 0.0.
         let mono_in = sanitize_mono(left * 0.5 + right * 0.5);
 
-        // Read current outputs from all delay lines
+        // Read current outputs from contiguous delay slab
         for i in 0..n {
-            let pos = self.write_positions[i];
-            self.scratch[i] = self.delay_lines[i][pos];
+            let idx = self.line_offsets[i] + self.write_positions[i];
+            self.scratch[i] = self.delay_slab[idx];
         }
 
         // Apply unitary feedback scattering in O(N log N) (FWHT) or O(N) (Householder).
@@ -318,10 +338,11 @@ impl Fdn {
                 0.0
             };
 
-            // Write to delay line (branchless wrap avoids integer division)
+            // Write to contiguous delay slab (branchless wrap avoids integer division)
             let pos = self.write_positions[i];
+            let idx = self.line_offsets[i] + pos;
             let next_dl = input + self.absorption_state[i];
-            self.delay_lines[i][pos] = if next_dl.is_finite() {
+            self.delay_slab[idx] = if next_dl.is_finite() {
                 next_dl.clamp(-1.0e30, 1.0e30)
             } else {
                 0.0
@@ -391,10 +412,27 @@ impl Fdn {
         self.saturated_count = 0;
     }
 
+    /// Evaluate entry `(row, col)` of the active unitary feedback matrix on demand
+    /// without materializing an $N^2$ heap allocation.
+    #[inline]
+    fn feedback_matrix_entry(&self, row: usize, col: usize) -> f32 {
+        match self.matrix_kind {
+            FeedbackMatrixKind::Hadamard => {
+                if (row & col).count_ones() & 1 == 0 {
+                    self.hadamard_scale
+                } else {
+                    -self.hadamard_scale
+                }
+            }
+            FeedbackMatrixKind::Householder => {
+                let off = -2.0 / self.num_lines as f32;
+                if row == col { 1.0 + off } else { off }
+            }
+        }
+    }
+
     /// Check that the feedback matrix is unitary (orthonormal rows, i.e.
-    /// `M * M^T == I` within `tol`). A non-unitary matrix changes loop energy
-    /// and can drive the network unstable; use this after any external matrix
-    /// edit to validate before processing.
+    /// `M * M^T == I` within `tol`). Computes entries on demand with zero heap allocations.
     pub fn is_feedback_matrix_unitary(&self, tol: f32) -> bool {
         if !tol.is_finite() || tol < 0.0 {
             return false;
@@ -402,9 +440,9 @@ impl Fdn {
         let n = self.num_lines;
         for i in 0..n {
             for j in 0..n {
-                let mut dot = 0.0;
+                let mut dot = 0.0_f32;
                 for k in 0..n {
-                    dot += self.feedback_matrix[i * n + k] * self.feedback_matrix[j * n + k];
+                    dot += self.feedback_matrix_entry(i, k) * self.feedback_matrix_entry(j, k);
                 }
                 let expected = if i == j { 1.0 } else { 0.0 };
                 let diff = (dot - expected).abs();
@@ -418,9 +456,7 @@ impl Fdn {
 
     /// Reset all delay line state.
     pub fn reset(&mut self) {
-        for dl in &mut self.delay_lines {
-            dl.fill(0.0);
-        }
+        self.delay_slab.fill(0.0);
         self.write_positions.fill(0);
         self.absorption_state.fill(0.0);
         self.saturated = false;
@@ -429,6 +465,17 @@ impl Fdn {
             scratch.reset();
         }
     }
+}
+
+/// Allocate a single contiguous delay buffer and per-line starting offsets.
+fn build_delay_slab(lengths: &[usize]) -> (Vec<f32>, Vec<usize>) {
+    let mut offsets = Vec::with_capacity(lengths.len());
+    let mut total = 0usize;
+    for &len in lengths {
+        offsets.push(total);
+        total = total.saturating_add(len);
+    }
+    (vec![0.0; total], offsets)
 }
 
 /// In-place normalized Fast Walsh–Hadamard Transform in O(N log N).
@@ -467,7 +514,8 @@ fn householder_in_place(buf: &mut [f32]) {
     }
 }
 
-/// Generate a unitary Householder matrix `I - (2/N) * 1 * 1^T` (flattened, row-major).
+/// Generate a unitary Householder matrix `I - (2/N) * 1 * 1^T` (flattened, row-major) for tests.
+#[cfg(test)]
 fn householder_flat(n: usize) -> Vec<f32> {
     let off = -2.0 / n as f32;
     let mut h = vec![off; n * n];
@@ -477,8 +525,9 @@ fn householder_flat(n: usize) -> Vec<f32> {
     h
 }
 
-/// Generate a Hadamard matrix of size N (flattened, row-major).
+/// Generate a Hadamard matrix of size N (flattened, row-major) for reference tests.
 /// N must be a power of 2. The matrix is normalized by 1/sqrt(N).
+#[cfg(test)]
 fn hadamard_flat(n: usize) -> Vec<f32> {
     let mut h = vec![0.0f32; n * n];
     h[0] = 1.0;
@@ -743,9 +792,7 @@ mod tests {
         // A scaled (non-unitary) matrix must fail validation.
         let mut scaled = Fdn::new(4, 48000);
         assert!(scaled.is_feedback_matrix_unitary(1e-5));
-        for v in &mut scaled.feedback_matrix {
-            *v *= 2.0;
-        }
+        scaled.hadamard_scale *= 2.0;
         assert!(!scaled.is_feedback_matrix_unitary(1e-5));
     }
 

@@ -1,6 +1,12 @@
 use ndarray::{Array1, DataMut, Ix1};
+use rand::seq::SliceRandom;
 use rand::{Rng, RngExt};
+use std::cell::RefCell;
 use std::f64::consts::PI;
+
+thread_local! {
+    static WLS_DIMS_SCRATCH: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Wrapper Local Search (WLS) strategy for local refinement
 /// Uses Cauchy distribution to perturb selected dimensions
@@ -33,22 +39,25 @@ pub(crate) fn apply_wls_in_place<R, S>(
         return;
     }
 
-    // Generate random wrapper mask - selects which dimensions to perturb
+    // Generate random wrapper mask - selects which dimensions to perturb,
+    // reusing a thread-local permutation buffer to avoid per-trial allocations.
     let n_selected = rng.random_range(1..=n_dims);
-    let mut dimensions: Vec<usize> = (0..n_dims).collect();
-    use rand::seq::SliceRandom;
-    dimensions.shuffle(rng);
-    let selected_dims = &dimensions[0..n_selected];
+    WLS_DIMS_SCRATCH.with(|slot| {
+        let mut dimensions = slot.borrow_mut();
+        dimensions.clear();
+        dimensions.extend(0..n_dims);
+        dimensions.shuffle(rng);
 
-    // Apply Cauchy perturbations to selected dimensions. Heavy tails give WLS
-    // occasional longer local jumps while clipping keeps candidates feasible.
-    for &dim in selected_dims {
-        let u = rng.random::<f64>().clamp(f64::EPSILON, 1.0 - f64::EPSILON);
-        let perturbation = (PI * (u - 0.5)).tan() * scale;
-        let new_val = x[dim] + perturbation;
-        // Clip to bounds
-        x[dim] = new_val.max(lower[dim]).min(upper[dim]);
-    }
+        // Apply Cauchy perturbations to selected dimensions. Heavy tails give WLS
+        // occasional longer local jumps while clipping keeps candidates feasible.
+        for &dim in &dimensions[0..n_selected] {
+            let u = rng.random::<f64>().clamp(f64::EPSILON, 1.0 - f64::EPSILON);
+            let perturbation = (PI * (u - 0.5)).tan() * scale;
+            let new_val = x[dim] + perturbation;
+            // Clip to bounds
+            x[dim] = new_val.max(lower[dim]).min(upper[dim]);
+        }
+    });
 }
 
 #[cfg(test)]

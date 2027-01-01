@@ -38,11 +38,12 @@ pub(super) fn matern52(
     lengthscales: &[f64],
     variance: f64,
 ) -> f64 {
-    let mut r2 = 0.0;
-    for i in 0..a.len() {
-        let ell = lengthscales[i].max(1e-6);
-        r2 += ((a[i] - b[i]) / ell).powi(2);
-    }
+    let r2: f64 = a
+        .iter()
+        .zip(b.iter())
+        .zip(lengthscales.iter())
+        .map(|((&ai, &bi), &ls)| ((ai - bi) / ls.max(1e-6)).powi(2))
+        .sum();
     let r = r2.sqrt();
     let sqrt5r = 5.0_f64.sqrt() * r;
     variance * (1.0 + sqrt5r + 5.0 * r * r / 3.0) * (-sqrt5r).exp()
@@ -55,9 +56,9 @@ pub(super) fn kernel_matrix(
 ) -> DMatrix<f64> {
     let n = x.len();
     let mut k = DMatrix::zeros(n, n);
-    for i in 0..n {
-        for j in i..n {
-            let kij = matern52(&x[i], &x[j], lengthscales, kernel_variance);
+    for (i, xi) in x.iter().enumerate() {
+        for (j, xj) in x.iter().enumerate().skip(i) {
+            let kij = matern52(xi, xj, lengthscales, kernel_variance);
             k[(i, j)] = kij;
             k[(j, i)] = kij;
         }
@@ -132,15 +133,23 @@ pub(super) fn reference_point(values: &[Vec<f64>]) -> Vec<f64> {
     let mut ideal = vec![f64::INFINITY; m];
     let mut nadir = vec![f64::NEG_INFINITY; m];
     for v in values {
-        for j in 0..m {
-            ideal[j] = ideal[j].min(v[j]);
-            nadir[j] = nadir[j].max(v[j]);
+        for ((lo, hi), &val) in ideal.iter_mut().zip(nadir.iter_mut()).zip(v.iter()) {
+            if val.is_finite() {
+                *lo = lo.min(val);
+                *hi = hi.max(val);
+            }
         }
     }
-    (0..m)
-        .map(|j| {
-            let span = (nadir[j] - ideal[j]).abs().max(1.0);
-            nadir[j] + 0.2 * span
+    ideal
+        .iter()
+        .zip(nadir.iter())
+        .map(|(&lo, &hi)| {
+            if !lo.is_finite() || !hi.is_finite() {
+                1.0
+            } else {
+                let span = (hi - lo).abs().max(1.0);
+                hi + 0.2 * span
+            }
         })
         .collect()
 }

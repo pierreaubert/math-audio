@@ -1,3 +1,5 @@
+use crate::bounds_validation::lerp_bounded;
+
 /// Generate Halton quasi-random sequence for initialization.
 ///
 /// Uses Van der Corput sequences in the first `dimensions` prime bases.
@@ -12,15 +14,26 @@
 /// # Returns
 /// Vector of parameter vectors sampled from the quasi-random sequence
 pub fn init_halton(dimensions: usize, num_samples: usize, bounds: &[(f64, f64)]) -> Vec<Vec<f64>> {
+    init_halton_offset(dimensions, num_samples, 0, bounds)
+}
+
+/// Generate Halton quasi-random samples starting from sequence index `offset + 1`.
+pub(crate) fn init_halton_offset(
+    dimensions: usize,
+    num_samples: usize,
+    offset: usize,
+    bounds: &[(f64, f64)],
+) -> Vec<Vec<f64>> {
     let bases = halton_bases(dimensions);
     let mut samples = Vec::with_capacity(num_samples);
 
     for i in 0..num_samples {
         let mut sample = Vec::with_capacity(dimensions);
+        let seq_idx = offset.saturating_add(i).saturating_add(1);
 
         for (dim, &(lower, upper)) in bounds.iter().enumerate().take(dimensions) {
-            let quasi_random = van_der_corput(i + 1, bases[dim]);
-            sample.push(lower + quasi_random * (upper - lower));
+            let quasi_random = van_der_corput(seq_idx, bases[dim]);
+            sample.push(lerp_bounded(lower, upper, quasi_random));
         }
 
         samples.push(sample);

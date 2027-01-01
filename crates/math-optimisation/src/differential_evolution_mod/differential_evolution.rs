@@ -153,14 +153,42 @@ where
 
     /// Run the optimization and return a report.
     ///
-    /// # Panics
-    ///
-    /// Panics if the configuration cannot fund initialization and a complete
-    /// generation. Use [`crate::differential_evolution`] or
-    /// [`Self::solve_with_checkpoint`] to handle configuration errors.
+    /// Prefer [`Self::try_solve`], [`crate::differential_evolution`], or
+    /// [`Self::solve_with_checkpoint`] to receive typed configuration errors.
+    /// If the configuration is invalid (for example an underfunded `maxeval`
+    /// or an empty integer interval), this method returns a failure [`DEReport`]
+    /// with `success = false`, `nfev = 0`, and the validation error message
+    /// instead of panicking.
     pub fn solve(&mut self) -> DEReport {
+        match self.try_solve() {
+            Ok(report) => report,
+            Err(err) => {
+                let n = self.lower.len();
+                DEReport {
+                    x: self.lower.clone(),
+                    fun: f64::INFINITY,
+                    success: false,
+                    message: err.to_string(),
+                    nit: 0,
+                    nfev: 0,
+                    population: Array2::zeros((0, n)),
+                    population_energies: Array1::zeros(0),
+                    termination: DETermination::EvaluationLimit,
+                    initial_seed_count: 0,
+                }
+            }
+        }
+    }
+
+    /// Run the optimization and return a typed [`Result<DEReport>`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DEError`] if the configuration cannot fund a complete
+    /// search unit, if `x0` is malformed or non-finite, or if an integer-masked
+    /// coordinate encloses no integer.
+    pub fn try_solve(&mut self) -> Result<DEReport> {
         self.solve_with_checkpoint(None, "", None)
-            .expect("DE configuration must fund a complete search unit")
     }
 
     /// Run DE with optional exact-continuation restore and generation-barrier saves.
@@ -208,6 +236,9 @@ where
         }
 
         let n = self.lower.len();
+        if let Some(mask) = &self.config.integrality {
+            crate::bounds_validation::validate_integrality_bounds(&self.lower, &self.upper, mask)?;
+        }
         if let Some(x0) = &self.config.x0 {
             if x0.len() != n {
                 return Err(DEError::X0DimensionMismatch {
@@ -1916,7 +1947,7 @@ where
     }
 }
 
-fn eval_penalized_energy<F>(
+pub(crate) fn eval_penalized_energy<F>(
     func: &F,
     x: &Array1<f64>,
     penalty_ineq: &[PenaltyTuple],

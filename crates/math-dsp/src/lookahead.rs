@@ -15,15 +15,30 @@ pub struct LookaheadBuffer {
     channels: usize,
 }
 
+/// Maximum lookahead delay in frames (~21.8 s at 48 kHz, <= 1 << 22).
+const MAX_LOOKAHEAD_SAMPLES: usize = 1 << 20;
+/// Maximum total float slots across all channels (16 MiB at 4 bytes/sample).
+const MAX_LOOKAHEAD_BUFFER_FLOATS: usize = 1 << 22;
+
 impl LookaheadBuffer {
+    fn capped_delay(max_delay_samples: usize, channels: usize) -> usize {
+        let cap = MAX_LOOKAHEAD_BUFFER_FLOATS
+            .checked_div(channels)
+            .map_or(MAX_LOOKAHEAD_SAMPLES, |per_ch| {
+                MAX_LOOKAHEAD_SAMPLES.min(per_ch.max(1))
+            });
+        max_delay_samples.clamp(1, cap)
+    }
+
     /// Create a new lookahead buffer.
     ///
     /// * `max_delay_samples` — maximum delay in frames (not samples)
     /// * `channels` — number of interleaved channels
     pub fn new(max_delay_samples: usize, channels: usize) -> Self {
-        let max_delay = max_delay_samples.max(1);
+        let max_delay = Self::capped_delay(max_delay_samples, channels);
+        let total = max_delay.saturating_mul(channels);
         Self {
-            buffer: vec![0.0; max_delay * channels],
+            buffer: vec![0.0; total],
             pos: 0,
             max_delay,
             delay: max_delay,
@@ -39,7 +54,12 @@ impl LookaheadBuffer {
         {
             0
         } else {
-            (f64::from(delay_ms) * 0.001 * sample_rate).round() as usize
+            let samples = (f64::from(delay_ms) * 0.001 * sample_rate).round();
+            if !samples.is_finite() || samples <= 0.0 {
+                0
+            } else {
+                samples.min(MAX_LOOKAHEAD_SAMPLES as f64) as usize
+            }
         }
     }
 
@@ -68,18 +88,26 @@ impl LookaheadBuffer {
 
     /// Push one frame of interleaved samples and return the delayed frame.
     ///
-    /// `input` must have exactly `channels` elements.
-    /// `output` must have exactly `channels` elements and will be filled with the delayed samples.
+    /// Processes the common prefix `channels.min(input.len()).min(output.len())`
+    /// without panicking if caller slices are shorter than `channels`.
     #[inline]
     pub fn process_frame(&mut self, input: &[f32], output: &mut [f32]) {
-        debug_assert_eq!(input.len(), self.channels);
-        debug_assert_eq!(output.len(), self.channels);
+        let n = self.channels.min(input.len()).min(output.len());
+        if n == 0 {
+            return;
+        }
 
         let base = self.pos * self.channels;
         let buf_slice = &mut self.buffer[base..base + self.channels];
-        output[..self.channels].copy_from_slice(buf_slice);
-        buf_slice.copy_from_slice(&input[..self.channels]);
-        self.pos = (self.pos + 1) % self.delay;
+        output[..n].copy_from_slice(&buf_slice[..n]);
+        buf_slice[..n].copy_from_slice(&input[..n]);
+        if n < self.channels {
+            buf_slice[n..].fill(0.0);
+        }
+        self.pos += 1;
+        if self.pos >= self.delay {
+            self.pos = 0;
+        }
     }
 
     /// Push a single sample (mono or per-channel usage) and return the delayed sample.
@@ -88,7 +116,10 @@ impl LookaheadBuffer {
         assert_eq!(self.channels, 1, "use process_frame for multi-channel");
         let delayed = self.buffer[self.pos];
         self.buffer[self.pos] = sample;
-        self.pos = (self.pos + 1) % self.delay;
+        self.pos += 1;
+        if self.pos >= self.delay {
+            self.pos = 0;
+        }
         delayed
     }
 
@@ -100,10 +131,11 @@ impl LookaheadBuffer {
 
     /// Resize for a new max delay (e.g., when sample rate changes).
     pub fn resize(&mut self, max_delay_samples: usize, channels: usize) {
-        self.max_delay = max_delay_samples.max(1);
+        self.max_delay = Self::capped_delay(max_delay_samples, channels);
         self.channels = channels;
-        self.delay = self.delay.min(self.max_delay);
-        self.buffer.resize(self.max_delay * self.channels, 0.0);
+        self.delay = self.delay.clamp(1, self.max_delay);
+        self.buffer
+            .resize(self.max_delay.saturating_mul(self.channels), 0.0);
         self.buffer.fill(0.0);
         self.pos = 0;
     }

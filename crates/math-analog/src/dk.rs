@@ -64,6 +64,18 @@ impl<const S: usize, const N: usize> DkCircuit<S, N> {
     where
         F: FnMut(&[f64; N]) -> ([f64; N], [[f64; N]; N]),
     {
+        let u = if u.is_finite() { u } else { 0.0 };
+        for s in &mut self.state {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
+        for v_i in &mut self.v_last {
+            if !v_i.is_finite() {
+                *v_i = 0.0;
+            }
+        }
+
         // 1. Driving vector p[n] = D * x[n-1] + E * u[n].
         let mut p = [0.0_f64; N];
         for i in 0..N {
@@ -71,26 +83,41 @@ impl<const S: usize, const N: usize> DkCircuit<S, N> {
             for j in 0..S {
                 acc += self.d[i][j] * self.state[j];
             }
-            p[i] = acc;
+            p[i] = if acc.is_finite() { acc } else { 0.0 };
         }
 
         // 2. Damped Newton solve for F(v) = v + K * f(v) - p = 0.
         let mut v = self.v_last;
+        let mut v_valid = v;
         let mut i_nl = [0.0_f64; N];
         for _ in 0..24 {
             let (curr, jac_f) = nl_law(&v);
-            i_nl = curr;
+            if !curr.iter().all(|c| c.is_finite())
+                || !jac_f.iter().all(|row| row.iter().all(|j| j.is_finite()))
+            {
+                break;
+            }
 
             let mut res = [0.0_f64; N];
             let mut max_res = 0.0_f64;
+            let mut res_finite = true;
             for i in 0..N {
                 let mut kf = 0.0;
                 for j in 0..N {
                     kf += self.k[i][j] * curr[j];
                 }
                 res[i] = v[i] + kf - p[i];
+                if !res[i].is_finite() {
+                    res_finite = false;
+                    break;
+                }
                 max_res = max_res.max(res[i].abs());
             }
+            if !res_finite {
+                break;
+            }
+            v_valid = v;
+            i_nl = curr;
             if max_res < 1e-13 {
                 break;
             }
@@ -112,18 +139,34 @@ impl<const S: usize, const N: usize> DkCircuit<S, N> {
             };
 
             let mut max_step = 0.0_f64;
+            let mut step_finite = true;
             for i in 0..N {
+                if !step[i].is_finite() {
+                    step_finite = false;
+                    break;
+                }
                 let s = step[i].clamp(-0.5, 0.5);
-                v[i] -= s;
+                let next_v = v[i] - s;
+                if !next_v.is_finite() {
+                    step_finite = false;
+                    break;
+                }
+                v[i] = next_v;
                 max_step = max_step.max(s.abs());
+            }
+            if !step_finite {
+                break;
             }
             if max_step < 1e-13 {
                 let (curr_final, _) = nl_law(&v);
-                i_nl = curr_final;
+                if curr_final.iter().all(|c| c.is_finite()) {
+                    v_valid = v;
+                    i_nl = curr_final;
+                }
                 break;
             }
         }
-        self.v_last = v;
+        self.v_last = v_valid;
 
         // 3. Output y[n] = L * x[n-1] + M * u[n] + N_out * i_nl.
         let mut y = self.m * u;
@@ -144,10 +187,10 @@ impl<const S: usize, const N: usize> DkCircuit<S, N> {
             for j in 0..N {
                 acc += self.c[i][j] * i_nl[j];
             }
-            next_state[i] = acc;
+            next_state[i] = if acc.is_finite() { acc } else { 0.0 };
         }
         self.state = next_state;
-        y
+        if y.is_finite() { y } else { 0.0 }
     }
 }
 
@@ -156,8 +199,11 @@ impl DkCircuit<1, 1> {
     /// / shunt-nonlinear-element stage (e.g. RC diode clipper).
     #[must_use]
     pub fn rc_shunt_nonlinear(r_ohm: f64, c_farad: f64, sample_rate: f64) -> Self {
-        let g_r = 1.0 / r_ohm.max(1e-9);
-        let g_c = 2.0 * c_farad.max(1e-15) * sample_rate.max(1.0);
+        let r = clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9);
+        let c = clamp_finite_positive(c_farad, 1e-15, 1.0, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
+        let g_r = 1.0 / r;
+        let g_c = 2.0 * c * fs;
         let r_eq = 1.0 / (g_r + g_c);
 
         // From KCL: v = r_eq * (x_prev + g_r * u - i_nl)
@@ -179,6 +225,17 @@ impl DkCircuit<1, 1> {
     }
 }
 
+#[inline]
+fn clamp_finite_positive(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else if value.is_infinite() && value.is_sign_positive() {
+        max
+    } else {
+        fallback
+    }
+}
+
 fn solve_small_linear<const N: usize>(
     mat_in: &[[f64; N]; N],
     rhs_in: &[f64; N],
@@ -189,13 +246,20 @@ fn solve_small_linear<const N: usize>(
     for col in 0..N {
         let mut pivot_row = col;
         let mut max_abs = mat[col][col].abs();
+        if !max_abs.is_finite() {
+            return None;
+        }
         for (row, vals) in mat.iter().enumerate().skip(col + 1) {
-            if vals[col].abs() > max_abs {
-                max_abs = vals[col].abs();
+            let candidate = vals[col].abs();
+            if !candidate.is_finite() {
+                return None;
+            }
+            if candidate > max_abs {
+                max_abs = candidate;
                 pivot_row = row;
             }
         }
-        if max_abs <= 1e-18 {
+        if !max_abs.is_finite() || max_abs <= 1e-18 {
             return None;
         }
         if pivot_row != col {
@@ -205,6 +269,9 @@ fn solve_small_linear<const N: usize>(
         let pivot = mat[col][col];
         for row in (col + 1)..N {
             let factor = mat[row][col] / pivot;
+            if !factor.is_finite() {
+                return None;
+            }
             for k in col..N {
                 mat[row][k] -= factor * mat[col][k];
             }
@@ -218,7 +285,11 @@ fn solve_small_linear<const N: usize>(
         for j in (i + 1)..N {
             sum -= mat[i][j] * x[j];
         }
-        x[i] = sum / mat[i][i];
+        let xi = sum / mat[i][i];
+        if !xi.is_finite() {
+            return None;
+        }
+        x[i] = xi;
     }
     Some(x)
 }

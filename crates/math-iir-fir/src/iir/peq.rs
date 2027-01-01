@@ -10,7 +10,7 @@ use crate::{DEFAULT_Q_HIGH_LOW_PASS, q2bw};
 use base64::{Engine as _, engine::general_purpose};
 use biquad::biquad_to_apple_type;
 use biquad::biquad_to_rme_type;
-use byteorder::{BigEndian, WriteBytesExt};
+use byteorder::{BigEndian, ByteOrder};
 use consts::K_AUNBANDEQ_PARAM_BANDWIDTH;
 use consts::K_AUNBANDEQ_PARAM_BYPASS_BAND;
 use consts::K_AUNBANDEQ_PARAM_FILTER_TYPE;
@@ -687,13 +687,24 @@ pub fn peq_format_aupreset(peq: &Peq, name: &str) -> String {
     // Build binary data structure
     let mut buffer = Vec::new();
 
+    let push_be_i32 = |buf: &mut Vec<u8>, v: i32| {
+        let mut bytes = [0u8; 4];
+        BigEndian::write_i32(&mut bytes, v);
+        buf.extend_from_slice(&bytes);
+    };
+    let push_be_f32 = |buf: &mut Vec<u8>, v: f32| {
+        let mut bytes = [0u8; 4];
+        BigEndian::write_f32(&mut bytes, v);
+        buf.extend_from_slice(&bytes);
+    };
+
     // Header: 5 values (4 integers + 1 float)
     // Structure: [0, 0, ndata (81), 0, preamp_gain]
-    buffer.write_i32::<BigEndian>(0).unwrap();
-    buffer.write_i32::<BigEndian>(0).unwrap();
-    buffer.write_i32::<BigEndian>(81).unwrap(); // ndata is always 81
-    buffer.write_i32::<BigEndian>(0).unwrap();
-    buffer.write_f32::<BigEndian>(preamp_gain as f32).unwrap();
+    push_be_i32(&mut buffer, 0);
+    push_be_i32(&mut buffer, 0);
+    push_be_i32(&mut buffer, 81); // ndata is always 81
+    push_be_i32(&mut buffer, 0);
+    push_be_f32(&mut buffer, preamp_gain as f32);
 
     // Create parameter map
     let mut params = std::collections::BTreeMap::new();
@@ -723,8 +734,8 @@ pub fn peq_format_aupreset(peq: &Peq, name: &str) -> String {
 
     // Write parameters in sorted order (param_id, value) pairs
     for (param_id, value) in &params {
-        buffer.write_i32::<BigEndian>(*param_id).unwrap();
-        buffer.write_f32::<BigEndian>(*value).unwrap();
+        push_be_i32(&mut buffer, *param_id);
+        push_be_f32(&mut buffer, *value);
     }
 
     // Base64 encode the buffer
@@ -794,9 +805,9 @@ pub fn peq_format_easyeffects(comment: &str, peq: &Peq) -> String {
 
     for (i, (_, iir)) in peq.iter().enumerate().take(30) {
         if i > 0 {
-            writeln!(bands, ",").unwrap();
+            let _ = writeln!(bands, ",");
         }
-        write!(
+        let _ = write!(
             bands,
             r#"        "band{i}": {{
           "frequency": {freq},
@@ -812,8 +823,7 @@ pub fn peq_format_easyeffects(comment: &str, peq: &Peq) -> String {
             gain = iir.db_gain,
             q = iir.q,
             ft = ee_type(iir.filter_type),
-        )
-        .unwrap();
+        );
     }
 
     format!(
@@ -859,14 +869,14 @@ pub fn peq_format_pipewire(comment: &str, peq: &Peq) -> String {
 
     let preamp = peq_preamp_gain(peq);
     let mut out = String::new();
-    writeln!(out, "# {comment}").unwrap();
-    writeln!(out, "# PipeWire filter-chain configuration").unwrap();
-    writeln!(out).unwrap();
-    writeln!(out, "context.modules = [").unwrap();
-    writeln!(out, "  {{ name = libpipewire-module-filter-chain").unwrap();
-    writeln!(out, "    args = {{").unwrap();
-    writeln!(out, "      filter.graph = {{").unwrap();
-    writeln!(out, "        nodes = [").unwrap();
+    let _ = writeln!(out, "# {comment}");
+    let _ = writeln!(out, "# PipeWire filter-chain configuration");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "context.modules = [");
+    let _ = writeln!(out, "  {{ name = libpipewire-module-filter-chain");
+    let _ = writeln!(out, "    args = {{");
+    let _ = writeln!(out, "      filter.graph = {{");
+    let _ = writeln!(out, "        nodes = [");
 
     // Build nodes for both L and R channels
     let channels = ["L", "R"];
@@ -878,7 +888,10 @@ pub fn peq_format_pipewire(comment: &str, peq: &Peq) -> String {
         // Preamp gain node
         if preamp.abs() > 0.01 {
             let name = format!("{ch}_preamp");
-            writeln!(out, "          {{ type = builtin  name = \"{name}\"  label = bq_highshelf  control = {{ \"Freq\" = 0  \"Q\" = 1.0  \"Gain\" = {preamp:.2} }} }}").unwrap();
+            let _ = writeln!(
+                out,
+                "          {{ type = builtin  name = \"{name}\"  label = bq_highshelf  control = {{ \"Freq\" = 0  \"Q\" = 1.0  \"Gain\" = {preamp:.2} }} }}"
+            );
             node_names.push(name);
         }
 
@@ -890,10 +903,18 @@ pub fn peq_format_pipewire(comment: &str, peq: &Peq) -> String {
                 BiquadFilterType::Lowpass
                 | BiquadFilterType::Highpass
                 | BiquadFilterType::HighpassVariableQ => {
-                    writeln!(out, "          {{ type = builtin  name = \"{name}\"  label = {label}  control = {{ \"Freq\" = {:.1}  \"Q\" = {:.4} }} }}", iir.freq, iir.q).unwrap();
+                    let _ = writeln!(
+                        out,
+                        "          {{ type = builtin  name = \"{name}\"  label = {label}  control = {{ \"Freq\" = {:.1}  \"Q\" = {:.4} }} }}",
+                        iir.freq, iir.q
+                    );
                 }
                 _ => {
-                    writeln!(out, "          {{ type = builtin  name = \"{name}\"  label = {label}  control = {{ \"Freq\" = {:.1}  \"Q\" = {:.4}  \"Gain\" = {:.2} }} }}", iir.freq, iir.q, iir.db_gain).unwrap();
+                    let _ = writeln!(
+                        out,
+                        "          {{ type = builtin  name = \"{name}\"  label = {label}  control = {{ \"Freq\" = {:.1}  \"Q\" = {:.4}  \"Gain\" = {:.2} }} }}",
+                        iir.freq, iir.q, iir.db_gain
+                    );
                 }
             }
             node_names.push(name);
@@ -902,54 +923,51 @@ pub fn peq_format_pipewire(comment: &str, peq: &Peq) -> String {
         all_node_names.push(node_names);
     }
 
-    writeln!(out, "        ]").unwrap();
+    let _ = writeln!(out, "        ]");
 
     // Links
-    writeln!(out, "        links = [").unwrap();
+    let _ = writeln!(out, "        links = [");
     for nodes in &all_node_names {
         for pair in nodes.windows(2) {
-            writeln!(
+            let _ = writeln!(
                 out,
                 "          {{ output = \"{}:Out\"  input = \"{}:In\" }}",
                 pair[0], pair[1]
-            )
-            .unwrap();
+            );
         }
     }
-    writeln!(out, "        ]").unwrap();
+    let _ = writeln!(out, "        ]");
 
     // Inputs/outputs
-    writeln!(out, "        inputs  = [").unwrap();
+    let _ = writeln!(out, "        inputs  = [");
     for nodes in &all_node_names {
         if let Some(first) = nodes.first() {
-            writeln!(out, "          {{ node = \"{first}\"  port = \"In\" }}").unwrap();
+            let _ = writeln!(out, "          {{ node = \"{first}\"  port = \"In\" }}");
         }
     }
-    writeln!(out, "        ]").unwrap();
-    writeln!(out, "        outputs = [").unwrap();
+    let _ = writeln!(out, "        ]");
+    let _ = writeln!(out, "        outputs = [");
     for nodes in &all_node_names {
         if let Some(last) = nodes.last() {
-            writeln!(out, "          {{ node = \"{last}\"  port = \"Out\" }}").unwrap();
+            let _ = writeln!(out, "          {{ node = \"{last}\"  port = \"Out\" }}");
         }
     }
-    writeln!(out, "        ]").unwrap();
+    let _ = writeln!(out, "        ]");
 
-    writeln!(out, "      }}").unwrap();
-    writeln!(
+    let _ = writeln!(out, "      }}");
+    let _ = writeln!(
         out,
         "      capture.props = {{ media.class = Audio/Sink  node.name = \"sotf_eq\" }}"
-    )
-    .unwrap();
-    writeln!(
+    );
+    let _ = writeln!(
         out,
         "      playback.props = {{ node.name = \"sotf_eq_out\" }}"
-    )
-    .unwrap();
-    writeln!(out, "      audio.channels = 2").unwrap();
-    writeln!(out, "      audio.position = [ \"FL\", \"FR\" ]").unwrap();
-    writeln!(out, "    }}").unwrap();
-    writeln!(out, "  }}").unwrap();
-    writeln!(out, "]").unwrap();
+    );
+    let _ = writeln!(out, "      audio.channels = 2");
+    let _ = writeln!(out, "      audio.position = [ \"FL\", \"FR\" ]");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "  }}");
+    let _ = writeln!(out, "]");
 
     out
 }
@@ -976,56 +994,56 @@ pub fn peq_format_camilladsp(comment: &str, peq: &Peq, sample_rate: u32) -> Stri
 
     let preamp = peq_preamp_gain(peq);
     let mut out = String::new();
-    writeln!(out, "# {comment}").unwrap();
-    writeln!(out, "# CamillaDSP configuration").unwrap();
-    writeln!(out).unwrap();
+    let _ = writeln!(out, "# {comment}");
+    let _ = writeln!(out, "# CamillaDSP configuration");
+    let _ = writeln!(out);
 
     // Devices
-    writeln!(out, "devices:").unwrap();
-    writeln!(out, "  samplerate: {sample_rate}").unwrap();
-    writeln!(out, "  chunksize: 1024").unwrap();
-    writeln!(out, "  capture:").unwrap();
-    writeln!(out, "    type: Stdin").unwrap();
-    writeln!(out, "    channels: 2").unwrap();
-    writeln!(out, "    format: S32LE").unwrap();
-    writeln!(out, "  playback:").unwrap();
-    writeln!(out, "    type: Stdout").unwrap();
-    writeln!(out, "    channels: 2").unwrap();
-    writeln!(out, "    format: S32LE").unwrap();
-    writeln!(out).unwrap();
+    let _ = writeln!(out, "devices:");
+    let _ = writeln!(out, "  samplerate: {sample_rate}");
+    let _ = writeln!(out, "  chunksize: 1024");
+    let _ = writeln!(out, "  capture:");
+    let _ = writeln!(out, "    type: Stdin");
+    let _ = writeln!(out, "    channels: 2");
+    let _ = writeln!(out, "    format: S32LE");
+    let _ = writeln!(out, "  playback:");
+    let _ = writeln!(out, "    type: Stdout");
+    let _ = writeln!(out, "    channels: 2");
+    let _ = writeln!(out, "    format: S32LE");
+    let _ = writeln!(out);
 
     // Filters
-    writeln!(out, "filters:").unwrap();
+    let _ = writeln!(out, "filters:");
     if preamp.abs() > 0.01 {
-        writeln!(out, "  preamp:").unwrap();
-        writeln!(out, "    type: Gain").unwrap();
-        writeln!(out, "    parameters:").unwrap();
-        writeln!(out, "      gain: {preamp:.2}").unwrap();
+        let _ = writeln!(out, "  preamp:");
+        let _ = writeln!(out, "    type: Gain");
+        let _ = writeln!(out, "    parameters:");
+        let _ = writeln!(out, "      gain: {preamp:.2}");
     }
     for (i, (_, iir)) in peq.iter().enumerate() {
         let ft = cdsp_type(iir.filter_type);
-        writeln!(out, "  eq_{i}:").unwrap();
-        writeln!(out, "    type: Biquad").unwrap();
-        writeln!(out, "    parameters:").unwrap();
-        writeln!(out, "      type: {ft}").unwrap();
-        writeln!(out, "      freq: {:.1}", iir.freq).unwrap();
-        writeln!(out, "      q: {:.4}", iir.q).unwrap();
+        let _ = writeln!(out, "  eq_{i}:");
+        let _ = writeln!(out, "    type: Biquad");
+        let _ = writeln!(out, "    parameters:");
+        let _ = writeln!(out, "      type: {ft}");
+        let _ = writeln!(out, "      freq: {:.1}", iir.freq);
+        let _ = writeln!(out, "      q: {:.4}", iir.q);
         if iir.db_gain.abs() > 0.001 {
-            writeln!(out, "      gain: {:.2}", iir.db_gain).unwrap();
+            let _ = writeln!(out, "      gain: {:.2}", iir.db_gain);
         }
     }
-    writeln!(out).unwrap();
+    let _ = writeln!(out);
 
     // Pipeline
-    writeln!(out, "pipeline:").unwrap();
-    writeln!(out, "  - type: Filter").unwrap();
-    writeln!(out, "    channels: [0, 1]").unwrap();
-    writeln!(out, "    names:").unwrap();
+    let _ = writeln!(out, "pipeline:");
+    let _ = writeln!(out, "  - type: Filter");
+    let _ = writeln!(out, "    channels: [0, 1]");
+    let _ = writeln!(out, "    names:");
     if preamp.abs() > 0.01 {
-        writeln!(out, "      - preamp").unwrap();
+        let _ = writeln!(out, "      - preamp");
     }
     for i in 0..peq.len() {
-        writeln!(out, "      - eq_{i}").unwrap();
+        let _ = writeln!(out, "      - eq_{i}");
     }
 
     out
@@ -1045,21 +1063,21 @@ pub fn peq_format_wavelet(comment: &str, peq: &Peq, sample_rate: f64) -> String 
 
     let preamp = peq_preamp_gain(peq);
     let mut out = String::new();
-    writeln!(out, "# {comment}").unwrap();
-    writeln!(out, "# Wavelet GraphicEQ").unwrap();
+    let _ = writeln!(out, "# {comment}");
+    let _ = writeln!(out, "# Wavelet GraphicEQ");
 
-    write!(out, "GraphicEQ:").unwrap();
+    let _ = write!(out, "GraphicEQ:");
     for (i, &freq) in BANDS.iter().enumerate() {
         let mut db = preamp;
         for (_, bq) in peq {
             db += bq.log_result(freq);
         }
         if i > 0 {
-            write!(out, ";").unwrap();
+            let _ = write!(out, ";");
         }
-        write!(out, " {freq:.0} {db:.1}").unwrap();
+        let _ = write!(out, " {freq:.0} {db:.1}");
     }
-    writeln!(out).unwrap();
+    let _ = writeln!(out);
 
     // Suppress unused variable warning for sample_rate — kept for API consistency
     let _ = sample_rate;
@@ -1095,9 +1113,9 @@ pub fn peq_format_roon(comment: &str, peq: &Peq) -> String {
 
     for (i, (_, iir)) in peq.iter().enumerate().take(20) {
         if i > 0 {
-            writeln!(bands, ",").unwrap();
+            let _ = writeln!(bands, ",");
         }
-        write!(
+        let _ = write!(
             bands,
             r#"    {{
       "type": "{ft}",
@@ -1110,8 +1128,7 @@ pub fn peq_format_roon(comment: &str, peq: &Peq) -> String {
             freq = iir.freq,
             gain = iir.db_gain,
             q = iir.q,
-        )
-        .unwrap();
+        );
     }
 
     format!(

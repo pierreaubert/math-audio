@@ -181,7 +181,7 @@ impl ControlSmoother {
     }
 
     pub(crate) fn is_settled(&self) -> bool {
-        self.coeff == 0.0 || (self.current - self.target).abs() <= self.settle_tolerance()
+        self.current == self.target
     }
 }
 

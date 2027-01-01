@@ -9,6 +9,42 @@ use delaunator::EMPTY as NO_EDGE;
 #[cfg(test)]
 mod tests;
 
+/// Reusable clipping buffers to avoid intermediate per-cell heap allocations.
+struct ClipScratch {
+    raw: Vec<f64>,
+    work: Vec<f64>,
+    clipped: Vec<f64>,
+}
+
+impl ClipScratch {
+    fn new() -> Self {
+        Self {
+            raw: Vec::with_capacity(32),
+            work: Vec::with_capacity(36),
+            clipped: Vec::with_capacity(36),
+        }
+    }
+}
+
+/// Expand a degenerate equal bound `[val, val]` into a strictly ordered finite
+/// interval `(lo, hi)` with `lo < hi` across the entire IEEE 754 binary64 domain,
+/// including `|val| >= 2^53` and `val == f64::MAX`.
+fn expand_equal_bound(val: f64) -> (f64, f64) {
+    if val == f64::MAX {
+        let lo = (f64::MAX * (1.0 - 1e-9)).min(f64::MAX.next_down());
+        (lo, f64::MAX)
+    } else {
+        let ulp = val.next_up() - val;
+        let pad = (val.abs() * 1e-9).max(1.0).max(ulp);
+        let hi = (val + pad).min(f64::MAX);
+        if hi > val {
+            (val, hi)
+        } else {
+            (val.next_down(), val)
+        }
+    }
+}
+
 /// Voronoi diagram with D3-compatible API.
 ///
 /// **Encapsulation.** The internal buffers are `pub(crate)` rather than
@@ -69,12 +105,12 @@ impl<'a> Voronoi<'a> {
         }
 
         // Compute exterior cell rays for hull edges
-        if !delaunay.hull.is_empty() {
+        if let Some(&last_h) = delaunay.hull.last() {
             let hull = &delaunay.hull;
             // Hull rays follow the jittered hull cycle for collinear
             // input, so they must use the triangulation coordinates.
             let points = delaunay.triangulation_points();
-            let mut h = *hull.last().unwrap();
+            let mut h = last_h;
             let mut x1 = points[2 * h];
             let mut y1 = points[2 * h + 1];
             for &hi in hull.iter() {
@@ -162,10 +198,14 @@ impl<'a> Voronoi<'a> {
             std::mem::swap(&mut ymin, &mut ymax);
         }
         if xmin >= xmax {
-            xmax = xmin + 1.0;
+            let (lo, hi) = expand_equal_bound(xmin);
+            xmin = lo;
+            xmax = hi;
         }
         if ymin >= ymax {
-            ymax = ymin + 1.0;
+            let (lo, hi) = expand_equal_bound(ymin);
+            ymin = lo;
+            ymax = hi;
         }
         [xmin, ymin, xmax, ymax]
     }
@@ -215,30 +255,50 @@ impl<'a> Voronoi<'a> {
     /// Returns `None` (no panic) when `i` is out of bounds
     /// (`i >= delaunay.len()`).
     ///
-    /// **Epsilon scale assumptions.** Duplicate-vertex removal compares
-    /// coordinates with tolerance `eps = 1e-9 · max(width, height, 1.0)`,
-    /// i.e. relative to the clipping-box size for boxes at least 1 unit
-    /// across, with an absolute `1e-9` floor for smaller boxes. This assumes the geometry lives
-    /// within ~1e9 of the box scale: vertices closer than `eps` are
-    /// treated as identical, so boxes far below 1 unit still dedupe at
-    /// the `1e-9` floor, and coordinates vastly larger than the box may
-    /// dedupe more aggressively than expected.
+    /// **Epsilon scale.** Duplicate-vertex removal and edge-code tests use
+    /// `eps = 1e-9 · max(width, height)` (floored only by `f64::MIN_POSITIVE`),
+    /// so both sub-nanometer and large bounding boxes scale proportionally.
     pub fn cell_polygon(&self, i: usize) -> Option<Vec<(f64, f64)>> {
+        let mut out = Vec::new();
+        if self.cell_polygon_into(i, &mut out) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    /// Populate `out` with the clipped Voronoi cell polygon for site `i`.
+    ///
+    /// Clears `out` before writing. Returns `true` if the cell is non-degenerate
+    /// (`out.len() >= 3`), or `false` (leaving `out` empty) otherwise.
+    pub fn cell_polygon_into(&self, i: usize, out: &mut Vec<(f64, f64)>) -> bool {
+        let mut scratch = ClipScratch::new();
+        self.cell_polygon_with_scratch(i, &mut scratch, out)
+    }
+
+    fn cell_polygon_with_scratch(
+        &self,
+        i: usize,
+        scratch: &mut ClipScratch,
+        out: &mut Vec<(f64, f64)>,
+    ) -> bool {
+        out.clear();
         // Fully collinear sites have no circumcenters (they lie at
         // infinity perpendicular to the line); their cells are exact
         // bisector strips clipped to the bounds.
         if self.delaunay.collinear().len() == self.delaunay.len() && self.delaunay.len() >= 2 {
-            return self.strip_cell_polygon(i);
+            return self.strip_cell_polygon_into(i, out);
         }
-        let clipped = self.clip(i)?;
+        if !self.clip_into(i, scratch) {
+            return false;
+        }
+        let clipped = &scratch.clipped;
         if clipped.len() < 4 {
-            return None; // need at least 2 points (4 floats)
+            return false; // need at least 2 points (4 floats)
         }
 
         // Convert flat array to Vec<(f64, f64)>, removing duplicate closing point
-        let mut result = Vec::new();
         let n = clipped.len();
-        // Remove trailing duplicate of first point
         let eps = self.epsilon();
         let mut end = n;
         while end >= 4
@@ -247,81 +307,77 @@ impl<'a> Voronoi<'a> {
         {
             end -= 2;
         }
-        for i in (0..end).step_by(2) {
+        out.reserve(end / 2);
+        for idx in (0..end).step_by(2) {
             // Skip consecutive duplicates
-            if i >= 2
-                && (clipped[i] - clipped[i - 2]).abs() <= eps
-                && (clipped[i + 1] - clipped[i - 1]).abs() <= eps
+            if idx >= 2
+                && (clipped[idx] - clipped[idx - 2]).abs() <= eps
+                && (clipped[idx + 1] - clipped[idx - 1]).abs() <= eps
             {
                 continue;
             }
-            result.push((clipped[i], clipped[i + 1]));
+            out.push((clipped[idx], clipped[idx + 1]));
         }
-        if result.len() < 3 {
-            return None;
+        if out.len() < 3 {
+            out.clear();
+            return false;
         }
-        Some(result)
+        true
     }
 
     /// Exact cell for fully collinear sites: the perpendicular
     /// bisector strip between neighbouring sites along the line,
     /// clipped to the bounds rectangle. Coincident duplicates after
     /// the first own no cell, as in the generic path.
-    fn strip_cell_polygon(&self, i: usize) -> Option<Vec<(f64, f64)>> {
+    ///
+    /// Uses precomputed along-line site tables and fixed stack arrays so
+    /// every cell runs in O(1) time with zero intermediate heap allocations.
+    fn strip_cell_polygon_into(&self, i: usize, out: &mut Vec<(f64, f64)>) -> bool {
         let delaunay = self.delaunay;
-        if i >= delaunay.len() {
-            return None;
+        let Some(&pos) = delaunay.collinear_pos.get(i) else {
+            return false;
+        };
+        if pos == NO_EDGE {
+            return false;
         }
-        let (xi, yi) = delaunay.point(i);
-        if (0..i).any(|j| delaunay.point(j) == (xi, yi)) {
-            return None;
-        }
-        // Unique sites in along-line (lexicographic) order.
-        let mut unique: Vec<usize> = Vec::new();
-        for &j in delaunay.collinear() {
-            if unique
-                .last()
-                .is_none_or(|&last| delaunay.point(last) != delaunay.point(j))
-            {
-                unique.push(j);
-            }
-        }
-        let rect = vec![
+        let rect = [
             (self.xmin, self.ymin),
             (self.xmax, self.ymin),
             (self.xmax, self.ymax),
             (self.xmin, self.ymax),
         ];
-        if unique.len() < 2 {
-            return Some(rect);
+        if delaunay.collinear_unique.len() < 2 {
+            out.extend_from_slice(&rect);
+            return true;
         }
-        let (x0, y0) = delaunay.point(unique[0]);
-        let (x1, y1) = delaunay.point(*unique.last().unwrap());
-        let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
-        if len == 0.0 {
-            return Some(rect);
-        }
-        let (ux, uy) = ((x1 - x0) / len, (y1 - y0) / len);
-        let along = |j: usize| {
-            let (x, y) = delaunay.point(j);
-            (x - x0) * ux + (y - y0) * uy
+        let Some((x0, y0, ux, uy)) = delaunay.collinear_line else {
+            out.extend_from_slice(&rect);
+            return true;
         };
-        let m = unique.iter().position(|&j| j == i)?;
-        let s = along(i);
-        let lo = if m == 0 {
+        let Some(&s) = delaunay.collinear_s.get(pos) else {
+            return false;
+        };
+        let lo = if pos == 0 {
             f64::NEG_INFINITY
         } else {
-            0.5 * (along(unique[m - 1]) + s)
+            let prev_s = delaunay.collinear_s.get(pos - 1).copied().unwrap_or(s);
+            0.5 * (prev_s + s)
         };
-        let hi = if m + 1 == unique.len() {
+        let hi = if pos + 1 == delaunay.collinear_unique.len() {
             f64::INFINITY
         } else {
-            0.5 * (s + along(unique[m + 1]))
+            let next_s = delaunay.collinear_s.get(pos + 1).copied().unwrap_or(s);
+            0.5 * (s + next_s)
         };
-        // Sutherland-Hodgman clip of the bounds rectangle against
-        // lo <= s(p) <= hi, with s measured from the first site.
+
+        // Sutherland-Hodgman clip of the 4-vertex bounds rectangle against
+        // lo <= s(p) <= hi using stack buffers (at most 6 vertices).
         let s_of = |p: (f64, f64)| (p.0 - x0) * ux + (p.1 - y0) * uy;
-        let clip_half = |poly: Vec<(f64, f64)>, keep_above: bool, bound: f64| {
+        let clip_half = |src: &[(f64, f64)],
+                         dst: &mut [(f64, f64); 8],
+                         keep_above: bool,
+                         bound: f64|
+         -> usize {
             let inside = |p: (f64, f64)| {
                 if keep_above {
                     s_of(p) >= bound
@@ -329,79 +385,95 @@ impl<'a> Voronoi<'a> {
                     s_of(p) <= bound
                 }
             };
-            let mut out = Vec::new();
-            if poly.is_empty() {
-                return out;
-            }
-            let mut prev = *poly.last().unwrap();
-            for curr in poly {
+            let Some(&mut_prev) = src.last() else {
+                return 0;
+            };
+            let mut prev = mut_prev;
+            let mut len = 0usize;
+            for &curr in src {
                 if inside(curr) {
                     if !inside(prev) {
                         let t = (bound - s_of(prev)) / (s_of(curr) - s_of(prev));
-                        out.push((
-                            prev.0 + t * (curr.0 - prev.0),
-                            prev.1 + t * (curr.1 - prev.1),
-                        ));
+                        if let Some(slot) = dst.get_mut(len) {
+                            *slot = (
+                                prev.0 + t * (curr.0 - prev.0),
+                                prev.1 + t * (curr.1 - prev.1),
+                            );
+                            len += 1;
+                        }
                     }
-                    out.push(curr);
+                    if let Some(slot) = dst.get_mut(len) {
+                        *slot = curr;
+                        len += 1;
+                    }
                 } else if inside(prev) {
                     let t = (bound - s_of(prev)) / (s_of(curr) - s_of(prev));
-                    out.push((
-                        prev.0 + t * (curr.0 - prev.0),
-                        prev.1 + t * (curr.1 - prev.1),
-                    ));
+                    if let Some(slot) = dst.get_mut(len) {
+                        *slot = (
+                            prev.0 + t * (curr.0 - prev.0),
+                            prev.1 + t * (curr.1 - prev.1),
+                        );
+                        len += 1;
+                    }
                 }
                 prev = curr;
             }
-            out
+            len
         };
-        let clipped = clip_half(clip_half(rect, true, lo), false, hi);
-        // Inclusive half-plane bounds emit duplicate vertices when a
-        // bisector passes through a box corner (intersection at
-        // t == 0 or t == 1 next to the corner itself), and a bisector
-        // grazing one corner emits that corner three times. Apply the
-        // same epsilon deduplication as the generic cell path so
-        // degenerate results collapse to None below.
+
+        let mut buf1 = [(0.0, 0.0); 8];
+        let len1 = clip_half(&rect, &mut buf1, true, lo);
+        let mut buf2 = [(0.0, 0.0); 8];
+        let len2 = clip_half(buf1.get(..len1).unwrap_or(&[]), &mut buf2, false, hi);
+
         let eps = self.epsilon();
-        let mut poly: Vec<(f64, f64)> = Vec::new();
-        for p in clipped {
-            if poly.last().is_none_or(|last: &(f64, f64)| {
+        for &p in buf2.get(..len2).unwrap_or(&[]) {
+            if out.last().is_none_or(|last: &(f64, f64)| {
                 (p.0 - last.0).abs() > eps || (p.1 - last.1).abs() > eps
             }) {
-                poly.push(p);
+                out.push(p);
             }
         }
-        while poly.len() > 1 {
-            let first = poly[0];
-            let last = *poly.last().unwrap();
-            if (first.0 - last.0).abs() <= eps && (first.1 - last.1).abs() <= eps {
-                poly.pop();
+        while out.len() > 1 {
+            if let (Some(&first), Some(&last)) = (out.first(), out.last())
+                && (first.0 - last.0).abs() <= eps
+                && (first.1 - last.1).abs() <= eps
+            {
+                out.pop();
             } else {
                 break;
             }
         }
-        if poly.len() < 3 {
-            return None;
+        if out.len() < 3 {
+            out.clear();
+            return false;
         }
-        Some(poly)
+        true
     }
 
-    /// Iterate over all cell polygons.
+    /// Iterate over all cell polygons, reusing internal clipping scratch buffers
+    /// across all cells.
     pub fn cell_polygons(&self) -> Vec<(usize, Vec<(f64, f64)>)> {
-        (0..self.delaunay.len())
-            .filter_map(|i| self.cell_polygon(i).map(|poly| (i, poly)))
-            .collect()
+        let mut scratch = ClipScratch::new();
+        let mut result = Vec::with_capacity(self.delaunay.len());
+        for i in 0..self.delaunay.len() {
+            let mut poly = Vec::new();
+            if self.cell_polygon_with_scratch(i, &mut scratch, &mut poly) {
+                result.push((i, poly));
+            }
+        }
+        result
     }
 
     /// Test if point (x, y) is inside cell i.
     ///
-    /// Returns `false` (no panic) for out-of-bounds `i` or `NaN`
+    /// Returns `false` (no panic) for out-of-bounds `i` or non-finite (`NaN` / `±Infinity`)
     /// coordinates.
     pub fn contains(&self, i: usize, x: f64, y: f64) -> bool {
         if i >= self.delaunay.len() {
             return false;
         }
-        if x.is_nan() || y.is_nan() {
+        if !x.is_finite() || !y.is_finite() {
             return false;
         }
         self.delaunay.step(i, x, y) == i
@@ -411,24 +483,22 @@ impl<'a> Voronoi<'a> {
     // Internal: cell construction and clipping (direct port of D3)
     // ========================================================================
 
-    /// Construct the raw (unclipped) Voronoi cell for point i.
-    /// Returns flat coordinates [x0, y0, x1, y1, ...] or None.
-    /// Construct raw (unclipped) cell — exposed for debugging.
-    /// Returns `None` when `i` is out of bounds.
-    pub(crate) fn cell(&self, i: usize) -> Option<Vec<f64>> {
+    /// Construct raw (unclipped) cell into `out` — returns `false` when `i` is
+    /// out of bounds or coincident (`NO_EDGE`).
+    fn cell_into(&self, i: usize, out: &mut Vec<f64>) -> bool {
+        out.clear();
         if i >= self.delaunay.len() {
-            return None;
+            return false;
         }
         let e0 = self.delaunay.inedges[i];
         if e0 == NO_EDGE {
-            return None; // coincident point
+            return false; // coincident point
         }
-        let mut points = Vec::new();
         let mut e = e0;
         loop {
             let t = e / 3;
-            points.push(self.circumcenters[t * 2]);
-            points.push(self.circumcenters[t * 2 + 1]);
+            out.push(self.circumcenters[t * 2]);
+            out.push(self.circumcenters[t * 2 + 1]);
             e = if e % 3 == 2 { e - 2 } else { e + 1 };
             if self.delaunay.triangles[e] != i {
                 break; // bad triangulation
@@ -442,40 +512,61 @@ impl<'a> Voronoi<'a> {
                 break; // completed the loop
             }
         }
-        Some(points)
+        true
     }
 
-    /// Clip cell i to the bounding box.
-    fn clip(&self, i: usize) -> Option<Vec<f64>> {
+    /// Construct raw (unclipped) cell — exposed for debugging and tests.
+    /// Returns `None` when `i` is out of bounds.
+    #[cfg(test)]
+    pub(crate) fn cell(&self, i: usize) -> Option<Vec<f64>> {
+        let mut points = Vec::new();
+        if self.cell_into(i, &mut points) {
+            Some(points)
+        } else {
+            None
+        }
+    }
+
+    /// Clip cell `i` into `scratch.clipped`, returning `true` when non-empty.
+    fn clip_into(&self, i: usize, scratch: &mut ClipScratch) -> bool {
         // Degenerate: single point on hull
         if i == 0 && self.delaunay.hull.len() == 1 {
-            return Some(vec![
+            scratch.clipped.clear();
+            scratch.clipped.extend_from_slice(&[
                 self.xmax, self.ymin, self.xmax, self.ymax, self.xmin, self.ymax, self.xmin,
                 self.ymin,
             ]);
+            return true;
         }
-        let points = self.cell(i)?;
+        if !self.cell_into(i, &mut scratch.raw) {
+            return false;
+        }
         let v = i * 4;
         let has_vectors = self.vectors[v] != 0.0 || self.vectors[v + 1] != 0.0;
         if has_vectors {
-            self.clip_infinite(
+            self.clip_infinite_into(
                 i,
-                &points,
                 self.vectors[v],
                 self.vectors[v + 1],
                 self.vectors[v + 2],
                 self.vectors[v + 3],
+                scratch,
             )
         } else {
-            let clipped = self.clip_finite(i, &points);
-            self.simplify(clipped)
+            if !self.clip_finite_into(i, &scratch.raw, &mut scratch.clipped) {
+                return false;
+            }
+            self.simplify_in_place(&mut scratch.clipped)
         }
     }
 
-    /// Clip a finite cell (interior point, not on hull).
-    fn clip_finite(&self, i: usize, points: &[f64]) -> Option<Vec<f64>> {
+    /// Clip a finite cell (interior point, not on hull) into `out`.
+    fn clip_finite_into(&self, i: usize, points: &[f64], out: &mut Vec<f64>) -> bool {
+        out.clear();
         let n = points.len();
-        let mut p: Option<Vec<f64>> = None;
+        if n < 2 {
+            return false;
+        }
         let mut x1 = points[n - 2];
         let mut y1 = points[n - 1];
         let mut c1 = self.regioncode(x1, y1);
@@ -492,140 +583,137 @@ impl<'a> Voronoi<'a> {
 
             if c0 == 0 && c1 == 0 {
                 e1 = 0;
-                if let Some(ref mut pp) = p {
-                    pp.push(x1);
-                    pp.push(y1);
-                } else {
-                    p = Some(vec![x1, y1]);
-                }
+                out.push(x1);
+                out.push(y1);
+            } else if c0 == 0 {
+                let Some(s) = self.clip_segment(x0, y0, x1, y1, c0, c1) else {
+                    continue;
+                };
+                // s = [sx0, sy0, sx1, sy1], sx0=x0, sy0=y0 (unchanged)
+                let sx1 = s[2];
+                let sy1 = s[3];
+                e1 = self.edgecode(sx1, sy1);
+                out.push(sx1);
+                out.push(sy1);
             } else {
-                let seg;
-                if c0 == 0 {
-                    seg = self.clip_segment(x0, y0, x1, y1, c0, c1);
-                    if seg.is_none() {
-                        continue;
-                    }
-                    let s = seg.unwrap();
-                    // s = [sx0, sy0, sx1, sy1], sx0=x0, sy0=y0 (unchanged)
-                    let sx1 = s[2];
-                    let sy1 = s[3];
-                    e1 = self.edgecode(sx1, sy1);
-                    if let Some(ref mut pp) = p {
-                        pp.push(sx1);
-                        pp.push(sy1);
-                    } else {
-                        p = Some(vec![sx1, sy1]);
-                    }
-                } else {
-                    seg = self.clip_segment(x1, y1, x0, y0, c1, c0);
-                    if seg.is_none() {
-                        continue;
-                    }
-                    let s = seg.unwrap();
-                    let sx0 = s[2];
-                    let sy0 = s[3];
-                    let sx1 = s[0];
-                    let sy1 = s[1];
-                    e1 = self.edgecode(sx0, sy0);
-                    if e0 != 0 && e1 != 0 {
-                        {
-                            let len = p.as_ref().unwrap().len();
-                            self.edge(i, e0, e1, p.as_mut().unwrap(), len);
-                        }
-                    }
-                    if let Some(ref mut pp) = p {
-                        pp.push(sx0);
-                        pp.push(sy0);
-                    } else {
-                        p = Some(vec![sx0, sy0]);
-                    }
-                    e1 = self.edgecode(sx1, sy1);
-                    if let Some(ref mut pp) = p {
-                        pp.push(sx1);
-                        pp.push(sy1);
-                    } else {
-                        p = Some(vec![sx1, sy1]);
-                    }
+                let Some(s) = self.clip_segment(x1, y1, x0, y0, c1, c0) else {
+                    continue;
+                };
+                let sx0 = s[2];
+                let sy0 = s[3];
+                let sx1 = s[0];
+                let sy1 = s[1];
+                e1 = self.edgecode(sx0, sy0);
+                if e0 != 0 && e1 != 0 && !out.is_empty() {
+                    let len = out.len();
+                    self.edge(i, e0, e1, out, len);
                 }
+                out.push(sx0);
+                out.push(sy0);
+                e1 = self.edgecode(sx1, sy1);
+                out.push(sx1);
+                out.push(sy1);
             }
         }
 
-        if let Some(ref mut pp) = p {
+        if !out.is_empty() {
             let e0 = e1;
-            e1 = self.edgecode(pp[0], pp[1]);
+            e1 = self.edgecode(out[0], out[1]);
             if e0 != 0 && e1 != 0 {
-                let len = pp.len();
-                self.edge(i, e0, e1, pp, len);
+                let len = out.len();
+                self.edge(i, e0, e1, out, len);
             }
+            true
         } else if self.contains(
             i,
-            (self.xmin + self.xmax) / 2.0,
-            (self.ymin + self.ymax) / 2.0,
+            0.5 * self.xmin + 0.5 * self.xmax,
+            0.5 * self.ymin + 0.5 * self.ymax,
         ) {
-            return Some(vec![
+            out.extend_from_slice(&[
                 self.xmax, self.ymin, self.xmax, self.ymax, self.xmin, self.ymax, self.xmin,
                 self.ymin,
             ]);
+            true
+        } else {
+            false
         }
-
-        p
     }
 
-    /// Clip an infinite cell (hull point with exterior rays).
-    fn clip_infinite(
+    #[cfg(test)]
+    fn clip_finite(&self, i: usize, points: &[f64]) -> Option<Vec<f64>> {
+        let mut out = Vec::new();
+        if self.clip_finite_into(i, points, &mut out) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    /// Clip an infinite cell (hull point with exterior rays) into `scratch.clipped`.
+    fn clip_infinite_into(
         &self,
         i: usize,
-        points: &[f64],
         vx0: f64,
         vy0: f64,
         vxn: f64,
         vyn: f64,
-    ) -> Option<Vec<f64>> {
-        let mut p = points.to_vec();
-
-        // Project the incoming ray
-        if let Some([px, py]) = self.project(p[0], p[1], vx0, vy0) {
-            p.insert(0, py);
-            p.insert(0, px);
+        scratch: &mut ClipScratch,
+    ) -> bool {
+        let raw_len = scratch.raw.len();
+        if raw_len < 2 {
+            return false;
         }
+        scratch.work.clear();
+        scratch.work.reserve(raw_len + 4);
+
+        // Project the incoming ray first to avoid O(k) front-insert shifts.
+        if let Some([px, py]) = self.project(scratch.raw[0], scratch.raw[1], vx0, vy0) {
+            scratch.work.push(px);
+            scratch.work.push(py);
+        }
+        scratch.work.extend_from_slice(&scratch.raw);
 
         // Project the outgoing ray
-        let n = p.len();
-        if let Some([px, py]) = self.project(p[n - 2], p[n - 1], vxn, vyn) {
-            p.push(px);
-            p.push(py);
+        let n = scratch.work.len();
+        if let Some([px, py]) = self.project(scratch.work[n - 2], scratch.work[n - 1], vxn, vyn) {
+            scratch.work.push(px);
+            scratch.work.push(py);
         }
 
-        if let Some(mut clipped) = self.clip_finite(i, &p) {
+        if self.clip_finite_into(i, &scratch.work, &mut scratch.clipped) {
             // Walk corners
+            let clipped = &mut scratch.clipped;
             let n = clipped.len();
-            let mut c1 = self.edgecode(clipped[n - 2], clipped[n - 1]);
-            let mut j = 0;
-            while j < clipped.len() {
-                let c0 = c1;
-                c1 = self.edgecode(clipped[j], clipped[j + 1]);
-                if c0 != 0 && c1 != 0 {
-                    j = self.edge(i, c0, c1, &mut clipped, j);
-                    // edge may have inserted points, recheck
+            if n >= 2 {
+                let mut c1 = self.edgecode(clipped[n - 2], clipped[n - 1]);
+                let mut j = 0;
+                while j < clipped.len() {
+                    let c0 = c1;
+                    c1 = self.edgecode(clipped[j], clipped[j + 1]);
+                    if c0 != 0 && c1 != 0 {
+                        j = self.edge(i, c0, c1, clipped, j);
+                    }
+                    j += 2;
                 }
-                j += 2;
             }
-            let simplified = self.simplify(Some(clipped));
-            if simplified.as_ref().is_some_and(|s| s.len() >= 6) {
-                return simplified;
+            if self.simplify_in_place(&mut scratch.clipped) && scratch.clipped.len() >= 6 {
+                return true;
             }
         }
         if self.contains(
             i,
-            (self.xmin + self.xmax) / 2.0,
-            (self.ymin + self.ymax) / 2.0,
+            0.5 * self.xmin + 0.5 * self.xmax,
+            0.5 * self.ymin + 0.5 * self.ymax,
         ) {
-            Some(vec![
+            scratch.clipped.clear();
+            scratch.clipped.extend_from_slice(&[
                 self.xmin, self.ymin, self.xmax, self.ymin, self.xmax, self.ymax, self.xmin,
                 self.ymax,
-            ])
+            ]);
+            true
         } else {
-            None
+            scratch.clipped.clear();
+            false
         }
     }
 
@@ -814,12 +902,18 @@ impl<'a> Voronoi<'a> {
     }
 
     /// Characteristic length scale of the bounding box:
-    /// `max(width, height)` with a floor of `1.0` so sub-unit boxes
-    /// still get a usable absolute epsilon (see `epsilon`).
+    /// `max(width, height)` floored only by `f64::MIN_POSITIVE` so sub-nanometer
+    /// boxes retain proportional tolerances without collapsing valid cells.
     fn bbox_scale(&self) -> f64 {
-        let w = (self.xmax - self.xmin).abs();
-        let h = (self.ymax - self.ymin).abs();
-        w.max(h).max(1.0)
+        let half_w = (0.5 * self.xmax - 0.5 * self.xmin).abs();
+        let half_h = (0.5 * self.ymax - 0.5 * self.ymin).abs();
+        let max_half = half_w.max(half_h);
+        let scale = max_half * 2.0;
+        if scale.is_finite() {
+            scale.max(f64::MIN_POSITIVE)
+        } else {
+            f64::MAX
+        }
     }
 
     /// Geometric epsilon relative to the bounding box size:
@@ -864,14 +958,13 @@ impl<'a> Voronoi<'a> {
         code
     }
 
-    /// Remove collinear or duplicate points from the polygon.
+    /// Remove collinear or duplicate points from `p` in place.
     ///
     /// Tests collinearity relative to the local adjacent edge lengths
     /// (`|sin θ| <= 1e-8` with non-negative forward dot product), so small
     /// valid cells inside a large bounding box (or in sub-unit boxes) keep
     /// their genuine corners while near-collinear midpoints are removed.
-    fn simplify(&self, p: Option<Vec<f64>>) -> Option<Vec<f64>> {
-        let mut p = p?;
+    fn simplify_in_place(&self, p: &mut Vec<f64>) -> bool {
         if p.len() > 4 {
             let mut i = 0;
             while i < p.len() && p.len() > 4 {
@@ -881,12 +974,22 @@ impl<'a> Voronoi<'a> {
                 let dy1 = p[j + 1] - p[i + 1];
                 let dx2 = p[k] - p[j];
                 let dy2 = p[k + 1] - p[j + 1];
-                let cross = dx1 * dy2 - dy1 * dx2;
-                let dot = dx1 * dx2 + dy1 * dy2;
-                let len1_sq = dx1 * dx1 + dy1 * dy1;
-                let len2_sq = dx2 * dx2 + dy2 * dy2;
-                let is_degenerate = len1_sq == 0.0 || len2_sq == 0.0;
-                let is_collinear_forward = dot >= 0.0 && cross * cross <= 1e-16 * len1_sq * len2_sq;
+                let s1 = dx1.abs().max(dy1.abs());
+                let s2 = dx2.abs().max(dy2.abs());
+                let is_degenerate = s1 == 0.0 || s2 == 0.0;
+                let is_collinear_forward = if is_degenerate {
+                    false
+                } else {
+                    let ux1 = dx1 / s1;
+                    let uy1 = dy1 / s1;
+                    let ux2 = dx2 / s2;
+                    let uy2 = dy2 / s2;
+                    let cross = ux1 * uy2 - uy1 * ux2;
+                    let dot = ux1 * ux2 + uy1 * uy2;
+                    let len1_sq = ux1 * ux1 + uy1 * uy1;
+                    let len2_sq = ux2 * ux2 + uy2 * uy2;
+                    dot >= 0.0 && cross * cross <= 1e-16 * len1_sq * len2_sq
+                };
                 if is_degenerate || is_collinear_forward {
                     p.remove(j + 1);
                     p.remove(j);
@@ -898,9 +1001,19 @@ impl<'a> Voronoi<'a> {
                 }
             }
             if p.is_empty() {
-                return None;
+                return false;
             }
         }
-        Some(p)
+        !p.is_empty()
+    }
+
+    #[cfg(test)]
+    fn simplify(&self, p: Option<Vec<f64>>) -> Option<Vec<f64>> {
+        let mut p = p?;
+        if self.simplify_in_place(&mut p) {
+            Some(p)
+        } else {
+            None
+        }
     }
 }

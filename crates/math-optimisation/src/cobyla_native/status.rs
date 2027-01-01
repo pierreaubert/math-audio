@@ -202,16 +202,21 @@ where
                 *nfev += 1;
                 f = calcfc(x, &mut con[..m]);
 
-                // Compute resmax = max(0, -con[k] for k<m).
+                // Compute resmax = max(0, -con[k] for k<m), mapping NaN to +Inf.
                 resmax = 0.0;
                 let mut feasible = true;
                 for k in 0..m {
                     let v = -con[k];
-                    if v > resmax {
-                        resmax = v;
-                    }
-                    if v > 0.0 {
+                    if v.is_nan() {
+                        resmax = f64::INFINITY;
                         feasible = false;
+                    } else {
+                        if v > resmax {
+                            resmax = v;
+                        }
+                        if v > 0.0 {
+                            feasible = false;
+                        }
                     }
                 }
 

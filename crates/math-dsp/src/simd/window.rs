@@ -1,14 +1,13 @@
 /// SIMD-optimized windowed copy (for FFT input preparation)
 ///
-/// Computes: `dst[i] = src[i] * window[i]` for all `i`
+/// Computes: `dst[i] = src[i] * window[i]` for `i` in
+/// `0..dst.len().min(src.len()).min(window.len())`.
 #[inline]
 pub fn window_mul_simd(dst: &mut [f32], src: &[f32], window: &[f32]) {
-    assert_eq!(src.len(), dst.len(), "src length must match dst length");
-    assert_eq!(
-        window.len(),
-        dst.len(),
-        "window length must match dst length"
-    );
+    let len = dst.len().min(src.len()).min(window.len());
+    let dst = &mut dst[..len];
+    let src = &src[..len];
+    let window = &window[..len];
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
@@ -16,8 +15,6 @@ pub fn window_mul_simd(dst: &mut [f32], src: &[f32], window: &[f32]) {
         unsafe { window_mul_avx2(dst, src, window) };
         return;
     }
-
-    let len = dst.len();
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {

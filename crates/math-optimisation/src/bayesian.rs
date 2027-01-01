@@ -74,7 +74,10 @@ where
     let mut samples = initial_design(&config, initial_samples);
     let mut xs_norm = Vec::with_capacity(config.maxeval);
     let mut ys = Vec::with_capacity(config.maxeval);
-    let mut best_x = Array1::zeros(n);
+    let mut best_x = samples
+        .first()
+        .cloned()
+        .unwrap_or_else(|| Array1::from_iter(config.bounds.iter().map(|&(lo, _)| lo)));
     let mut best_y = f64::INFINITY;
 
     evaluate_and_store(
@@ -88,34 +91,56 @@ where
     );
 
     let mut nit = 0usize;
+    let mut halton_offset = initial_samples;
     let mut final_std = f64::INFINITY;
     let mut message = String::from("evaluation budget reached");
     let mut success = false;
 
     while ys.len() < config.maxeval {
-        let gp = fit_gp(&xs_norm, &ys, &lengthscales, fixed_lengthscales, &config)?;
-        let candidates = candidate_pool(&config, candidate_pool_size, &xs_norm, &mut rng);
+        let candidates = candidate_pool(
+            &config,
+            candidate_pool_size,
+            &xs_norm,
+            halton_offset,
+            &mut rng,
+        );
+        halton_offset = halton_offset.saturating_add(candidate_pool_size / 2);
         if candidates.is_empty() {
             message = String::from("candidate pool exhausted");
             break;
         }
-        final_std = max_posterior_std(&gp, &candidates, &config.bounds, &config.parallel);
-
-        if config.posterior_std_threshold > 0.0
-            && final_std <= config.posterior_std_threshold
-            && ys.len() >= initial_samples
-        {
-            success = true;
-            message = format!(
-                "posterior std {:.3e} below threshold {:.3e}",
-                final_std, config.posterior_std_threshold
-            );
-            break;
-        }
-
         let remaining = config.maxeval - ys.len();
         let q = batch_size.min(remaining);
-        let mut selected = select_batch(&gp, &candidates, best_y, q, &config, &mut rng);
+
+        let mut selected = if let Some(clean_ys) = sanitize_targets(&ys) {
+            let gp = fit_gp(
+                &xs_norm,
+                &clean_ys,
+                &lengthscales,
+                fixed_lengthscales,
+                &config,
+            )?;
+            final_std = max_posterior_std(&gp, &candidates, &config.bounds, &config.parallel);
+
+            if config.posterior_std_threshold > 0.0
+                && final_std <= config.posterior_std_threshold
+                && ys.len() >= initial_samples
+            {
+                success = true;
+                message = format!(
+                    "posterior std {:.3e} below threshold {:.3e}",
+                    final_std, config.posterior_std_threshold
+                );
+                break;
+            }
+
+            select_batch(&gp, &candidates, best_y, q, &config, &mut rng)
+        } else {
+            // All observations so far were non-finite: probe bounded candidates directly.
+            final_std = f64::INFINITY;
+            candidates.into_iter().take(q).collect()
+        };
+
         evaluate_and_store(
             f,
             &mut selected,
@@ -217,9 +242,10 @@ where
     let mut initial = initial_design(&config, initial_samples);
     let mut xs_norm = Vec::with_capacity(config.maxeval);
     let mut values = Vec::with_capacity(config.maxeval);
-    evaluate_multi_and_store(f, &mut initial, &config, &mut xs_norm, &mut values, &stop);
+    evaluate_multi_and_store(f, &mut initial, &config, &mut xs_norm, &mut values, &stop)?;
 
     let mut nit = 0usize;
+    let mut halton_offset = initial_samples;
     'optimization: while values.len() < config.maxeval && !stop.requested() {
         let m = values.first().map(|v| v.len()).unwrap_or(0);
         if m == 0 {
@@ -228,12 +254,29 @@ where
             });
         }
 
+        let candidates = candidate_pool(
+            &config,
+            candidate_pool_size,
+            &xs_norm,
+            halton_offset,
+            &mut rng,
+        );
+        halton_offset = halton_offset.saturating_add(candidate_pool_size / 2);
+        if candidates.is_empty() {
+            break;
+        }
+
         let mut gps = Vec::with_capacity(m);
+        let mut all_objectives_fittable = true;
         for j in 0..m {
             let yj = values.iter().map(|v| v[j]).collect::<Vec<_>>();
+            let Some(clean_yj) = sanitize_targets(&yj) else {
+                all_objectives_fittable = false;
+                break;
+            };
             let Some(gp) = bayes_opt_config::fit_gp_with_stop(
                 &xs_norm,
-                &yj,
+                &clean_yj,
                 &lengthscales,
                 fixed_lengthscales,
                 &config,
@@ -248,31 +291,31 @@ where
             break;
         }
 
-        let candidates = candidate_pool(&config, candidate_pool_size, &xs_norm, &mut rng);
-        if candidates.is_empty() {
-            break;
-        }
-        let current_front = pareto_values(&values);
-        let reference = reference_point(&values);
         let remaining = config.maxeval - values.len();
         let q = batch_size.min(remaining);
-        let mut selected = select_ehvi_batch(
-            &gps,
-            &candidates,
-            select::EhviFront {
-                values: &current_front,
-                reference: &reference,
-            },
-            q,
-            &config,
-            &mut rng,
-            &stop,
-        );
+        let mut selected = if all_objectives_fittable {
+            let current_front = pareto_values(&values);
+            let reference = reference_point(&values);
+            select_ehvi_batch(
+                &gps,
+                &candidates,
+                select::EhviFront {
+                    values: &current_front,
+                    reference: &reference,
+                },
+                q,
+                &config,
+                &mut rng,
+                &stop,
+            )
+        } else {
+            candidates.into_iter().take(q).collect()
+        };
         if stop.requested() {
             break;
         }
         let expected = values.len() + selected.len();
-        evaluate_multi_and_store(f, &mut selected, &config, &mut xs_norm, &mut values, &stop);
+        evaluate_multi_and_store(f, &mut selected, &config, &mut xs_norm, &mut values, &stop)?;
         if values.len() != expected {
             break;
         }

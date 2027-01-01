@@ -8,6 +8,8 @@ mod misc;
 mod tests;
 
 use misc::NO_EDGE;
+use misc::finite_bbox;
+use misc::is_closer;
 use misc::is_collinear;
 use misc::jitter_unit;
 
@@ -54,6 +56,18 @@ pub struct Delaunay {
     pub(crate) hull_index: Vec<usize>,
     /// Collinear point indices (sorted), or empty.
     pub(crate) collinear: Vec<usize>,
+    /// Deduplicated canonical site indices in along-line order (empty if not collinear).
+    pub(crate) collinear_unique: Vec<usize>,
+    /// Maps each site index to its position in `collinear_unique`, or `NO_EDGE` for
+    /// secondary coincident duplicates (empty if not collinear).
+    pub(crate) collinear_pos: Vec<usize>,
+    /// Maps each site index to its canonical (lowest-index) site sharing the same
+    /// coordinates when collinear (empty if not collinear).
+    pub(crate) collinear_canon: Vec<usize>,
+    /// Along-line origin and unit direction `(x0, y0, ux, uy)` for collinear sets with >= 2 unique sites.
+    pub(crate) collinear_line: Option<(f64, f64, f64, f64)>,
+    /// Precomputed scalar coordinate along `collinear_line` for each entry in `collinear_unique`.
+    pub(crate) collinear_s: Vec<f64>,
     /// Jittered coordinates the triangulation was actually built from
     /// when the input was collinear. Circumcenters must be computed
     /// from these (as in d3-delaunay, whose stored points are the
@@ -110,18 +124,41 @@ impl Delaunay {
             .map(|c| if c.is_finite() { c } else { 0.0 })
             .collect();
         let n = points.len() / 2;
-        let del_points: Vec<Point> = (0..n)
-            .map(|i| Point {
-                x: points[i * 2],
-                y: points[i * 2 + 1],
-            })
-            .collect();
+        // Scale extreme coordinate ranges into [0, 1]^2 before calling `delaunator`,
+        // which internally squares coordinate deltas (`dx*dx + dy*dy`). Positive
+        // uniform scaling + translation is an exact Delaunay-preserving similarity
+        // transform, so topology (`triangles`, `halfedges`, `hull`) is identical.
+        let extreme_norm = finite_bbox(&points).and_then(|[xmin, ymin, xmax, ymax]| {
+            let half_extent = (0.5 * xmax - 0.5 * xmin).max(0.5 * ymax - 0.5 * ymin);
+            if half_extent > 1e100 || (half_extent > 0.0 && half_extent < 1e-100) {
+                Some((0.5 * xmin, 0.5 * ymin, half_extent))
+            } else {
+                None
+            }
+        });
+        let pairs = points.as_chunks::<2>().0;
+        let del_points: Vec<Point> = if let Some((hxmin, hymin, half_extent)) = extreme_norm {
+            pairs
+                .iter()
+                .map(|&[x, y]| Point {
+                    x: (0.5 * x - hxmin) / half_extent,
+                    y: (0.5 * y - hymin) / half_extent,
+                })
+                .collect()
+        } else {
+            pairs.iter().map(|&[x, y]| Point { x, y }).collect()
+        };
 
         let tri = triangulate(&del_points);
 
         let mut inedges = vec![NO_EDGE; n];
         let mut hull_index = vec![NO_EDGE; n];
         let mut collinear_vec = Vec::new();
+        let mut collinear_unique = Vec::new();
+        let mut collinear_pos = Vec::new();
+        let mut collinear_canon = Vec::new();
+        let mut collinear_line = None;
+        let mut collinear_s = Vec::new();
         let mut jittered_points: Option<Vec<f64>> = None;
 
         let mut triangles = tri.triangles.clone();
@@ -141,26 +178,79 @@ impl Delaunay {
             });
             collinear_vec = col;
 
-            // Jitter and re-triangulate
-            let e = collinear_vec[0];
-            let f = collinear_vec[collinear_vec.len() - 1];
-            let r = 1e-8
-                * ((points[2 * f + 1] - points[2 * e + 1]).powi(2)
-                    + (points[2 * f] - points[2 * e]).powi(2))
-                .sqrt();
-
-            let jittered: Vec<Point> = (0..n)
-                .map(|i| {
-                    let x = points[2 * i];
-                    let y = points[2 * i + 1];
-                    Point {
-                        x: x + jitter_unit(i, x, y, 0x9e37_79b9_7f4a_7c15) * r,
-                        y: y + jitter_unit(i, x, y, 0xbf58_476d_1ce4_e5b9) * r,
+            // Precompute deduplicated along-line topology for O(1) neighbors/step/strip
+            // and O(log n) point location.
+            let get_xy = |idx: usize| pairs.get(idx).copied().unwrap_or([0.0, 0.0]);
+            collinear_unique.reserve(n);
+            collinear_pos.resize(n, NO_EDGE);
+            collinear_canon.resize(n, NO_EDGE);
+            let mut current_canon = NO_EDGE;
+            for &c in &collinear_vec {
+                let is_new = collinear_unique
+                    .last()
+                    .is_none_or(|&last| get_xy(last) != get_xy(c));
+                if is_new {
+                    let pos = collinear_unique.len();
+                    collinear_unique.push(c);
+                    if let Some(slot) = collinear_pos.get_mut(c) {
+                        *slot = pos;
                     }
+                    current_canon = c;
+                }
+                if let Some(slot) = collinear_canon.get_mut(c) {
+                    *slot = current_canon;
+                }
+            }
+            if let (Some(&first), Some(&last)) = (collinear_unique.first(), collinear_unique.last())
+                && collinear_unique.len() >= 2
+            {
+                let [x0, y0] = get_xy(first);
+                let [x1, y1] = get_xy(last);
+                let half_dx = 0.5 * x1 - 0.5 * x0;
+                let half_dy = 0.5 * y1 - 0.5 * y0;
+                let half_len = half_dx.hypot(half_dy);
+                if half_len > 0.0 && half_len.is_finite() {
+                    let ux = half_dx / half_len;
+                    let uy = half_dy / half_len;
+                    collinear_line = Some((x0, y0, ux, uy));
+                    collinear_s = collinear_unique
+                        .iter()
+                        .map(|&j| {
+                            let [px, py] = get_xy(j);
+                            (px - x0) * ux + (py - y0) * uy
+                        })
+                        .collect();
+                }
+            }
+
+            // Jitter and re-triangulate (overflow-free hypot radius)
+            let [ex, ey] = collinear_vec.first().copied().map_or([0.0, 0.0], get_xy);
+            let [fx, fy] = collinear_vec.last().copied().map_or([0.0, 0.0], get_xy);
+            let half_dx = 0.5 * fx - 0.5 * ex;
+            let half_dy = 0.5 * fy - 0.5 * ey;
+            let r = 2e-8 * half_dx.hypot(half_dy);
+
+            let jittered: Vec<Point> = pairs
+                .iter()
+                .enumerate()
+                .map(|(i, &[x, y])| Point {
+                    x: x + jitter_unit(i, x, y, 0x9e37_79b9_7f4a_7c15) * r,
+                    y: y + jitter_unit(i, x, y, 0xbf58_476d_1ce4_e5b9) * r,
                 })
                 .collect();
 
-            let tri2 = triangulate(&jittered);
+            let tri2 = if let Some((hxmin, hymin, half_extent)) = extreme_norm {
+                let scaled_jittered: Vec<Point> = jittered
+                    .iter()
+                    .map(|p| Point {
+                        x: (0.5 * p.x - hxmin) / half_extent,
+                        y: (0.5 * p.y - hymin) / half_extent,
+                    })
+                    .collect();
+                triangulate(&scaled_jittered)
+            } else {
+                triangulate(&jittered)
+            };
             triangles = tri2.triangles;
             halfedges = tri2.halfedges;
             hull = tri2.hull;
@@ -202,6 +292,11 @@ impl Delaunay {
             inedges,
             hull_index,
             collinear: collinear_vec,
+            collinear_unique,
+            collinear_pos,
+            collinear_canon,
+            collinear_line,
+            collinear_s,
             jittered_points,
         }
     }
@@ -272,23 +367,17 @@ impl Delaunay {
             return result;
         }
         if !self.collinear.is_empty() {
-            // Deduplicate coincident sites along the line, keeping the first
-            // index at each distinct coordinate (matching strip_cell_polygon).
-            let mut unique: Vec<usize> = Vec::new();
-            for &c in &self.collinear {
-                if unique
-                    .last()
-                    .is_none_or(|&last| self.point(last) != self.point(c))
+            // O(1) lookup via precomputed deduplicated along-line topology.
+            if let Some(&pos) = self.collinear_pos.get(i)
+                && pos != NO_EDGE
+            {
+                if pos > 0
+                    && let Some(&prev) = self.collinear_unique.get(pos - 1)
                 {
-                    unique.push(c);
+                    result.push(prev);
                 }
-            }
-            if let Some(l) = unique.iter().position(|&c| c == i) {
-                if l > 0 {
-                    result.push(unique[l - 1]);
-                }
-                if l + 1 < unique.len() {
-                    result.push(unique[l + 1]);
+                if let Some(&next) = self.collinear_unique.get(pos + 1) {
+                    result.push(next);
                 }
             }
             return result;
@@ -312,7 +401,7 @@ impl Delaunay {
             if e == NO_EDGE {
                 if self.hull_index[i] != NO_EDGE {
                     let p = self.hull[(self.hull_index[i] + 1) % self.hull.len()];
-                    if !result.is_empty() && p != *result.last().unwrap() {
+                    if result.last().is_some_and(|&last| p != last) {
                         result.push(p);
                     }
                 }
@@ -333,15 +422,51 @@ impl Delaunay {
     /// queries outside the hull, or adversarial start vertices, are not a
     /// global nearest-neighbor guarantee.
     ///
-    /// Returns `delaunator::EMPTY` (no panic) when the query contains
-    /// `NaN`, when the triangulation is empty, or when `start` is out of
-    /// bounds (`start >= len()`).
+    /// Returns `delaunator::EMPTY` (no panic) when the query contains a
+    /// non-finite coordinate (`NaN` or `±Infinity`), when the triangulation
+    /// is empty, or when `start` is out of bounds (`start >= len()`).
     pub fn find(&self, x: f64, y: f64, start: usize) -> usize {
-        if x.is_nan() || y.is_nan() {
+        if !x.is_finite() || !y.is_finite() {
             return NO_EDGE;
         }
         if start >= self.len() {
             return NO_EDGE;
+        }
+        if !self.collinear.is_empty() {
+            // O(log n) binary search along precomputed collinear projection.
+            if self.collinear_unique.len() <= 1 {
+                return self.collinear_unique.first().copied().unwrap_or(NO_EDGE);
+            }
+            if let Some((x0, y0, ux, uy)) = self.collinear_line {
+                let sq = (x - x0) * ux + (y - y0) * uy;
+                if sq.is_finite() {
+                    let idx = self.collinear_s.partition_point(|&s| s < sq);
+                    if idx == 0 {
+                        return self.collinear_unique.first().copied().unwrap_or(NO_EDGE);
+                    }
+                    if idx >= self.collinear_unique.len() {
+                        return self.collinear_unique.last().copied().unwrap_or(NO_EDGE);
+                    }
+                    let (Some(&left), Some(&right)) = (
+                        self.collinear_unique.get(idx - 1),
+                        self.collinear_unique.get(idx),
+                    ) else {
+                        return NO_EDGE;
+                    };
+                    let (lx, ly) = self.point(left);
+                    let (rx, ry) = self.point(right);
+                    if is_closer(x, y, rx, ry, lx, ly) {
+                        return right;
+                    }
+                    if is_closer(x, y, lx, ly, rx, ry) {
+                        return left;
+                    }
+                    // Exact midpoint tie: match greedy-descent direction from `start`.
+                    let start_canon = self.collinear_canon.get(start).copied().unwrap_or(start);
+                    let start_pos = self.collinear_pos.get(start_canon).copied().unwrap_or(0);
+                    return if start_pos < idx { left } else { right };
+                }
+            }
         }
         let mut i = start;
         let i0 = i;
@@ -370,20 +495,32 @@ impl Delaunay {
             return NO_EDGE;
         }
         if !self.collinear.is_empty() {
-            // For collinear inputs, walk exact along-line unique neighbors rather
-            // than the jittered triangulation (which can reorder closely-spaced
-            // points and disconnect true neighbors).
-            let pi = self.point(i);
-            if let Some(canon) = (0..i).find(|&j| self.point(j) == pi) {
+            // O(1) exact along-line unique neighbor step with zero allocations.
+            let canon = self.collinear_canon.get(i).copied().unwrap_or(i);
+            if canon != i {
                 return canon;
             }
+            let Some(&pos) = self.collinear_pos.get(i) else {
+                return i;
+            };
+            if pos == NO_EDGE {
+                return i;
+            }
             let mut c = i;
-            let mut dc = (x - pi.0).powi(2) + (y - pi.1).powi(2);
-            for nb in self.neighbors(i) {
-                let p = self.point(nb);
-                let dt = (x - p.0).powi(2) + (y - p.1).powi(2);
-                if dt < dc {
-                    dc = dt;
+            let (mut cx, mut cy) = self.point(i);
+            if pos > 0
+                && let Some(&nb) = self.collinear_unique.get(pos - 1)
+            {
+                let (nx, ny) = self.point(nb);
+                if is_closer(x, y, nx, ny, cx, cy) {
+                    c = nb;
+                    cx = nx;
+                    cy = ny;
+                }
+            }
+            if let Some(&nb) = self.collinear_unique.get(pos + 1) {
+                let (nx, ny) = self.point(nb);
+                if is_closer(x, y, nx, ny, cx, cy) {
                     c = nb;
                 }
             }
@@ -393,7 +530,7 @@ impl Delaunay {
             return (i + 1) % self.len();
         }
         let mut c = i;
-        let mut dc = (x - self.points[i * 2]).powi(2) + (y - self.points[i * 2 + 1]).powi(2);
+        let (mut cx, mut cy) = (self.points[i * 2], self.points[i * 2 + 1]);
         let e0 = self.inedges[i];
         let mut e = e0;
         loop {
@@ -401,10 +538,11 @@ impl Delaunay {
             if t == NO_EDGE || t >= self.len() {
                 break;
             }
-            let dt = (x - self.points[t * 2]).powi(2) + (y - self.points[t * 2 + 1]).powi(2);
-            if dt < dc {
-                dc = dt;
+            let (tx, ty) = (self.points[t * 2], self.points[t * 2 + 1]);
+            if is_closer(x, y, tx, ty, cx, cy) {
                 c = t;
+                cx = tx;
+                cy = ty;
             }
             e = if e % 3 == 2 { e - 2 } else { e + 1 };
             if self.triangles[e] != i {
@@ -415,9 +553,8 @@ impl Delaunay {
                 if self.hull_index[i] != NO_EDGE {
                     let ep = self.hull[(self.hull_index[i] + 1) % self.hull.len()];
                     if ep != t {
-                        let dep = (x - self.points[ep * 2]).powi(2)
-                            + (y - self.points[ep * 2 + 1]).powi(2);
-                        if dep < dc {
+                        let (ex, ey) = (self.points[ep * 2], self.points[ep * 2 + 1]);
+                        if is_closer(x, y, ex, ey, cx, cy) {
                             return ep;
                         }
                     }
@@ -465,30 +602,55 @@ impl Delaunay {
             return (0.5 * (x1 + x2), 0.5 * (y1 + y2));
         }
         let (x3, y3) = (coords[i3 * 2], coords[i3 * 2 + 1]);
-        // Translated coordinates with vertex 1 at the origin (same trick
-        // `delaunator::circumradius2` uses for conditioning).
+        // Translated coordinates with vertex 1 at the origin, normalized by the
+        // maximum coordinate delta so extreme scales (e.g. 1e160 or 1e-160) never
+        // overflow or underflow intermediate squared lengths.
         let dx = x2 - x1;
         let dy = y2 - y1;
         let ex = x3 - x1;
         let ey = y3 - y1;
+        let fx = x3 - x2;
+        let fy = y3 - y2;
+        let scale = dx
+            .abs()
+            .max(dy.abs())
+            .max(ex.abs())
+            .max(ey.abs())
+            .max(fx.abs())
+            .max(fy.abs());
+        if scale == 0.0 || !scale.is_finite() {
+            return (
+                (x1 / 3.0) + (x2 / 3.0) + (x3 / 3.0),
+                (y1 / 3.0) + (y2 / 3.0) + (y3 / 3.0),
+            );
+        }
+        let dx = dx / scale;
+        let dy = dy / scale;
+        let ex = ex / scale;
+        let ey = ey / scale;
+        let fx = fx / scale;
+        let fy = fy / scale;
         let ab = (dx * ey - dy * ex) * 2.0;
         let bl = dx * dx + dy * dy;
         let cl = ex * ex + ey * ey;
-        let fx = x3 - x2;
-        let fy = y3 - y2;
         let dl = fx * fx + fy * fy;
         // Translation- and permutation-invariant scale: average squared edge length.
         let scale_sq = (bl + cl + dl) / 3.0;
-        let scale_sq = if scale_sq > 0.0 { scale_sq } else { 1.0 };
         // `ab` is twice the signed area. Only fall back to centroid when truly
         // degenerate near machine precision, so valid thin triangles (which pass
         // `is_collinear` at 1e-10) retain their exact circumcenter.
         let threshold = 1e-14 * scale_sq;
         if ab.abs() < threshold {
-            ((x1 + x2 + x3) / 3.0, (y1 + y2 + y3) / 3.0)
+            (
+                x1 + ((dx + ex) / 3.0) * scale,
+                y1 + ((dy + ey) / 3.0) * scale,
+            )
         } else {
             let d = 1.0 / ab;
-            (x1 + (ey * bl - dy * cl) * d, y1 + (dx * cl - ex * bl) * d)
+            (
+                x1 + ((ey * bl - dy * cl) * d) * scale,
+                y1 + ((dx * cl - ex * bl) * d) * scale,
+            )
         }
     }
 }

@@ -149,8 +149,10 @@ impl ToneStackModel {
             .validate(MAX_DEFECT_DELAY_SAMPLES)
             .map_err(|message| AnalogError::InvalidDefectConfig(message.to_string()))?;
         self.defects = defects;
-        if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+        if self.spec.is_some() {
+            for channel in &mut self.channels {
+                channel.defects.set_config(defects);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -248,6 +250,7 @@ impl AnalogProcessor for ToneStackModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {
             self.process_frame(frame, spec.channels);
         }

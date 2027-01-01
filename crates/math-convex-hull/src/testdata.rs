@@ -211,4 +211,25 @@ mod tests {
             assert!((dist - 3.0_f64.sqrt()).abs() < 1e-10);
         }
     }
+
+    #[test]
+    fn test_load_obj_vertices_roundtrip_and_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let obj_path = dir.path().join("sample.obj");
+        std::fs::write(
+            &obj_path,
+            "# comment line\n\nv 0.0 0.0 0.0\nv 1.0 0.0 0.0\nvn 0 0 1\nf 1//1 2//1 3//1\nv 0.0 1.0 0.0\n",
+        )
+        .expect("write obj");
+        let loaded = load_obj_vertices(&obj_path).expect("load obj vertices");
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[1], Vertex::new(1.0, 0.0, 0.0));
+
+        let empty_path = dir.path().join("empty.obj");
+        std::fs::write(&empty_path, "# only comments\n\n").expect("write empty obj");
+        assert!(matches!(
+            load_obj_vertices(&empty_path),
+            Err(ConvexHullError::InsufficientVertices)
+        ));
+    }
 }

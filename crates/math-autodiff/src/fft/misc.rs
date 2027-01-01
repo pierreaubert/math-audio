@@ -9,6 +9,58 @@ pub(super) const fn validate_fft_config(nfft: usize, channels: usize) {
     assert!(channels > 0, "FFT: channels must be greater than 0");
 }
 
+pub(super) fn try_validate_fft_config(nfft: usize, channels: usize) -> Result<(), AutodiffError> {
+    if nfft == 0 {
+        return Err(AutodiffError::Message(
+            "FFT: nfft must be greater than 0".to_string(),
+        ));
+    }
+    if channels == 0 {
+        return Err(AutodiffError::Message(
+            "FFT: channels must be greater than 0".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Time/frequency axis index in an FFT tensor shape (`0` for rank-1, `rank - 2` otherwise).
+#[inline]
+pub(super) const fn time_axis_for(shape: &[usize]) -> usize {
+    if shape.len() == 1 { 0 } else { shape.len() - 2 }
+}
+
+/// Pure-scalar reference for extracting real parts of `source` into `destination`.
+///
+/// Compiled unconditionally on all target architectures for Rule `MA-3` SIMD parity checks.
+///
+/// # Panics
+///
+/// Panics if `source.len() != destination.len()`.
+pub fn copy_real_parts_scalar<T: Copy>(source: &[Complex<T>], destination: &mut [T]) {
+    assert_eq!(source.len(), destination.len());
+    for (output, input) in destination.iter_mut().zip(source) {
+        *output = input.re;
+    }
+}
+
+/// Pure-scalar reference for storing real `source` scaled by `scale` into complex `destination`.
+///
+/// Compiled unconditionally on all target architectures for Rule `MA-3` SIMD parity checks.
+///
+/// # Panics
+///
+/// Panics if `source.len() != destination.len()`.
+pub fn store_real_as_complex_scalar<T: Scalar>(
+    source: &[T],
+    destination: &mut [Complex<T>],
+    scale: T,
+) {
+    assert_eq!(source.len(), destination.len());
+    for (output, &input) in destination.iter_mut().zip(source) {
+        *output = Complex::new(input * scale, T::zero());
+    }
+}
+
 /// Return whether a packed real-FFT bin has no negative-frequency partner.
 #[inline]
 pub(super) const fn is_packed_endpoint(nfft: usize, bin: usize) -> bool {
@@ -81,18 +133,6 @@ pub(super) fn shape_to_batch_time_channels(
             Ok((batch, time, channels))
         }
     }
-}
-
-/// Build an output shape where the time axis has been replaced by `n_bins`.
-pub(super) fn output_shape_for(input_shape: &[usize], n_bins: usize) -> Vec<usize> {
-    let mut output_shape = input_shape.to_vec();
-    if output_shape.len() == 1 {
-        output_shape[0] = n_bins;
-    } else {
-        let time_axis = output_shape.len() - 2;
-        output_shape[time_axis] = n_bins;
-    }
-    output_shape
 }
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]

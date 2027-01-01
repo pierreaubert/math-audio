@@ -11,8 +11,9 @@
 //! cancelling implicit solve. Original allpass histories are retained for state
 //! conversion on parameter changes and restoration of earlier serialized filters.
 
+use crate::denormals::ScopedFlushToZero;
 use crate::iir::biquad::{Biquad, BiquadFilterType};
-use crate::traits::{FilterFloat, lit};
+use crate::traits::{FilterFloat, lit, sanitize_gain_db, sanitize_rate_and_freq, sanitize_sample};
 use ndarray::Array1;
 use num_complex::Complex;
 
@@ -36,7 +37,7 @@ pub use misc::*;
 /// histories remain populated, and parameter updates map those histories to the
 /// new physical coordinates without resetting them. This preserves the implicit
 /// realization's stateful update convention, not a promise of click-free edits.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(bound = "")]
 pub struct WarpedBiquad<T: FilterFloat = f64> {
     /// Prototype biquad coefficients (designed at the warped center frequency)
@@ -95,6 +96,8 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         lambda: T,
     ) -> Self {
         let zero = T::zero();
+        let (srate, freq) = sanitize_rate_and_freq(srate, freq);
+        let db_gain = sanitize_gain_db(db_gain);
         let max_lambda: T = lit(0.9999);
         let lambda = if lambda.is_finite() {
             lambda.clamp(-max_lambda, max_lambda)
@@ -125,7 +128,7 @@ impl<T: FilterFloat> WarpedBiquad<T> {
             freq,
             srate,
             q: proto.q, // clamped/defaulted Q from Biquad::new
-            db_gain,
+            db_gain: proto.db_gain,
             ap_x1_s: zero,
             ap_x2_s: zero,
             s_y1: zero,
@@ -146,6 +149,8 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         db_gain: T,
         lambda: T,
     ) {
+        let (srate, freq) = sanitize_rate_and_freq(srate, freq);
+        let db_gain = sanitize_gain_db(db_gain);
         // Same stability guard as new(): |lambda| < 1 is required for
         // the warped allpass, non-finite maps to the unwarped filter.
         let max_lambda: T = lit(0.9999);
@@ -166,10 +171,13 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         {
             return;
         }
+        // Lazily reconstruct legacy allpass history from the old physical
+        // TDF-II coordinates before mutating filter parameters.
+        self.sync_history_from_physical();
+
         self.filter_type = filter_type;
         self.freq = freq;
         self.srate = srate;
-        self.db_gain = db_gain;
         self.lambda = lambda;
 
         let freq_warped = if lambda == T::zero() {
@@ -180,6 +188,7 @@ impl<T: FilterFloat> WarpedBiquad<T> {
 
         let proto = Biquad::new(filter_type, freq_warped, srate, q, db_gain);
         self.q = proto.q;
+        self.db_gain = proto.db_gain;
         let coeffs = proto.coefficients();
         self.a1 = coeffs.a1;
         self.a2 = coeffs.a2;
@@ -196,28 +205,43 @@ impl<T: FilterFloat> WarpedBiquad<T> {
         self.physical = Some(PhysicalState::from_history(self));
     }
 
-    /// Processes one sample while preserving the original allpass histories.
+    pub(super) fn reconstructed_history(&self) -> [T; 4] {
+        match &self.physical {
+            Some(phys) => phys.to_history(self.lambda),
+            None => [self.ap_x1_s, self.ap_x2_s, self.s_y1, self.s_y2],
+        }
+    }
+
+    fn sync_history_from_physical(&mut self) {
+        let [ap_x1_s, ap_x2_s, s_y1, s_y2] = self.reconstructed_history();
+        self.ap_x1_s = ap_x1_s;
+        self.ap_x2_s = ap_x2_s;
+        self.s_y1 = s_y1;
+        self.s_y2 = s_y2;
+    }
+
+    /// Processes one sample using the canonical two-state physical realization.
     #[inline]
     pub fn process(&mut self, x: T) -> T {
+        let x = sanitize_sample(x);
         if self.physical.is_none() {
             self.restore_physical();
         }
-        let y = self
-            .physical
-            .as_mut()
-            .expect("physical state initialized")
-            .process(x);
-        let xd1 = allpass_step(x, &mut self.ap_x1_s, self.lambda);
-        allpass_step(xd1, &mut self.ap_x2_s, self.lambda);
-        let yd1 = allpass_step(y, &mut self.s_y1, self.lambda);
-        allpass_step(yd1, &mut self.s_y2, self.lambda);
-        y
+        if let Some(physical) = self.physical.as_mut() {
+            physical.process(x)
+        } else {
+            x
+        }
     }
 
-    /// Processes a block with the same state convention as sample processing.
+    /// Processes a block with FTZ/DAZ enabled and register-hoisted state.
     pub fn process_block(&mut self, samples: &mut [T]) {
-        for sample in samples {
-            *sample = self.process(*sample);
+        let _ftz = ScopedFlushToZero::new();
+        if self.physical.is_none() {
+            self.restore_physical();
+        }
+        if let Some(physical) = self.physical.as_mut() {
+            physical.process_block(samples);
         }
     }
 
@@ -260,6 +284,56 @@ impl<T: FilterFloat> WarpedBiquad<T> {
     /// Returns the normalized prototype coefficients as `(a1, a2, b0, b1, b2)`.
     pub fn coefficients(&self) -> (T, T, T, T, T) {
         (self.a1, self.a2, self.b0, self.b1, self.b2)
+    }
+}
+
+impl<T: FilterFloat> serde::Serialize for WarpedBiquad<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        #[serde(bound = "")]
+        struct WarpedBiquadWire<'a, T: FilterFloat> {
+            a1: T,
+            a2: T,
+            b0: T,
+            b1: T,
+            b2: T,
+            lambda: T,
+            inv_denom: T,
+            one_minus_lam_sq: T,
+            filter_type: BiquadFilterType,
+            freq: T,
+            srate: T,
+            q: T,
+            db_gain: T,
+            ap_x1_s: T,
+            ap_x2_s: T,
+            s_y1: T,
+            s_y2: T,
+            physical: &'a Option<PhysicalState<T>>,
+        }
+
+        let [ap_x1_s, ap_x2_s, s_y1, s_y2] = self.reconstructed_history();
+        WarpedBiquadWire {
+            a1: self.a1,
+            a2: self.a2,
+            b0: self.b0,
+            b1: self.b1,
+            b2: self.b2,
+            lambda: self.lambda,
+            inv_denom: self.inv_denom,
+            one_minus_lam_sq: self.one_minus_lam_sq,
+            filter_type: self.filter_type,
+            freq: self.freq,
+            srate: self.srate,
+            q: self.q,
+            db_gain: self.db_gain,
+            ap_x1_s,
+            ap_x2_s,
+            s_y1,
+            s_y2,
+            physical: &self.physical,
+        }
+        .serialize(serializer)
     }
 }
 

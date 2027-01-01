@@ -292,14 +292,23 @@ where
                 maxeval: remaining - 1,
                 ..Default::default()
             };
-            if let Ok(report) = cobyla(&f_free, &model_cons, cfg) {
-                let full_x = lift_free_point(&report.x, &free_dims, &config.bounds);
-                archive.push(evaluate_point(f, constraints, &full_x, &config.bounds));
-            } else {
-                let x = random_point(&config.bounds, &mut rng);
-                archive.push(evaluate_point(f, constraints, &x, &config.bounds));
+            match cobyla(&f_free, &model_cons, cfg) {
+                Ok(report) => {
+                    nfev += report.nfev;
+                    if nfev < config.maxeval {
+                        let full_x = lift_free_point(&report.x, &free_dims, &config.bounds);
+                        archive.push(evaluate_point(f, constraints, &full_x, &config.bounds));
+                        nfev += 1;
+                    }
+                }
+                Err(_) => {
+                    if nfev < config.maxeval {
+                        let x = random_point(&config.bounds, &mut rng);
+                        archive.push(evaluate_point(f, constraints, &x, &config.bounds));
+                        nfev += 1;
+                    }
+                }
             }
-            nfev = config.maxeval;
             best = best_indices(&archive);
         } else {
             while nfev < config.maxeval {

@@ -61,11 +61,27 @@ pub enum FirError {
         n_taps: usize,
     },
 
-    /// Sample rate is invalid (must be > 0).
-    #[error("invalid sample rate: {sample_rate} Hz (must be > 0)")]
+    /// Sample rate is invalid (must be finite and > 0).
+    #[error("invalid sample rate: {sample_rate} Hz (must be finite and > 0)")]
     InvalidSampleRate {
         /// The invalid sample rate value.
         sample_rate: f64,
+    },
+
+    /// A custom FIR tap is non-finite (`NaN` or `±Infinity`).
+    #[error("non-finite FIR coefficient at index {index}: {value}")]
+    NonFiniteCoeff {
+        /// Zero-based tap index of the first non-finite coefficient.
+        index: usize,
+        /// The offending coefficient value.
+        value: f64,
+    },
+
+    /// Kaiser window beta parameter is non-finite or negative.
+    #[error("invalid Kaiser beta: {beta} (must be finite and >= 0)")]
+    InvalidKaiserBeta {
+        /// The offending beta value.
+        beta: f64,
     },
 
     /// Cutoff frequency is invalid (must be > 0 and < Nyquist).

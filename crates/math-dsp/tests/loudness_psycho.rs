@@ -561,3 +561,149 @@ fn gate2_psychoacoustics_boundaries() {
     assert_eq!(el, vec![0.25, 0.5]);
     assert_eq!(er, vec![1.0, 2.0]);
 }
+
+// ============================================================================
+// Spec 004 — T002: GAP-004-02, GAP-004-04, GAP-004-06 regressions
+// ============================================================================
+
+#[test]
+fn gap_004_02_true_peak_continuous_floor_and_non_finite_sanitization() {
+    use math_audio_dsp::true_peak::TruePeakDetector;
+
+    // Monotone, continuous dB floor at -120.0 dB (linear threshold 1e-6).
+    let amps = [1e-5_f32, 2e-6, 1e-6, 5e-7, 1e-9, 2e-12, 5e-13, 0.0];
+    let mut prev_db = f32::INFINITY;
+    for &amp in &amps {
+        let mut tp = TruePeakDetector::new();
+        let db = tp.process(amp);
+        let peak_db = tp.peak_db();
+        assert!(
+            db >= -120.0 && peak_db >= -120.0,
+            "amp={amp:e}: db={db}, peak_db={peak_db} must not drop below -120 dB"
+        );
+        assert!(
+            db <= prev_db + 1e-5,
+            "non-monotone dB jump at amp={amp:e}: prev_db={prev_db}, db={db}"
+        );
+        prev_db = db;
+    }
+
+    // Non-finite samples must be sanitized and never latch history or peak.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut tp = TruePeakDetector::new();
+        let lin_bad = tp.process_linear(bad);
+        assert!(
+            lin_bad.is_finite() && lin_bad == 0.0,
+            "bad={bad}: process_linear returned {lin_bad}"
+        );
+        let db_bad = tp.process(bad);
+        assert!(
+            db_bad.is_finite() && (db_bad - (-120.0)).abs() < 1e-5,
+            "bad={bad}: process returned {db_bad}"
+        );
+        let after = tp.process_linear(0.5);
+        assert!(
+            after.is_finite() && (0.5..1.0).contains(&after),
+            "bad={bad}: corrupted subsequent sample output {after}"
+        );
+        assert!(
+            tp.peak_linear().is_finite() && tp.peak_linear() < 1.0,
+            "bad={bad}: latched running peak to {}",
+            tp.peak_linear()
+        );
+        assert!(tp.peak_db().is_finite());
+    }
+}
+
+#[test]
+fn gap_004_02_ebur128_nan_consistency_across_gating_and_peaks() {
+    use math_audio_dsp::ebur128::EbuR128;
+
+    let sr = 48_000u32;
+    let mut meter = EbuR128::new(1, sr, Mode::I | Mode::SAMPLE_PEAK | Mode::TRUE_PEAK).unwrap();
+    let mut sig = gen_sine_interleaved(1, 1000.0, 0.5, sr, sr as usize);
+    meter.add_frames_f32(&sig).unwrap();
+    // Inject a single NaN sample mid-stream, followed by valid audio.
+    meter.add_frames_f32(&[f32::NAN]).unwrap();
+    sig.truncate(sr as usize);
+    meter.add_frames_f32(&sig).unwrap();
+
+    assert!(
+        meter.loudness_global().unwrap().is_nan(),
+        "loudness_global must surface NaN"
+    );
+    assert!(
+        meter.gating_block_count_and_energy().is_none(),
+        "gating_block_count_and_energy must return None when NaN-contaminated"
+    );
+    let above_abs = meter.gating_blocks_above_absolute_gate();
+    assert!(
+        above_abs.iter().any(|v| v.is_nan()),
+        "gating_blocks_above_absolute_gate must retain NaN sentinels"
+    );
+    assert!(
+        compute_album_gain_pooled(&[(0.5, above_abs)]).is_none(),
+        "compute_album_gain_pooled must reject NaN-contaminated block lists"
+    );
+    assert!(
+        meter.sample_peak(0).unwrap().is_nan(),
+        "sample_peak must propagate NaN contamination"
+    );
+    assert!(
+        meter.prev_sample_peak(0).unwrap().is_nan(),
+        "prev_sample_peak must propagate NaN contamination"
+    );
+    assert!(
+        meter.prev_true_peak(0).unwrap().is_nan(),
+        "prev_true_peak must propagate NaN contamination"
+    );
+}
+
+#[test]
+fn gap_004_04_iso226_and_ecma_non_finite_guards() {
+    use math_audio_dsp::psychoacoustics::{ecma_critical_bandwidth_hz, iso226_spl_for_phon};
+
+    assert!(
+        iso226_spl_for_phon(1000.0, f64::NAN).is_nan(),
+        "iso226_spl_for_phon(1000.0, NaN) must return NaN, not 0 phon"
+    );
+    assert!(
+        iso226_spl_for_phon(f64::NAN, 60.0).is_nan(),
+        "iso226_spl_for_phon(NaN, 60.0) must return NaN"
+    );
+    let bw_inf = ecma_critical_bandwidth_hz(f64::INFINITY);
+    assert!(
+        bw_inf.is_finite() && bw_inf > 0.0,
+        "ecma_critical_bandwidth_hz(+Inf) must be finite positive, got {bw_inf}"
+    );
+    let bw_nan = ecma_critical_bandwidth_hz(f64::NAN);
+    assert!(
+        bw_nan.is_finite() && bw_nan > 0.0,
+        "ecma_critical_bandwidth_hz(NaN) must be finite positive, got {bw_nan}"
+    );
+}
+
+#[test]
+fn gap_004_06_gammatone_compute_analytic_size_matched_fft_after_large_prepare() {
+    use math_audio_dsp::psychoacoustics::GammatoneBankState;
+
+    // Boundary impulse at the end of a 256-sample frame makes discrete Hilbert
+    // FFT length observable: 4096-point vs 524288-point FFT differs by ~3e-5.
+    let mut short = vec![0.0_f64; 256];
+    short[0] = 1.0;
+
+    let mut fresh = GammatoneBankState::new();
+    let expected: Vec<_> = fresh.compute_analytic(&short).to_vec();
+
+    let mut prepared = GammatoneBankState::new();
+    prepared.prepare(1 << 18); // 262_144 samples -> 524_288 max FFT capacity
+    let actual = prepared.compute_analytic(&short);
+
+    assert_eq!(actual.len(), expected.len());
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - e).norm() < 1e-12,
+            "sample {i}: prepared(262144) ran oversized FFT instead of size-matched 4096 FFT: got {a}, expected {e}"
+        );
+    }
+}

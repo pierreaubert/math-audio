@@ -59,7 +59,8 @@ pub enum AreaScalarisation {
 ///
 /// `loss(params, p)` is the per-point loss; `params` is passed through opaquely
 /// — the outer optimizer owns its meaning. Returns one scalar suitable for
-/// minimisation.
+/// minimisation, or `f64::INFINITY` if configuration validation fails.
+/// Prefer [`try_evaluate_area_loss`] to inspect typed [`super::AreaError`] values.
 pub fn evaluate_area_loss<F, const D: usize>(
     loss: &F,
     params: &[f64],
@@ -70,6 +71,5 @@ pub fn evaluate_area_loss<F, const D: usize>(
 where
     F: Fn(&[f64], [f64; D]) -> f64 + Sync,
 {
-    try_evaluate_area_loss(loss, params, prior, quadrature, scalarisation)
-        .unwrap_or_else(|e| panic!("evaluate_area_loss: {e}"))
+    try_evaluate_area_loss(loss, params, prior, quadrature, scalarisation).unwrap_or(f64::INFINITY)
 }

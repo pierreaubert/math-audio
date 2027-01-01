@@ -13,14 +13,21 @@
     reason = "format strings are clearer with explicit arguments in error messages"
 )]
 
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{Array3, Array4, ArrayD, Axis, IxDyn};
+use num_complex::Complex;
+use std::cell::RefCell;
 
 use crate::dual::Dual;
 use crate::error::AutodiffError;
-use crate::iir::response::BasisCache;
-use crate::iir::sos_filter::SosFilter;
-use crate::module::{DiffModule, Scalar, fconst, to_f64, validate_spectral_gradient_shape};
+use crate::iir::response::{
+    BasisCache, SosFrequencyBasis, SosVjpScratch, sos_coefficient_vjp_with_basis_into,
+    sos_frequency_response_into,
+};
+use crate::module::{
+    DiffModule, Scalar, ensure_buffer, fconst, to_f64, validate_spectral_gradient_shape,
+};
 use crate::tensor::DiffTensor;
+use crate::transfer::{TransferModule, ZContour};
 
 /// Minimum allowed quality factor.
 const Q_MIN: f64 = 0.1;
@@ -375,6 +382,17 @@ fn compute_peq_coeffs_with_grads<T: Scalar>(
     coeffs
 }
 
+#[derive(Debug, Clone)]
+struct PeqScratch<T> {
+    b: Array4<Complex<T>>,
+    a: Array4<Complex<T>>,
+    h: Array3<Complex<T>>,
+    b_resp: Array4<Complex<T>>,
+    a_resp: Array4<Complex<T>>,
+    dl_dh: Array3<Complex<T>>,
+    vjp: SosVjpScratch<T>,
+}
+
 /// Differentiable parametric equalizer: a cascade of peaking or shelving
 /// sections, each with learnable frequency, Q, and gain.
 #[derive(Debug, Clone)]
@@ -396,7 +414,7 @@ pub struct ParametricEq<T = f64> {
     pub param: ArrayD<T>,
     /// Accumulated parameter gradients, same shape as `param`.
     pub param_grad: ArrayD<T>,
-    inner: SosFilter<T>,
+    scratch: RefCell<PeqScratch<T>>,
 }
 
 impl<T: BasisCache> ParametricEq<T> {
@@ -434,26 +452,14 @@ impl<T: BasisCache> ParametricEq<T> {
                 "ParametricEq: sample rate must be positive and finite, got {fs}"
             )));
         }
+        if !alias_decay_db.is_finite() {
+            return Err(AutodiffError::Message(format!(
+                "ParametricEq: alias_decay_db must be finite, got {alias_decay_db}"
+            )));
+        }
 
         let param = ArrayD::zeros(IxDyn(&[n_sections, 3, n_channels]));
         let param_grad = ArrayD::zeros(IxDyn(&[n_sections, 3, n_channels]));
-        let mut inner =
-            SosFilter::<T>::new(nfft, n_sections, n_channels, n_channels, alias_decay_db)?;
-
-        // Initialize the cascade as identity: each diagonal section is b=[1,0,0],
-        // a=[1,0,0]; off-diagonal couplings are zero-response (b=[0,0,0],
-        // a=[1,0,0]).
-        inner.param.fill(T::zero());
-        for section in 0..n_sections {
-            for out_ch in 0..n_channels {
-                for in_ch in 0..n_channels {
-                    inner.param[[section, 3, out_ch, in_ch]] = T::one();
-                }
-            }
-            for ch in 0..n_channels {
-                inner.param[[section, 0, ch, ch]] = T::one();
-            }
-        }
 
         Ok(Self {
             nfft,
@@ -464,12 +470,26 @@ impl<T: BasisCache> ParametricEq<T> {
             alias_decay_db,
             param,
             param_grad,
-            inner,
+            scratch: RefCell::new(PeqScratch {
+                b: Array4::zeros((0, 0, 0, 0)),
+                a: Array4::zeros((0, 0, 0, 0)),
+                h: Array3::zeros((0, 0, 0)),
+                b_resp: Array4::zeros((0, 0, 0, 0)),
+                a_resp: Array4::zeros((0, 0, 0, 0)),
+                dl_dh: Array3::zeros((0, 0, 0)),
+                vjp: SosVjpScratch::new(),
+            }),
         })
     }
 
     fn n_bins(&self) -> usize {
         self.nfft / 2 + 1
+    }
+
+    fn gamma(&self) -> [T; 3] {
+        let gamma = fconst::<T>(10.0)
+            .powf(-self.alias_decay_db.abs() / (fconst::<T>(20.0) * fconst::<T>(self.nfft as f64)));
+        [T::one(), gamma, gamma * gamma]
     }
 
     fn validate_state(&self, context: &str) -> Result<(), AutodiffError> {
@@ -506,73 +526,45 @@ impl<T: BasisCache> ParametricEq<T> {
         Ok(())
     }
 
-    /// Fill an SOS coefficient tensor from raw parametric-EQ parameters.
-    ///
-    /// `sos_param` must have shape `(n_sections, 6, n_channels, n_channels)`.
-    /// Per-channel diagonal coefficients realize the peaking/shelving filters;
-    /// all off-diagonal couplings are set to a zero-response section
-    /// (`b = [0, 0, 0]`, `a = [1, 0, 0]`).
-    fn fill_sos_param(
-        sos_param: &mut ArrayD<T>,
-        peq_param: &ArrayD<T>,
-        fs: T,
-        band_type: PeqBandType,
-    ) {
-        let shape = peq_param.shape();
-        let n_sections = shape[0];
-        let n_channels = shape[2];
-
-        sos_param.fill(T::zero());
-        for section in 0..n_sections {
-            for out_ch in 0..n_channels {
-                for in_ch in 0..n_channels {
-                    sos_param[[section, 3, out_ch, in_ch]] = T::one();
-                }
-            }
+    fn fill_diag_coeffs(&self, b: &mut Array4<Complex<T>>, a: &mut Array4<Complex<T>>) {
+        if b.dim() != (self.n_sections, 3, self.n_channels, 1) {
+            *b = Array4::zeros((self.n_sections, 3, self.n_channels, 1));
         }
-
-        let half_fs = fs / fconst::<T>(2.0);
-        for section in 0..n_sections {
-            for ch in 0..n_channels {
-                let fc_raw = peq_param[[section, 0, ch]];
-                let q_raw = peq_param[[section, 1, ch]];
-                let gain_raw = peq_param[[section, 2, ch]];
+        if a.dim() != (self.n_sections, 3, self.n_channels, 1) {
+            *a = Array4::zeros((self.n_sections, 3, self.n_channels, 1));
+        }
+        let half_fs = self.fs / fconst::<T>(2.0);
+        for section in 0..self.n_sections {
+            for ch in 0..self.n_channels {
+                let fc_raw = self.param[[section, 0, ch]];
+                let q_raw = self.param[[section, 1, ch]];
+                let gain_raw = self.param[[section, 2, ch]];
                 let fc = raw_to_fc(fc_raw, half_fs);
                 let q = raw_to_q(q_raw);
                 let gain_db = raw_to_gain_db(gain_raw);
 
-                let (b, a) = compute_peq_coeffs(fc, q, gain_db, fs, band_type);
+                let (b_sec, a_sec) = compute_peq_coeffs(fc, q, gain_db, self.fs, self.band_type);
                 for tap in 0..3 {
-                    sos_param[[section, tap, ch, ch]] = b[tap];
-                    sos_param[[section, 3 + tap, ch, ch]] = a[tap];
+                    b[[section, tap, ch, 0]] = Complex::new(b_sec[tap], T::zero());
+                    a[[section, tap, ch, 0]] = Complex::new(a_sec[tap], T::zero());
                 }
             }
         }
-    }
-
-    /// Rebuild the inner SOS coefficients from the current raw parameters.
-    fn rebuild_inner(&mut self) {
-        Self::fill_sos_param(&mut self.inner.param, &self.param, self.fs, self.band_type);
-    }
-
-    /// Build a fresh inner SOS filter reflecting the current parameters.
-    ///
-    /// Used by the immutable `forward` pass.
-    fn build_fresh_inner(&self) -> Result<SosFilter<T>, AutodiffError> {
-        let mut inner = SosFilter::<T>::new(
-            self.nfft,
-            self.n_sections,
-            self.n_channels,
-            self.n_channels,
-            self.alias_decay_db,
-        )?;
-        Self::fill_sos_param(&mut inner.param, &self.param, self.fs, self.band_type);
-        Ok(inner)
     }
 }
 
 impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut out = DiffTensor::zeros(IxDyn(&[0]));
+        self.forward_into(input, &mut out)?;
+        Ok(out)
+    }
+
+    fn forward_into(
+        &self,
+        input: &DiffTensor<T>,
+        out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         self.validate_state("ParametricEq::forward")?;
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
@@ -597,8 +589,46 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
             )));
         }
 
-        let inner = self.build_fresh_inner()?;
-        inner.forward(input)
+        let gamma = self.gamma();
+        let basis = SosFrequencyBasis::new(self.nfft, &gamma);
+        let mut scratch = self.scratch.borrow_mut();
+        let PeqScratch { b, a, h, .. } = &mut *scratch;
+        self.fill_diag_coeffs(b, a);
+        sos_frequency_response_into(b, a, &basis, h);
+
+        ensure_buffer(out, input_shape);
+        let n_ch = self.n_channels;
+        if input_shape.len() == 3
+            && let Some(h_data) = h.as_slice()
+            && let Some(in_data) = input.data.as_slice()
+            && let Some(out_data) = out.data.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for ch in 0..n_ch {
+                for bin in 0..n_bins {
+                    let h_val = h_data[bin * n_ch + ch];
+                    for batch_idx in 0..batch {
+                        let idx = (batch_idx * n_bins + bin) * n_ch + ch;
+                        out_data[idx] = in_data[idx] * h_val;
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        for ch in 0..n_ch {
+            for bin in 0..n_bins {
+                let h_val = h[[bin, ch, 0]];
+                let in_axis2 = input.data.index_axis(Axis(2), ch);
+                let in_bin = in_axis2.index_axis(Axis(1), bin);
+                let mut out_axis2 = out.data.index_axis_mut(Axis(2), ch);
+                let mut out_bin = out_axis2.index_axis_mut(Axis(1), bin);
+                for (dst, &src) in out_bin.iter_mut().zip(in_bin.iter()) {
+                    *dst = src * h_val;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn backward(
@@ -607,6 +637,67 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut grad_input = DiffTensor::zeros(IxDyn(&[0]));
+        self.backward_into(input, output, grad_output, &mut grad_input)?;
+        Ok(grad_input)
+    }
+
+    fn backward_into(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+        grad_input_out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.backward_params_only(input, output, grad_output)?;
+
+        let input_shape = input.data.shape();
+        let n_bins = input_shape[1];
+        let n_ch = self.n_channels;
+        ensure_buffer(grad_input_out, input_shape);
+        let scratch = self.scratch.borrow();
+        let h = &scratch.h;
+
+        if input_shape.len() == 3
+            && let Some(h_data) = h.as_slice()
+            && let Some(grad_data) = grad_output.data.as_slice()
+            && let Some(out_data) = grad_input_out.data.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for ch in 0..n_ch {
+                for bin in 0..n_bins {
+                    let h_conj = h_data[bin * n_ch + ch].conj();
+                    for batch_idx in 0..batch {
+                        let idx = (batch_idx * n_bins + bin) * n_ch + ch;
+                        out_data[idx] = grad_data[idx] * h_conj;
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        for ch in 0..n_ch {
+            for bin in 0..n_bins {
+                let h_conj = h[[bin, ch, 0]].conj();
+                let grad_axis2 = grad_output.data.index_axis(Axis(2), ch);
+                let grad_bin = grad_axis2.index_axis(Axis(1), bin);
+                let mut out_axis2 = grad_input_out.data.index_axis_mut(Axis(2), ch);
+                let mut out_bin = out_axis2.index_axis_mut(Axis(1), bin);
+                for (dst, &g) in out_bin.iter_mut().zip(grad_bin.iter()) {
+                    *dst = g * h_conj;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_params_only(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         self.validate_state("ParametricEq::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -630,7 +721,7 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
             )));
         }
         let n_bins = input_shape[1];
-        let n_in = input_shape[2];
+        let n_ch = input_shape[2];
         if n_bins != self.n_bins() {
             return Err(AutodiffError::Message(format!(
                 "ParametricEq::backward: expected {} frequency bins, got {}",
@@ -638,31 +729,79 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
                 n_bins
             )));
         }
-        if n_in != self.n_channels {
+        if n_ch != self.n_channels {
             return Err(AutodiffError::Message(format!(
                 "ParametricEq::backward: expected {} input channels, got {}",
-                self.n_channels, n_in
+                self.n_channels, n_ch
             )));
         }
 
-        self.rebuild_inner();
-        self.inner.zero_grad();
-        let grad_input = self.inner.backward(input, output, grad_output)?;
+        let gamma = self.gamma();
+        let basis = SosFrequencyBasis::new(self.nfft, &gamma);
+        let mut scratch = self.scratch.borrow_mut();
+        let PeqScratch {
+            b,
+            a,
+            h,
+            b_resp,
+            a_resp,
+            dl_dh,
+            vjp,
+        } = &mut *scratch;
+        self.fill_diag_coeffs(b, a);
 
-        let inner_grad = self
-            .inner
-            .param_grad
-            .view()
-            .into_shape_with_order((self.n_sections, 6, self.n_channels, self.n_channels))
-            .map_err(|e| {
-                AutodiffError::Message(format!(
-                    "ParametricEq::backward: failed to reshape inner param_grad: {e}"
-                ))
-            })?;
+        if dl_dh.dim() != (n_bins, n_ch, 1) {
+            *dl_dh = Array3::zeros((n_bins, n_ch, 1));
+        }
+        if h.dim() != (n_bins, n_ch, 1) {
+            *h = Array3::zeros((n_bins, n_ch, 1));
+        }
+        if b_resp.dim() != (self.n_sections, n_bins, n_ch, 1) {
+            *b_resp = Array4::zeros((self.n_sections, n_bins, n_ch, 1));
+        }
+        if a_resp.dim() != (self.n_sections, n_bins, n_ch, 1) {
+            *a_resp = Array4::zeros((self.n_sections, n_bins, n_ch, 1));
+        }
+
+        if input_shape.len() == 3
+            && grad_shape.len() == 3
+            && let Some(grad_data) = grad_output.data.as_slice()
+            && let Some(in_data) = input.data.as_slice()
+            && let Some(dl_data) = dl_dh.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for ch in 0..n_ch {
+                for bin in 0..n_bins {
+                    let mut accum = Complex::new(T::zero(), T::zero());
+                    for batch_idx in 0..batch {
+                        let idx = (batch_idx * n_bins + bin) * n_ch + ch;
+                        accum += grad_data[idx] * in_data[idx].conj();
+                    }
+                    dl_data[bin * n_ch + ch] = accum;
+                }
+            }
+        } else {
+            for ch in 0..n_ch {
+                let grad_axis2 = grad_output.data.index_axis(Axis(2), ch);
+                let in_axis2 = input.data.index_axis(Axis(2), ch);
+                for bin in 0..n_bins {
+                    let grad_bin = grad_axis2.index_axis(Axis(1), bin);
+                    let in_bin = in_axis2.index_axis(Axis(1), bin);
+                    dl_dh[[bin, ch, 0]] = grad_bin
+                        .iter()
+                        .zip(in_bin.iter())
+                        .map(|(g, x)| *g * x.conj())
+                        .sum::<Complex<T>>();
+                }
+            }
+        }
+
+        sos_coefficient_vjp_with_basis_into(b, a, &basis, dl_dh, h, b_resp, a_resp, vjp)?;
+
         let mut param_grad = self
             .param_grad
             .view_mut()
-            .into_shape_with_order((self.n_sections, 3, self.n_channels))
+            .into_shape_with_order((self.n_sections, 3, n_ch))
             .map_err(|e| {
                 AutodiffError::Message(format!(
                     "ParametricEq::backward: failed to reshape param_grad: {e}"
@@ -671,7 +810,7 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
 
         let half_fs = self.fs / fconst::<T>(2.0);
         for section in 0..self.n_sections {
-            for ch in 0..self.n_channels {
+            for ch in 0..n_ch {
                 let fc_raw = self.param[[section, 0, ch]];
                 let q_raw = self.param[[section, 1, ch]];
                 let gain_raw = self.param[[section, 2, ch]];
@@ -687,15 +826,14 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
                 for p in 0..3 {
                     let mut accum = T::zero();
                     for tap in 0..3 {
-                        let dl_db = inner_grad[[section, tap, ch, ch]];
-                        let dl_da = inner_grad[[section, 3 + tap, ch, ch]];
+                        let dl_db = vjp.db[[section, tap, ch, 0]];
+                        let dl_da = vjp.da[[section, tap, ch, 0]];
                         let db_dp = coeffs.db_dparam[tap][p];
                         let da_dp = coeffs.da_dparam[tap][p];
                         let (db_dp_raw, da_dp_raw) = match p {
                             0 => (db_dp * dfc_dfc_raw, da_dp * dfc_dfc_raw),
                             1 => (db_dp * dq_dq_raw, da_dp * dq_dq_raw),
-                            2 => (db_dp * dgain_db_dgain_raw, da_dp * dgain_db_dgain_raw),
-                            _ => unreachable!(),
+                            _ => (db_dp * dgain_db_dgain_raw, da_dp * dgain_db_dgain_raw),
                         };
                         accum += dl_db * db_dp_raw + dl_da * da_dp_raw;
                     }
@@ -704,7 +842,7 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
             }
         }
 
-        Ok(grad_input)
+        Ok(())
     }
 
     fn input_channels(&self) -> usize {
@@ -733,6 +871,65 @@ impl<T: BasisCache> DiffModule<T> for ParametricEq<T> {
 
     fn zero_grad(&mut self) {
         self.param_grad.fill(T::zero());
-        self.inner.zero_grad();
+    }
+
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        visitor(&self.param);
+    }
+
+    fn transfer_response_into(&self, out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        self.validate_state("ParametricEq::transfer_response_into")?;
+        let gamma = self.gamma();
+        let basis = SosFrequencyBasis::new(self.nfft, &gamma);
+        let mut scratch = self.scratch.borrow_mut();
+        let PeqScratch { b, a, h, .. } = &mut *scratch;
+        self.fill_diag_coeffs(b, a);
+        sos_frequency_response_into(b, a, &basis, h);
+        let n_bins = self.n_bins();
+        let n_ch = self.n_channels;
+        if out.dim() == (n_bins, n_ch, n_ch) {
+            out.fill(Complex::new(T::zero(), T::zero()));
+        } else {
+            *out = Array3::zeros((n_bins, n_ch, n_ch));
+        }
+        for bin in 0..n_bins {
+            for ch in 0..n_ch {
+                out[[bin, ch, ch]] = h[[bin, ch, 0]];
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl<T: BasisCache> TransferModule<T> for ParametricEq<T> {
+    fn input_channels(&self) -> usize {
+        self.n_channels
+    }
+
+    fn output_channels(&self) -> usize {
+        self.n_channels
+    }
+
+    fn transfer_response(
+        &self,
+        contour: &ZContour<T>,
+    ) -> Result<Array3<Complex<T>>, AutodiffError> {
+        self.validate_state("ParametricEq::transfer_response")?;
+        let g = contour.gamma;
+        let gamma = [T::one(), g, g * g];
+        let basis = SosFrequencyBasis::new(contour.nfft, &gamma);
+        let mut scratch = self.scratch.borrow_mut();
+        let PeqScratch { b, a, h, .. } = &mut *scratch;
+        self.fill_diag_coeffs(b, a);
+        sos_frequency_response_into(b, a, &basis, h);
+        let n_bins = contour.n_bins();
+        let n_ch = self.n_channels;
+        let mut out = Array3::zeros((n_bins, n_ch, n_ch));
+        for bin in 0..n_bins {
+            for ch in 0..n_ch {
+                out[[bin, ch, ch]] = h[[bin, ch, 0]];
+            }
+        }
+        Ok(out)
     }
 }

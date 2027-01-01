@@ -40,27 +40,21 @@ impl WindowType {
     }
 }
 
-/// Generates a window function for FIR filter design.
-///
-/// # Arguments
-/// * `n` - Window length
-/// * `window_type` - Type of window to generate
-/// * `kaiser_beta` - Beta parameter for Kaiser window (ignored for other types)
-///
-/// # Returns
-/// Vector of window coefficients
-pub fn generate_window<T: FilterFloat>(
+/// Fill `out[..n]` with a window function without allocating.
+pub(crate) fn generate_window_into<T: FilterFloat>(
     n: usize,
     window_type: WindowType,
     kaiser_beta: T,
-) -> Vec<T> {
+    out: &mut [T],
+) {
     if n == 0 {
-        return vec![];
+        return;
     }
+    let window = &mut out[..n];
     if n == 1 {
-        return vec![T::one()];
+        window[0] = T::one();
+        return;
     }
-    let mut window = vec![T::zero(); n];
 
     let two_pi: T = lit::<T>(2.0) * T::PI();
 
@@ -98,6 +92,26 @@ pub fn generate_window<T: FilterFloat>(
             }
         }
     }
+}
 
+/// Generates a window function for FIR filter design.
+///
+/// # Arguments
+/// * `n` - Window length
+/// * `window_type` - Type of window to generate
+/// * `kaiser_beta` - Beta parameter for Kaiser window (ignored for other types)
+///
+/// # Returns
+/// Vector of window coefficients
+pub fn generate_window<T: FilterFloat>(
+    n: usize,
+    window_type: WindowType,
+    kaiser_beta: T,
+) -> Vec<T> {
+    if n == 0 {
+        return vec![];
+    }
+    let mut window = vec![T::zero(); n];
+    generate_window_into(n, window_type, kaiser_beta, &mut window);
     window
 }

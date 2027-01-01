@@ -1,1 +1,1 @@
-{"schema_version":1,"case":"math-qa.group-delay.v1","delay_ms":1.0e1,"freqs_hz":[2.0e2,1.0e3,5.0e3,1.8729e4],"group_delay_ms":[1.0e1,1.0e1,1.0e1,1.0e1]}
+{"case":"math-qa.group-delay.v1","delay_ms":10.0,"freqs_hz":[200.0,1000.0,5000.0,18729.0],"group_delay_ms":[10.0,10.0,10.0,10.0],"schema_version":1}

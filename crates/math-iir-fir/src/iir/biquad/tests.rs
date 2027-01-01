@@ -645,3 +645,53 @@ fn test_coefficients_new_matches_try_new_exactly() {
         assert_eq!(a.constants(), b.constants(), "{ft:?} coefficient mismatch");
     }
 }
+
+#[test]
+fn test_biquad_process_block_parity_unaligned_lengths() {
+    let block_lengths = [1usize, 3, 7, 15, 31, 33, 63, 129, 544];
+    let total_len: usize = block_lengths.iter().sum();
+    let sig64 = deterministic_signal(total_len);
+    let sig32: Vec<f32> = sig64.iter().map(|&x| x as f32).collect();
+
+    for &ft in &[
+        BiquadFilterType::Lowpass,
+        BiquadFilterType::Peak,
+        BiquadFilterType::Highpass,
+        BiquadFilterType::LowshelfOrf,
+    ] {
+        let mut ref64 = Biquad::<f64>::new(ft, 1200.0, 48_000.0, 1.4, 4.5);
+        let mut blk64 = Biquad::<f64>::new(ft, 1200.0, 48_000.0, 1.4, 4.5);
+        let mut ref_out64 = sig64.clone();
+        let mut blk_out64 = sig64.clone();
+        let mut offset = 0;
+        for &len in &block_lengths {
+            ref64.process_block_df1_scalar(&mut ref_out64[offset..offset + len]);
+            blk64.process_block(&mut blk_out64[offset..offset + len]);
+            offset += len;
+        }
+        let diff64 = max_abs_diff(&ref_out64, &blk_out64);
+        assert!(
+            diff64 <= 100.0 * f64::EPSILON,
+            "{ft:?} f64 unaligned parity diff={diff64:e}"
+        );
+
+        let mut ref32 = Biquad::<f32>::new(ft, 1200.0, 48_000.0, 1.4, 4.5);
+        let mut blk32 = Biquad::<f32>::new(ft, 1200.0, 48_000.0, 1.4, 4.5);
+        let mut ref_out32 = sig32.clone();
+        let mut blk_out32 = sig32.clone();
+        let mut offset = 0;
+        for &len in &block_lengths {
+            ref32.process_block_df1_scalar(&mut ref_out32[offset..offset + len]);
+            blk32.process_block(&mut blk_out32[offset..offset + len]);
+            offset += len;
+        }
+        let diff32 = ref_out32
+            .iter()
+            .zip(blk_out32.iter())
+            .fold(0.0_f32, |acc, (a, b)| acc.max((a - b).abs()));
+        assert!(
+            diff32 <= 100.0 * f32::EPSILON,
+            "{ft:?} f32 unaligned parity diff={diff32:e}"
+        );
+    }
+}

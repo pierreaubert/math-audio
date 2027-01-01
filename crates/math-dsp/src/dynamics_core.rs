@@ -209,9 +209,15 @@ impl DynamicsCore {
         self.gate_state.fill(GateState::Open);
         self.hold_counter.fill(0);
 
-        // Reset sidechain filter states by rebuilding
-        self.rebuild_sidechain_hpf_internal();
-        self.rebuild_sidechain_tilt_internal();
+        // Reset sidechain filter states in place (zero heap allocations)
+        for ch_biquads in &mut self.sidechain_hpf_biquads {
+            for bq in ch_biquads.iter_mut() {
+                bq.reset();
+            }
+        }
+        for bq in &mut self.sidechain_tilt_biquads {
+            bq.reset();
+        }
 
         // Reset level detectors
         for det in &mut self.level_detectors {
@@ -253,18 +259,32 @@ impl DynamicsCore {
     /// Rebuild sidechain HPF biquad cascade using `peq_butterworth_highpass()`.
     ///
     /// Same Butterworth cascade pattern as the compressor plugin.
+    /// Non-finite or non-positive cutoffs disable the HPF; finite cutoffs above
+    /// `0.49 * sample_rate` are clamped below Nyquist when `sample_rate` is valid.
     pub fn set_sidechain_hpf(&mut self, freq_hz: f32, order_index: usize) {
-        self.sidechain_hpf_hz = freq_hz;
         self.sidechain_hpf_order_index = order_index;
-        self.sidechain_filter_mode = if freq_hz > 0.0 {
-            SidechainFilterMode::Hpf {
-                freq_hz,
-                order_index,
-            }
+        if !freq_hz.is_finite() || freq_hz <= 0.0 {
+            self.sidechain_hpf_hz = 0.0;
+            self.sidechain_filter_mode = SidechainFilterMode::Off;
+            self.sidechain_hpf_biquads.clear();
         } else {
-            SidechainFilterMode::Off
-        };
-        self.rebuild_sidechain_hpf_internal();
+            let clamped = if self.sample_rate.is_finite() && self.sample_rate > 0.0 {
+                let nyquist_cap = (0.49 * self.sample_rate) as f32;
+                freq_hz.min(nyquist_cap).max(0.0)
+            } else {
+                freq_hz
+            };
+            self.sidechain_hpf_hz = clamped;
+            self.sidechain_filter_mode = if clamped > 0.0 {
+                SidechainFilterMode::Hpf {
+                    freq_hz: clamped,
+                    order_index,
+                }
+            } else {
+                SidechainFilterMode::Off
+            };
+            self.rebuild_sidechain_hpf_internal();
+        }
         self.sidechain_tilt_biquads.clear();
         self.sidechain_tilt_db = 0.0;
     }
@@ -352,11 +372,26 @@ impl DynamicsCore {
     }
 
     /// Set expand-mode parameters: hysteresis, hold, and range.
+    ///
+    /// Non-finite or negative values are sanitized to `0.0` so gate thresholds
+    /// and attenuation caps never become `NaN` or unbounded.
     pub fn set_expand_params(&mut self, hysteresis_db: f32, hold_ms: f32, range_db: f32) {
-        self.hysteresis_db = hysteresis_db;
-        self.hold_ms = hold_ms;
-        self.hold_samples_cached = hold_ms_to_samples(hold_ms, self.sample_rate);
-        self.range_db = range_db;
+        self.hysteresis_db = if hysteresis_db.is_finite() {
+            hysteresis_db.max(0.0)
+        } else {
+            0.0
+        };
+        self.hold_ms = if hold_ms.is_finite() {
+            hold_ms.max(0.0)
+        } else {
+            0.0
+        };
+        self.hold_samples_cached = hold_ms_to_samples(self.hold_ms, self.sample_rate);
+        self.range_db = if range_db.is_finite() {
+            range_db.max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// Get the dynamics mode.
@@ -626,13 +661,18 @@ impl DynamicsCore {
     }
 
     fn rebuild_sidechain_hpf_internal(&mut self) {
-        let fc = self.sidechain_hpf_hz.max(0.0);
-        if fc > 0.0 && self.sample_rate > 0.0 {
+        let fc = if self.sidechain_hpf_hz.is_finite() {
+            self.sidechain_hpf_hz.max(0.0)
+        } else {
+            0.0
+        };
+        if fc > 0.0 && self.sample_rate.is_finite() && self.sample_rate > 0.0 {
             let order = match self.sidechain_hpf_order_index {
                 1 => 4,
                 _ => 2,
             };
-            let peq = peq_butterworth_highpass(order, f64::from(fc), self.sample_rate);
+            let safe_fc = f64::from(fc).min(0.49 * self.sample_rate);
+            let peq = peq_butterworth_highpass(order, safe_fc, self.sample_rate);
             let sections: Vec<Biquad> = peq.into_iter().map(|(_, bq)| bq).collect();
             self.sidechain_hpf_biquads = (0..self.channels).map(|_| sections.clone()).collect();
         } else {
@@ -642,12 +682,16 @@ impl DynamicsCore {
 
     fn rebuild_sidechain_tilt_internal(&mut self) {
         let tilt = self.sidechain_tilt_db;
-        if tilt.abs() < 0.01 || self.sample_rate <= 0.0 {
+        if !tilt.is_finite()
+            || tilt.abs() < 0.01
+            || !self.sample_rate.is_finite()
+            || self.sample_rate <= 0.0
+        {
             self.sidechain_tilt_biquads.clear();
             return;
         }
         // 1st-order high-shelf at 1 kHz: positive tilt = more HF sensitivity
-        let shelf_freq = 1000.0;
+        let shelf_freq = 1000.0_f64.min(0.49 * self.sample_rate);
         let q = 0.707; // Butterworth Q for 1st-order approximation
         self.sidechain_tilt_biquads = (0..self.channels)
             .map(|_| {

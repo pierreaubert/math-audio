@@ -125,13 +125,13 @@ impl EbuR128 {
             for (ch, &s) in frame.iter().enumerate() {
                 let x = s as f64;
 
-                // Sample peak
+                // Sample peak (propagate NaN contamination)
                 if self.mode.has(Mode::SAMPLE_PEAK) {
                     let abs_x = x.abs();
-                    if abs_x > self.sample_peak[ch] {
+                    if abs_x.is_nan() || abs_x > self.sample_peak[ch] {
                         self.sample_peak[ch] = abs_x;
                     }
-                    if abs_x > self.prev_sample_peak[ch] {
+                    if abs_x.is_nan() || abs_x > self.prev_sample_peak[ch] {
                         self.prev_sample_peak[ch] = abs_x;
                     }
                 }
@@ -351,9 +351,9 @@ impl EbuR128 {
     }
 
     /// Returns `(gating_block_count, total_weighted_energy)` for album gain computation.
-    /// Returns `None` if no gating blocks have been accumulated.
+    /// Returns `None` if no gating blocks have been accumulated or if any block is NaN.
     pub fn gating_block_count_and_energy(&self) -> Option<(u64, f64)> {
-        if self.gating_blocks.is_empty() {
+        if self.gating_blocks.is_empty() || self.gating_blocks.iter().any(|e| e.is_nan()) {
             return None;
         }
 
@@ -403,7 +403,7 @@ impl EbuR128 {
         self.gating_blocks
             .iter()
             .copied()
-            .filter(|&e| e > abs_gate_energy)
+            .filter(|&e| e > abs_gate_energy || e.is_nan())
             .collect()
     }
 

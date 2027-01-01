@@ -32,11 +32,7 @@ impl DecayWorkspace {
         self.curve.samples.clear();
         self.curve.sample_rate = sample_rate;
         self.curve.noise_cutoff_sample = 0;
-        if rir.is_empty()
-            || start_sample >= rir.len()
-            || !sample_rate.is_finite()
-            || sample_rate <= 0.0
-        {
+        if !crate::is_valid_rir(rir, sample_rate) || start_sample >= rir.len() {
             return &self.curve;
         }
         let cutoff = noise_cutoff_sample
@@ -249,7 +245,7 @@ impl DecayCurve {
 /// the direct sound with the SSIR detector, falls back to sample 0 when no
 /// direct sound can be identified, and uses the automatic noise-tail cutoff.
 pub fn schroeder_curve(rir: &[f32], sample_rate: f64) -> DecayCurve {
-    if rir.is_empty() || sample_rate <= 0.0 {
+    if !crate::is_valid_rir(rir, sample_rate) {
         return DecayCurve {
             samples: Vec::new(),
             sample_rate,

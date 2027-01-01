@@ -6,6 +6,9 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-32.768, 32.768]
 pub fn ackley(x: &Array1<f64>) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
     let n = x.len() as f64;
     let sum_sq: f64 = x.iter().map(|&xi| xi.powi(2)).sum();
     let sum_cos: f64 = x
@@ -21,7 +24,7 @@ mod tests {
 
     #[test]
     fn test_ackley_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -31,7 +34,7 @@ mod tests {
             .expect("Function ackley should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

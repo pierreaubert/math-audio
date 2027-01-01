@@ -72,16 +72,27 @@ impl Vertex {
         }
     }
 
-    /// Compute the magnitude/length
+    /// Compute the magnitude/length without intermediate squaring overflow or underflow.
     pub fn magnitude(&self) -> f64 {
-        (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
+        let m = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if m == 0.0 || !m.is_finite() {
+            return m;
+        }
+        let sx = self.x / m;
+        let sy = self.y / m;
+        let sz = self.z / m;
+        m * (sx * sx + sy * sy + sz * sz).sqrt()
     }
 
     /// Normalize to unit length
     pub fn normalize(&self) -> Vertex {
         let mag = self.magnitude();
-        if mag > EPSILON {
-            self.scale(1.0 / mag)
+        if mag > EPSILON && mag.is_finite() {
+            Vertex {
+                x: self.x / mag,
+                y: self.y / mag,
+                z: self.z / mag,
+            }
         } else {
             *self
         }
@@ -90,8 +101,12 @@ impl Vertex {
     /// Normalize to unit length, returning None for zero vector
     pub fn try_normalize(&self) -> Option<Vertex> {
         let mag = self.magnitude();
-        if mag > EPSILON {
-            Some(self.scale(1.0 / mag))
+        if mag > EPSILON && mag.is_finite() {
+            Some(Vertex {
+                x: self.x / mag,
+                y: self.y / mag,
+                z: self.z / mag,
+            })
         } else {
             None
         }
@@ -102,16 +117,40 @@ impl Vertex {
         self.sub(other).magnitude()
     }
 
-    /// Add noise for numerical stability
+    /// Add deterministic bounded noise in `[-epsilon/2, +epsilon/2)` per axis
+    /// for numerical stability, derived from a `splitmix64` hash of the vertex
+    /// coordinates and `epsilon`.
     pub fn add_noise(&self, epsilon: f64) -> Vertex {
-        use rand::RngExt;
-        let mut rng = rand::rng();
+        if epsilon == 0.0 {
+            return *self;
+        }
+        let base_seed = self.x.to_bits().rotate_left(7)
+            ^ self.y.to_bits().rotate_left(23)
+            ^ self.z.to_bits().rotate_left(41)
+            ^ epsilon.to_bits();
+        let dx = hash_unit_signed(base_seed ^ 0x9e37_79b9_7f4a_7c15);
+        let dy = hash_unit_signed(base_seed ^ 0xbf58_476d_1ce4_e5b9);
+        let dz = hash_unit_signed(base_seed ^ 0x94d0_49bb_1331_11eb);
         Vertex {
-            x: self.x + epsilon * (rng.random::<f64>() - 0.5),
-            y: self.y + epsilon * (rng.random::<f64>() - 0.5),
-            z: self.z + epsilon * (rng.random::<f64>() - 0.5),
+            x: self.x + epsilon * dx,
+            y: self.y + epsilon * dy,
+            z: self.z + epsilon * dz,
         }
     }
+}
+
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn hash_unit_signed(seed: u64) -> f64 {
+    let unit = ((splitmix64(seed) >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64));
+    unit - 0.5
 }
 
 impl fmt::Display for Vertex {
@@ -144,28 +183,51 @@ impl Face {
         self.v0 == v || self.v1 == v || self.v2 == v
     }
 
-    /// Compute the normal vector of this face
+    /// Compute the normal vector of this face.
+    ///
+    /// Returns the zero vector if any vertex index is out of bounds or the
+    /// triangle is degenerate.
     pub fn normal(&self, vertices: &[Vertex]) -> Vertex {
-        let v0 = &vertices[self.v0];
-        let v1 = &vertices[self.v1];
-        let v2 = &vertices[self.v2];
+        let (Some(v0), Some(v1), Some(v2)) = (
+            vertices.get(self.v0),
+            vertices.get(self.v1),
+            vertices.get(self.v2),
+        ) else {
+            return Vertex::new(0.0, 0.0, 0.0);
+        };
 
         let e1 = v1.sub(v0);
         let e2 = v2.sub(v0);
-        let normal = e1.cross(&e2);
+        let max_edge = e1.magnitude().max(e2.magnitude());
+        if !max_edge.is_finite() || max_edge == 0.0 {
+            return Vertex::new(0.0, 0.0, 0.0);
+        }
+        let e1_n = Vertex::new(e1.x / max_edge, e1.y / max_edge, e1.z / max_edge);
+        let e2_n = Vertex::new(e2.x / max_edge, e2.y / max_edge, e2.z / max_edge);
+        let normal = e1_n.cross(&e2_n);
         let magnitude = normal.magnitude();
-        if magnitude > 0.0 {
-            normal.scale(1.0 / magnitude)
+        if magnitude > 0.0 && magnitude.is_finite() {
+            Vertex::new(
+                normal.x / magnitude,
+                normal.y / magnitude,
+                normal.z / magnitude,
+            )
         } else {
-            normal
+            Vertex::new(0.0, 0.0, 0.0)
         }
     }
 
-    /// Compute the centroid of this face
+    /// Compute the centroid of this face.
+    ///
+    /// Returns the zero vector if any vertex index is out of bounds.
     pub fn centroid(&self, vertices: &[Vertex]) -> Vertex {
-        let v0 = &vertices[self.v0];
-        let v1 = &vertices[self.v1];
-        let v2 = &vertices[self.v2];
+        let (Some(v0), Some(v1), Some(v2)) = (
+            vertices.get(self.v0),
+            vertices.get(self.v1),
+            vertices.get(self.v2),
+        ) else {
+            return Vertex::new(0.0, 0.0, 0.0);
+        };
 
         Vertex {
             x: (v0.x + v1.x + v2.x) / 3.0,
@@ -187,13 +249,20 @@ impl Face {
     }
 
     /// Check if a point is visible from this face with an explicit tolerance.
+    ///
+    /// Returns `false` if any vertex index is out of bounds.
     pub fn is_visible_from_with_epsilon(
         &self,
         point: &Vertex,
         vertices: &[Vertex],
         epsilon: f64,
     ) -> bool {
-        let v0 = &vertices[self.v0];
+        let Some(v0) = vertices.get(self.v0) else {
+            return false;
+        };
+        if vertices.get(self.v1).is_none() || vertices.get(self.v2).is_none() {
+            return false;
+        }
         let normal = self.normal(vertices);
         let to_point = point.sub(v0);
         normal.dot(&to_point) > epsilon
@@ -249,9 +318,16 @@ impl ConvexHull3D {
         let mut volume = 0.0;
 
         for face in &self.faces {
-            let v0 = self.vertices[face.v0].sub(origin);
-            let v1 = self.vertices[face.v1].sub(origin);
-            let v2 = self.vertices[face.v2].sub(origin);
+            let (Some(p0), Some(p1), Some(p2)) = (
+                self.vertices.get(face.v0),
+                self.vertices.get(face.v1),
+                self.vertices.get(face.v2),
+            ) else {
+                continue;
+            };
+            let v0 = p0.sub(origin);
+            let v1 = p1.sub(origin);
+            let v2 = p2.sub(origin);
 
             // A local origin avoids cancellation from large world coordinates.
             let tetrahedron_volume = v0.dot(&v1.cross(&v2)) / 6.0;
@@ -266,9 +342,13 @@ impl ConvexHull3D {
         let mut area = 0.0;
 
         for face in &self.faces {
-            let v0 = &self.vertices[face.v0];
-            let v1 = &self.vertices[face.v1];
-            let v2 = &self.vertices[face.v2];
+            let (Some(v0), Some(v1), Some(v2)) = (
+                self.vertices.get(face.v0),
+                self.vertices.get(face.v1),
+                self.vertices.get(face.v2),
+            ) else {
+                continue;
+            };
 
             let e1 = v1.sub(v0);
             let e2 = v2.sub(v0);
@@ -321,6 +401,15 @@ mod tests {
             .try_normalize()
             .expect("non-zero vector normalizes");
         assert_vertex_eq(&unit, &Vertex::new(0.0, 0.6, 0.8));
+        assert_vertex_eq(&Vertex::new(0.0, 3.0, 4.0).normalize(), &unit);
+
+        // Degenerate zero-area face normal returns zero vector
+        let col = vec![
+            Vertex::new(0.0, 0.0, 0.0),
+            Vertex::new(0.0, 0.0, 0.0),
+            Vertex::new(0.0, 0.0, 0.0),
+        ];
+        assert_eq!(Face::new(0, 1, 2).normal(&col), zero);
     }
 
     #[test]

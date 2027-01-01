@@ -26,10 +26,17 @@ impl Allpass1 {
 
     #[inline]
     fn tick(&mut self, x: f64) -> f64 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let y = self.a * (x - self.y_prev) + self.x_prev;
-        self.x_prev = x;
-        self.y_prev = y;
-        y
+        if y.is_finite() {
+            self.x_prev = x;
+            self.y_prev = y;
+            y
+        } else {
+            self.x_prev = 0.0;
+            self.y_prev = 0.0;
+            0.0
+        }
     }
 
     fn reset(&mut self) {
@@ -127,17 +134,22 @@ impl HalfBand2x {
     /// Downsample 2 oversampled samples `[s0, s1]` into 1 base-rate sample.
     #[inline]
     pub fn downsample(&mut self, s: [f64; 2]) -> f64 {
-        let mut e = s[0];
+        let mut e = if s[0].is_finite() { s[0] } else { 0.0 };
         for ap in &mut self.dn_even {
             e = ap.tick(e);
         }
-        let mut o = s[1];
+        let mut o = if s[1].is_finite() { s[1] } else { 0.0 };
         for ap in &mut self.dn_odd {
             o = ap.tick(o);
         }
-        let y = 0.5 * (e + self.dn_odd_prev);
-        self.dn_odd_prev = o;
-        y
+        let prev = if self.dn_odd_prev.is_finite() {
+            self.dn_odd_prev
+        } else {
+            0.0
+        };
+        let y = 0.5 * (e + prev);
+        self.dn_odd_prev = if o.is_finite() { o } else { 0.0 };
+        if y.is_finite() { y } else { 0.0 }
     }
 
     /// Process one base-rate sample through a nonlinear closure `f` at 2x rate.
@@ -146,7 +158,10 @@ impl HalfBand2x {
         let up = self.upsample(x);
         let y0 = f(up[0]);
         let y1 = f(up[1]);
-        self.downsample([y0, y1])
+        self.downsample([
+            if y0.is_finite() { y0 } else { 0.0 },
+            if y1.is_finite() { y1 } else { 0.0 },
+        ])
     }
 }
 

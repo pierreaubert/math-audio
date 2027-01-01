@@ -10,10 +10,91 @@
 use realfft::RealFftPlanner;
 use rustfft::FftPlanner;
 use std::cell::RefCell;
+use std::collections::HashSet;
+
+const MAX_PLANNER_CACHE_ENTRIES: usize = 64;
+
+pub(crate) struct BoundedFftPlanner {
+    planner: FftPlanner<f32>,
+    sizes: HashSet<usize>,
+}
+
+impl BoundedFftPlanner {
+    fn new() -> Self {
+        Self {
+            planner: FftPlanner::new(),
+            sizes: HashSet::with_capacity(MAX_PLANNER_CACHE_ENTRIES),
+        }
+    }
+
+    pub(crate) fn plan_forward(&mut self, size: usize) -> std::sync::Arc<dyn rustfft::Fft<f32>> {
+        if !self.sizes.contains(&size) {
+            if self.sizes.len() >= MAX_PLANNER_CACHE_ENTRIES {
+                self.planner = FftPlanner::new();
+                self.sizes.clear();
+            }
+            self.sizes.insert(size);
+        }
+        self.planner.plan_fft_forward(size)
+    }
+
+    pub(crate) fn plan_inverse(&mut self, size: usize) -> std::sync::Arc<dyn rustfft::Fft<f32>> {
+        if !self.sizes.contains(&size) {
+            if self.sizes.len() >= MAX_PLANNER_CACHE_ENTRIES {
+                self.planner = FftPlanner::new();
+                self.sizes.clear();
+            }
+            self.sizes.insert(size);
+        }
+        self.planner.plan_fft_inverse(size)
+    }
+}
+
+pub(crate) struct BoundedRealFftPlanner {
+    planner: RealFftPlanner<f32>,
+    sizes: HashSet<usize>,
+}
+
+impl BoundedRealFftPlanner {
+    fn new() -> Self {
+        Self {
+            planner: RealFftPlanner::new(),
+            sizes: HashSet::with_capacity(MAX_PLANNER_CACHE_ENTRIES),
+        }
+    }
+
+    pub(crate) fn plan_forward(
+        &mut self,
+        size: usize,
+    ) -> std::sync::Arc<dyn realfft::RealToComplex<f32>> {
+        if !self.sizes.contains(&size) {
+            if self.sizes.len() >= MAX_PLANNER_CACHE_ENTRIES {
+                self.planner = RealFftPlanner::new();
+                self.sizes.clear();
+            }
+            self.sizes.insert(size);
+        }
+        self.planner.plan_fft_forward(size)
+    }
+
+    pub(crate) fn plan_inverse(
+        &mut self,
+        size: usize,
+    ) -> std::sync::Arc<dyn realfft::ComplexToReal<f32>> {
+        if !self.sizes.contains(&size) {
+            if self.sizes.len() >= MAX_PLANNER_CACHE_ENTRIES {
+                self.planner = RealFftPlanner::new();
+                self.sizes.clear();
+            }
+            self.sizes.insert(size);
+        }
+        self.planner.plan_fft_inverse(size)
+    }
+}
 
 thread_local! {
-    static FFT_PLANNER: RefCell<FftPlanner<f32>> = RefCell::new(FftPlanner::new());
-    static REAL_FFT_PLANNER: RefCell<RealFftPlanner<f32>> = RefCell::new(RealFftPlanner::new());
+    static FFT_PLANNER: RefCell<BoundedFftPlanner> = RefCell::new(BoundedFftPlanner::new());
+    static REAL_FFT_PLANNER: RefCell<BoundedRealFftPlanner> = RefCell::new(BoundedRealFftPlanner::new());
 }
 
 mod analyze;

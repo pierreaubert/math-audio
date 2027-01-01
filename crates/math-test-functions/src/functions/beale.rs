@@ -2,9 +2,10 @@
 
 use ndarray::Array1;
 
-/// Beale function - 2D multimodal
-/// Global minimum: f(x) = 0 at x = (3, 0.5)
-/// Bounds: x_i in [-4.5, 4.5]
+/// Beale function - 2D multimodal with sharp peaks at domain corners
+/// Formula: `f(x_1, x_2) = (1.5 - x_1 + x_1 x_2)^2 + (2.25 - x_1 + x_1 x_2^2)^2 + (2.625 - x_1 + x_1 x_2^3)^2`
+/// Global minimum: `f(x) = 0` at `x = (3, 0.5)`
+/// Bounds: `x_i in [-4.5, 4.5]`
 pub fn beale(x: &Array1<f64>) -> f64 {
     assert!(x.len() == 2, "beale requires 2 dimensions, got {}", x.len());
     let x1 = x[0];
@@ -19,7 +20,7 @@ mod tests {
 
     #[test]
     fn test_beale_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -29,7 +30,7 @@ mod tests {
             .expect("Function beale should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

@@ -1280,3 +1280,134 @@ fn extract_tone_phase_two_pass_matches_three_pass_reference() {
         );
     }
 }
+
+// ============================================================================
+// Spec 003 — GAP-003-07 signal synthesis accuracy, finiteness, fades, M-noise
+// ============================================================================
+
+#[test]
+fn gap_003_07_tone_and_two_tone_zero_sr_and_f64_phase() {
+    // clip(NaN) must return 0.0, not propagate NaN
+    assert_eq!(clip(f32::NAN), 0.0);
+    assert!(clip(f32::INFINITY).is_finite());
+    assert!(clip(f32::NEG_INFINITY).is_finite());
+
+    // Zero sample rate must return empty/finite without NaN
+    let t0 = gen_tone(1000.0, 0.5, 0, 1.0);
+    assert!(t0.is_empty());
+    let tt0 = gen_two_tone(1000.0, 0.5, 2000.0, 0.5, 0, 1.0);
+    assert!(tt0.is_empty());
+
+    // Long-buffer f64 phase precision at 20 kHz over 10 s (480_000 samples)
+    let sr = 48_000_u32;
+    let tone = gen_tone(20_000.0, 0.5, sr, 10.0);
+    assert_eq!(tone.len(), 480_000);
+    let mut max_err_tone = 0.0_f64;
+    for (n, &sample) in tone.iter().enumerate().skip(470_000) {
+        let expected = 0.5 * (2.0 * std::f64::consts::PI * 20_000.0 * n as f64 / sr as f64).sin();
+        max_err_tone = max_err_tone.max((f64::from(sample) - expected).abs());
+    }
+    assert!(
+        max_err_tone < 5e-4,
+        "gen_tone tail drifted from f64 reference by {max_err_tone}"
+    );
+
+    let two = gen_two_tone(19_000.0, 0.4, 20_000.0, 0.4, sr, 10.0);
+    assert_eq!(two.len(), 480_000);
+    let mut max_err_two = 0.0_f64;
+    for (n, &sample) in two.iter().enumerate().skip(470_000) {
+        let expected = 0.4 * (2.0 * std::f64::consts::PI * 19_000.0 * n as f64 / sr as f64).sin()
+            + 0.4 * (2.0 * std::f64::consts::PI * 20_000.0 * n as f64 / sr as f64).sin();
+        max_err_two = max_err_two.max((f64::from(sample) - expected).abs());
+    }
+    assert!(
+        max_err_two < 5e-4,
+        "gen_two_tone tail drifted from f64 reference by {max_err_two}"
+    );
+}
+
+#[test]
+fn gap_003_07_frames_for_f64_precision_and_overflow_cap() {
+    // 351 * 48_001 = 16_848_351 (> 2^24 and odd, so f32 rounds it to 16_848_352!)
+    assert_eq!(frames_for(351.0, 48_001), 16_848_351);
+
+    // Non-finite / non-positive return 0
+    assert_eq!(frames_for(f32::NAN, 48_000), 0);
+    assert_eq!(frames_for(f32::INFINITY, 48_000), 0);
+    assert_eq!(frames_for(-1.0, 48_000), 0);
+    assert_eq!(frames_for(1.0, 0), 0);
+
+    // Extreme finite duration saturates at a bounded cap instead of usize::MAX
+    let capped = frames_for(1e20, 48_000);
+    assert!(capped > 0 && capped <= (1 << 28), "capped={capped}");
+}
+
+#[test]
+fn gap_003_07_fade_endpoints_reach_exact_zero() {
+    for fade_len in [1usize, 2, 10, 100] {
+        let mut sig_out = vec![1.0_f32; 128];
+        apply_fade_out(&mut sig_out, fade_len);
+        assert_eq!(
+            sig_out[sig_out.len() - 1],
+            0.0,
+            "apply_fade_out(fade_len={fade_len}) final sample did not reach 0.0: {}",
+            sig_out[sig_out.len() - 1]
+        );
+
+        let mut sig_in = vec![1.0_f32; 128];
+        apply_fade_in(&mut sig_in, fade_len);
+        assert_eq!(
+            sig_in[0], 0.0,
+            "apply_fade_in(fade_len={fade_len}) first sample did not reach 0.0: {}",
+            sig_in[0]
+        );
+    }
+}
+
+#[test]
+fn gap_003_07_m_noise_stable_at_low_sample_rates() {
+    use math_audio_iir_fir::{Biquad, BiquadFilterType};
+
+    for &sr in &[8_000_u32, 16_000, 22_050, 44_100] {
+        let sig = gen_m_noise_seeded(0.5, sr, 0.25, 42);
+        assert_eq!(sig.len(), frames_for(0.25, sr));
+        assert!(
+            sig.iter().all(|s| s.is_finite() && s.abs() <= 0.999_999),
+            "gen_m_noise_seeded at sr={sr} produced non-finite or unclipped sample"
+        );
+        let rms = (sig
+            .iter()
+            .map(|&x| f64::from(x) * f64::from(x))
+            .sum::<f64>()
+            / sig.len() as f64)
+            .sqrt();
+        assert!(
+            rms > 1e-3,
+            "gen_m_noise_seeded at sr={sr} collapsed to silence: rms={rms}"
+        );
+    }
+
+    // At 8 kHz (Nyquist 4 kHz), the 6.3 kHz (+12 dB), 12 kHz (-4 dB), and 22 kHz stages
+    // are above Nyquist and must be skipped rather than piling up at 3.99 kHz.
+    let sig_8k = gen_m_noise_seeded(0.5, 8_000, 0.1, 42);
+    let mut seed = 42_u64;
+    let mut f_hp = Biquad::new(BiquadFilterType::Highpass, 20.0, 8_000.0, 0.0, 0.0);
+    let mut f_ls = Biquad::new(BiquadFilterType::Lowshelf, 100.0, 8_000.0, 0.6, 5.0);
+    let mut expected = Vec::with_capacity(sig_8k.len());
+    for _ in 0..sig_8k.len() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let random_u32 = ((seed >> 33) ^ seed) as u32;
+        let white = (random_u32 as f64 / u32::MAX as f64) * 2.0 - 1.0;
+        let s = f_ls.process(f_hp.process(white));
+        expected.push(clip((0.5 * s) as f32));
+    }
+    let max_diff = sig_8k
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-6,
+        "gen_m_noise_seeded at 8 kHz did not bypass above-Nyquist stages: max_diff={max_diff}"
+    );
+}

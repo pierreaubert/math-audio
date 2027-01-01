@@ -6,6 +6,9 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (0, 0, ..., 0)
 /// Bounds: x_i in [-600, 600]
 pub fn griewank2(x: &Array1<f64>) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
     let sum_squares: f64 = x.iter().map(|&xi| xi.powi(2)).sum();
     let product_cos: f64 = x
         .iter()

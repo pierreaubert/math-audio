@@ -9,10 +9,10 @@ use num_complex::Complex64;
 use rustfft::FftPlanner;
 use rustfft::num_traits::Zero;
 
-use super::super::fir::generate_window;
+use super::super::fir::generate_window_into;
 use super::fir_design_config::FirDesignConfig;
 use super::fir_phase::{FirPhase, finalize_impulse_response};
-use super::misc::interpolate_log_space;
+use super::misc::interpolate_log_space_into;
 use super::pre_ringing_config::{PreRingingConfig, PreRingingMethod, suppress_pre_ringing};
 use super::selective_allpass::{SelectiveAllpassWorkspace, apply_selective_allpass_to_spectrum};
 
@@ -36,9 +36,15 @@ pub(super) fn kirkeby_transition_width(
 pub struct FirDesignContext {
     planner: FftPlanner<f64>,
     complex_buf: Vec<Complex64>,
+    fft_scratch: Vec<Complex64>,
     real_buf: Vec<f64>,
     window_buf: Vec<f64>,
     mag_buf: Vec<f64>,
+    freq_buf: Vec<f64>,
+    interp_buf: Vec<f64>,
+    interp_buf2: Vec<f64>,
+    spectrum_buf: Vec<Complex64>,
+    hilbert_buf: Vec<f64>,
     selective_allpass_ws: SelectiveAllpassWorkspace,
 }
 
@@ -67,11 +73,41 @@ impl FirDesignContext {
         Self {
             planner: FftPlanner::new(),
             complex_buf: Vec::new(),
+            fft_scratch: Vec::new(),
             real_buf: Vec::new(),
             window_buf: Vec::new(),
             mag_buf: Vec::new(),
+            freq_buf: Vec::new(),
+            interp_buf: Vec::new(),
+            interp_buf2: Vec::new(),
+            spectrum_buf: Vec::new(),
+            hilbert_buf: Vec::new(),
             selective_allpass_ws: SelectiveAllpassWorkspace::new(),
         }
+    }
+
+    fn run_fft_forward(&mut self, len: usize) {
+        let fft = self.planner.plan_fft_forward(len);
+        let scratch_len = fft.get_inplace_scratch_len();
+        if self.fft_scratch.len() < scratch_len {
+            self.fft_scratch.resize(scratch_len, Complex64::zero());
+        }
+        fft.process_with_scratch(
+            &mut self.complex_buf[..len],
+            &mut self.fft_scratch[..scratch_len],
+        );
+    }
+
+    fn run_fft_inverse(&mut self, len: usize) {
+        let ifft = self.planner.plan_fft_inverse(len);
+        let scratch_len = ifft.get_inplace_scratch_len();
+        if self.fft_scratch.len() < scratch_len {
+            self.fft_scratch.resize(scratch_len, Complex64::zero());
+        }
+        ifft.process_with_scratch(
+            &mut self.complex_buf[..len],
+            &mut self.fft_scratch[..scratch_len],
+        );
     }
 
     /// Ensure internal buffers can hold the requested sizes.
@@ -126,32 +162,63 @@ impl FirDesignContext {
         );
 
         let n_taps = config.n_taps;
-        let sample_rate = config.sample_rate;
+        if n_taps == 0 {
+            return Vec::new();
+        }
+        let sample_rate = if config.sample_rate.is_finite() && config.sample_rate > 0.0 {
+            config.sample_rate
+        } else {
+            48_000.0
+        };
         let fft_size = (n_taps * 8).next_power_of_two().max(4096);
         let n_bins = fft_size / 2 + 1;
 
-        self.ensure_capacity(fft_size, n_bins.max(n_taps), n_taps);
+        self.ensure_capacity(fft_size, fft_size.max(n_bins), (2 * n_taps).max(n_taps));
 
         let freq_step = sample_rate / fft_size as f64;
-        self.mag_buf.resize(n_bins, 0.0);
-        for (i, v) in self.mag_buf[..n_bins].iter_mut().enumerate() {
+        if self.freq_buf.len() < n_bins {
+            self.freq_buf.resize(n_bins, 0.0);
+        }
+        for (i, v) in self.freq_buf[..n_bins].iter_mut().enumerate() {
             *v = i as f64 * freq_step;
         }
 
-        let interpolated_db = interpolate_log_space(freqs, magnitude_db, &self.mag_buf[..n_bins]);
+        interpolate_log_space_into(
+            freqs,
+            magnitude_db,
+            &self.freq_buf[..n_bins],
+            &mut self.interp_buf,
+        );
 
-        for (i, &db) in interpolated_db.iter().enumerate().take(n_bins) {
-            self.real_buf[i] = 10.0_f64.powf(db / 20.0);
+        if self.mag_buf.len() < n_bins {
+            self.mag_buf.resize(n_bins, 0.0);
         }
-        let magnitude: Vec<f64> = self.real_buf[..n_bins].to_vec();
+        for (dst, &db) in self.mag_buf[..n_bins]
+            .iter_mut()
+            .zip(self.interp_buf[..n_bins].iter())
+        {
+            *dst = 10.0_f64.powf(db / 20.0);
+        }
 
-        let mut spectrum = match config.phase {
-            FirPhase::Linear => magnitude.iter().map(|&m| Complex64::new(m, 0.0)).collect(),
-            FirPhase::Minimum => self.generate_minimum_phase_spectrum(&magnitude, fft_size),
+        if self.spectrum_buf.len() < n_bins {
+            self.spectrum_buf.resize(n_bins, Complex64::zero());
+        }
+        match config.phase {
+            FirPhase::Linear => {
+                for (dst, &m) in self.spectrum_buf[..n_bins]
+                    .iter_mut()
+                    .zip(self.mag_buf[..n_bins].iter())
+                {
+                    *dst = Complex64::new(m, 0.0);
+                }
+            }
+            FirPhase::Minimum => {
+                self.fill_minimum_phase_spectrum(n_bins, fft_size);
+            }
             FirPhase::Kirkeby => {
                 unreachable!("Kirkeby correction must be generated with measurement data")
             }
-        };
+        }
 
         if config.phase == FirPhase::Linear
             && let Some(PreRingingConfig {
@@ -166,9 +233,9 @@ impl FirDesignContext {
             let min_f = config.min_freq.max(freq_step);
             let max_f = config.max_freq.min(sample_rate * 0.5).max(min_f * 1.1);
             apply_selective_allpass_to_spectrum(
+                &self.freq_buf[..n_bins],
                 &self.mag_buf[..n_bins],
-                &magnitude,
-                &mut spectrum,
+                &mut self.spectrum_buf[..n_bins],
                 min_f,
                 max_f,
                 *max_poles,
@@ -177,14 +244,15 @@ impl FirDesignContext {
             );
         }
 
-        let ir = self.spectrum_to_impulse_response(&spectrum, fft_size);
+        self.spectrum_buf_to_impulse_response(n_bins, fft_size);
         finalize_impulse_response(
-            ir,
+            &self.real_buf[..fft_size],
             n_taps,
             config.phase,
             &config.window,
             config.pre_ringing.as_ref(),
             config.sample_rate,
+            &mut self.window_buf,
         )
     }
 
@@ -280,9 +348,24 @@ impl FirDesignContext {
         }
 
         let n_taps = config.n_taps;
-        let sample_rate = config.sample_rate;
-        let min_freq = config.min_freq;
-        let max_freq = config.max_freq;
+        if n_taps == 0 {
+            return Ok(Vec::new());
+        }
+        let sample_rate = if config.sample_rate.is_finite() && config.sample_rate > 0.0 {
+            config.sample_rate
+        } else {
+            48_000.0
+        };
+        let min_freq = if config.min_freq.is_finite() {
+            config.min_freq
+        } else {
+            0.0
+        };
+        let max_freq = if config.max_freq.is_finite() {
+            config.max_freq
+        } else {
+            sample_rate * 0.5
+        };
 
         let fft_len = (n_taps * 4).max(65536).next_power_of_two();
         let num_bins = fft_len / 2 + 1;
@@ -290,14 +373,25 @@ impl FirDesignContext {
 
         self.ensure_capacity(fft_len, fft_len.max(num_bins), n_taps);
 
-        for (i, v) in self.real_buf[..num_bins].iter_mut().enumerate() {
+        if self.freq_buf.len() < num_bins {
+            self.freq_buf.resize(num_bins, 0.0);
+        }
+        for (i, v) in self.freq_buf[..num_bins].iter_mut().enumerate() {
             *v = i as f64 * freq_step;
         }
-        let linear_freqs: Vec<f64> = self.real_buf[..num_bins].to_vec();
 
-        let meas_spl_interp = interpolate_log_space(meas_freqs, meas_magnitude_db, &linear_freqs);
-        let target_spl_interp =
-            interpolate_log_space(meas_freqs, target_magnitude_db, &linear_freqs);
+        interpolate_log_space_into(
+            meas_freqs,
+            meas_magnitude_db,
+            &self.freq_buf[..num_bins],
+            &mut self.interp_buf,
+        );
+        interpolate_log_space_into(
+            meas_freqs,
+            target_magnitude_db,
+            &self.freq_buf[..num_bins],
+            &mut self.interp_buf2,
+        );
 
         let excess_phase_correction: Option<Vec<f64>> = if config.correct_excess_phase {
             meas_phase_deg.map(|phase_deg| {
@@ -321,21 +415,21 @@ impl FirDesignContext {
                     super::super::phase_smooth::interpolate_phase_unwrapped(
                         meas_freqs,
                         &smoothed_phase_rad,
-                        &linear_freqs,
+                        &self.freq_buf[..num_bins],
                     )
                 } else {
                     super::super::phase_smooth::interpolate_phase_complex(
                         meas_freqs,
                         &smoothed_phase_rad,
-                        &linear_freqs,
+                        &self.freq_buf[..num_bins],
                     )
                 };
 
-                let min_phase = self.compute_minimum_phase_from_magnitude(&meas_spl_interp);
+                self.compute_minimum_phase_from_interp_buf(num_bins);
 
                 meas_phase_interp
                     .iter()
-                    .zip(min_phase.iter())
+                    .zip(self.hilbert_buf[..num_bins].iter())
                     .map(|(&measured_rad, &min_rad)| {
                         let excess_rad = measured_rad - min_rad;
                         -excess_rad
@@ -354,8 +448,8 @@ impl FirDesignContext {
         let width = kirkeby_transition_width(sample_rate, fft_len, min_freq, max_freq);
 
         for i in 0..num_bins {
-            let f = linear_freqs[i];
-            let rel_mag = 10.0_f64.powf((meas_spl_interp[i] - target_spl_interp[i]) / 20.0);
+            let f = self.freq_buf[i];
+            let rel_mag = 10.0_f64.powf((self.interp_buf[i] - self.interp_buf2[i]) / 20.0);
 
             let transition = if width <= 0.0 || min_freq > max_freq {
                 0.0
@@ -388,21 +482,25 @@ impl FirDesignContext {
         }
 
         if let Some(project) = projection {
-            let original: Vec<f64> = self.complex_buf[..num_bins]
-                .iter()
-                .map(|value| 20.0 * value.norm().log10())
-                .collect();
-            let mut projected = original.clone();
-            project(&linear_freqs, &mut projected)?;
-            for ((value, before), after) in self.complex_buf[..num_bins]
-                .iter_mut()
-                .zip(original)
-                .zip(projected)
-            {
+            if self.mag_buf.len() < num_bins {
+                self.mag_buf.resize(num_bins, 0.0);
+            }
+            if self.interp_buf.len() < num_bins {
+                self.interp_buf.resize(num_bins, 0.0);
+            }
+            for i in 0..num_bins {
+                let db = 20.0 * self.complex_buf[i].norm().log10();
+                self.mag_buf[i] = db;
+                self.interp_buf[i] = db;
+            }
+            project(&self.freq_buf[..num_bins], &mut self.interp_buf[..num_bins])?;
+            for i in 0..num_bins {
+                let before = self.mag_buf[i];
+                let after = self.interp_buf[i];
                 if before != after {
                     // Positive real scaling preserves the computed phase. A
                     // no-op projection leaves every spectrum bit untouched.
-                    *value *= 10.0_f64.powf((after - before) / 20.0);
+                    self.complex_buf[i] *= 10.0_f64.powf((after - before) / 20.0);
                 }
             }
         }
@@ -417,12 +515,14 @@ impl FirDesignContext {
             ..
         }) = &config.pre_ringing
         {
-            self.mag_buf.resize(num_bins, 0.0);
+            if self.mag_buf.len() < num_bins {
+                self.mag_buf.resize(num_bins, 0.0);
+            }
             for i in 0..num_bins {
                 self.mag_buf[i] = self.complex_buf[i].norm();
             }
             let plan = apply_selective_allpass_to_spectrum(
-                &linear_freqs,
+                &self.freq_buf[..num_bins],
                 &self.mag_buf[..num_bins],
                 &mut self.complex_buf[..num_bins],
                 min_freq,
@@ -440,8 +540,7 @@ impl FirDesignContext {
             self.complex_buf[fft_len - i] = self.complex_buf[i].conj();
         }
 
-        let ifft = self.planner.plan_fft_inverse(fft_len);
-        ifft.process(&mut self.complex_buf[..fft_len]);
+        self.run_fft_inverse(fft_len);
 
         for i in 0..fft_len {
             self.real_buf[i] = self.complex_buf[i].re / fft_len as f64;
@@ -457,18 +556,21 @@ impl FirDesignContext {
             // keeping the interior flat at 1.0 and applying the configured window only
             // on the outer 15% edges.
             let edge = (n_taps / 7).max(1);
-            let taper = generate_window(2 * edge, config.window, 5.0);
+            let taper_len = 2 * edge;
+            if self.interp_buf.len() < taper_len {
+                self.interp_buf.resize(taper_len, 0.0);
+            }
+            generate_window_into(taper_len, config.window, 5.0, &mut self.interp_buf);
             self.window_buf[..n_taps].fill(1.0);
             for i in 0..edge {
-                self.window_buf[i] = taper[i];
-                self.window_buf[n_taps - 1 - i] = taper[i];
+                self.window_buf[i] = self.interp_buf[i];
+                self.window_buf[n_taps - 1 - i] = self.interp_buf[i];
             }
         } else {
             // Kaiser beta 5.0 matches fir_phase.rs; beta is ignored by
             // the other window types, and 0.0 would silently turn Kaiser
             // into a rectangular window.
-            let window = generate_window(n_taps, config.window, 5.0);
-            self.window_buf[..n_taps].copy_from_slice(&window[..n_taps]);
+            generate_window_into(n_taps, config.window, 5.0, &mut self.window_buf);
         }
         let mut coeffs = vec![0.0; n_taps];
         for (i, coeff) in coeffs.iter_mut().enumerate() {
@@ -487,18 +589,13 @@ impl FirDesignContext {
         Ok(coeffs)
     }
 
-    /// Convert a magnitude spectrum to a minimum-phase complex spectrum.
-    fn generate_minimum_phase_spectrum(
-        &mut self,
-        magnitude: &[f64],
-        fft_size: usize,
-    ) -> Vec<Complex64> {
-        let n_bins = magnitude.len();
+    /// Convert `self.mag_buf[..n_bins]` into a minimum-phase complex spectrum in `self.spectrum_buf[..n_bins]`.
+    fn fill_minimum_phase_spectrum(&mut self, n_bins: usize, fft_size: usize) {
         self.ensure_capacity(fft_size, 0, 0);
         self.complex_buf[..fft_size].fill(Complex64::zero());
 
-        for (i, &m) in magnitude.iter().enumerate().take(n_bins) {
-            self.complex_buf[i] = Complex64::new(m.max(1e-9).ln(), 0.0);
+        for i in 0..n_bins {
+            self.complex_buf[i] = Complex64::new(self.mag_buf[i].max(1e-9).ln(), 0.0);
         }
 
         for i in 1..n_bins {
@@ -509,8 +606,7 @@ impl FirDesignContext {
             self.complex_buf[n_bins - 1] = Complex64::new(nyquist.re, 0.0);
         }
 
-        let ifft = self.planner.plan_fft_inverse(fft_size);
-        ifft.process(&mut self.complex_buf[..fft_size]);
+        self.run_fft_inverse(fft_size);
         for x in &mut self.complex_buf[..fft_size] {
             *x /= fft_size as f64;
         }
@@ -523,90 +619,79 @@ impl FirDesignContext {
             *v = Complex64::zero();
         }
 
-        let fft = self.planner.plan_fft_forward(fft_size);
-        fft.process(&mut self.complex_buf[..fft_size]);
+        self.run_fft_forward(fft_size);
 
-        self.complex_buf[..n_bins].iter().map(|c| c.exp()).collect()
+        for (dst, &c) in self.spectrum_buf[..n_bins]
+            .iter_mut()
+            .zip(self.complex_buf[..n_bins].iter())
+        {
+            *dst = c.exp();
+        }
     }
 
-    /// Convert a complex spectrum to a real impulse response via IFFT.
-    fn spectrum_to_impulse_response(&mut self, spectrum: &[Complex64], fft_size: usize) -> &[f64] {
-        let n_bins = spectrum.len();
+    /// Convert `self.spectrum_buf[..n_bins]` to a real impulse response in `self.real_buf[..fft_size]`.
+    fn spectrum_buf_to_impulse_response(&mut self, n_bins: usize, fft_size: usize) {
         self.ensure_capacity(fft_size, fft_size, 0);
         self.complex_buf[..fft_size].fill(Complex64::zero());
 
-        self.complex_buf[0] = spectrum[0];
-        for (i, s) in spectrum.iter().enumerate().take(n_bins).skip(1) {
-            self.complex_buf[i] = *s;
+        self.complex_buf[0] = self.spectrum_buf[0];
+        for i in 1..n_bins {
+            let s = self.spectrum_buf[i];
+            self.complex_buf[i] = s;
             self.complex_buf[fft_size - i] = s.conj();
         }
         if fft_size.is_multiple_of(2) {
-            self.complex_buf[n_bins - 1] = Complex64::new(spectrum[n_bins - 1].norm(), 0.0);
+            self.complex_buf[n_bins - 1] =
+                Complex64::new(self.spectrum_buf[n_bins - 1].norm(), 0.0);
         }
 
-        let ifft = self.planner.plan_fft_inverse(fft_size);
-        ifft.process(&mut self.complex_buf[..fft_size]);
+        self.run_fft_inverse(fft_size);
 
         for i in 0..fft_size {
             self.real_buf[i] = self.complex_buf[i].re / fft_size as f64;
         }
-
-        &self.real_buf[..fft_size]
     }
 
-    /// Compute minimum phase from magnitude response using Hilbert transform.
-    fn compute_minimum_phase_from_magnitude(&mut self, magnitude_db: &[f64]) -> Vec<f64> {
-        let n = magnitude_db.len();
+    /// Compute minimum phase from `self.interp_buf[..n]` using Hilbert transform,
+    /// storing the result in `self.hilbert_buf[..n]`.
+    fn compute_minimum_phase_from_interp_buf(&mut self, n: usize) {
+        if self.hilbert_buf.len() < n {
+            self.hilbert_buf.resize(n, 0.0);
+        }
         if n <= 1 {
-            return vec![0.0; n];
+            self.hilbert_buf[..n].fill(0.0);
+            return;
         }
 
         // The input spans DC through Nyquist. Mirror the interior bins to
         // complete the even, periodic log-magnitude spectrum of a real filter.
         // Zero padding this one-sided spectrum invents a discontinuity and
         // turns a constant calibration offset into spurious minimum phase.
-        let mut ln_mag: Vec<f64> = magnitude_db
-            .iter()
-            .map(|db| db / 20.0 * 10.0_f64.ln())
-            .collect();
-        for i in (1..n - 1).rev() {
-            ln_mag.push(ln_mag[i]);
+        let n_fft = 2 * n - 2;
+        self.ensure_capacity(n_fft, 0, 0);
+        let scale = 10.0_f64.ln() / 20.0;
+        for i in 0..n {
+            self.complex_buf[i] = Complex64::new(self.interp_buf[i] * scale, 0.0);
         }
-        let phase_rad = self.hilbert_transform(&ln_mag);
-        phase_rad[..n].iter().map(|&p| -p).collect()
-    }
-
-    /// Compute the Hilbert transform of a signal using FFT.
-    fn hilbert_transform(&mut self, signal: &[f64]) -> Vec<f64> {
-        let n = signal.len();
-        if n == 0 {
-            return Vec::new();
+        for i in 1..n - 1 {
+            self.complex_buf[n_fft - i] = self.complex_buf[i];
         }
 
-        let n_fft = n;
-        self.ensure_capacity(n_fft, n, 0);
-        self.complex_buf[..n_fft].fill(Complex64::zero());
-
-        for (i, &s) in signal.iter().enumerate().take(n) {
-            self.complex_buf[i] = Complex64::new(s, 0.0);
-        }
-
-        let fft = self.planner.plan_fft_forward(n_fft);
-        fft.process(&mut self.complex_buf[..n_fft]);
+        self.run_fft_forward(n_fft);
 
         let half = n_fft / 2;
         for s in self.complex_buf.iter_mut().take(half).skip(1) {
             *s *= 2.0;
         }
-        for s in self.complex_buf.iter_mut().skip(half + 1) {
+        for s in self.complex_buf.iter_mut().take(n_fft).skip(half + 1) {
             *s = Complex64::zero();
         }
 
-        let ifft = self.planner.plan_fft_inverse(n_fft);
-        ifft.process(&mut self.complex_buf[..n_fft]);
+        self.run_fft_inverse(n_fft);
 
-        (0..n)
-            .map(|i| self.complex_buf[i].im / n_fft as f64)
-            .collect()
+        let inv_n = -1.0 / n_fft as f64;
+        for i in 0..n {
+            self.hilbert_buf[i] = self.complex_buf[i].im * inv_n;
+        }
     }
 }

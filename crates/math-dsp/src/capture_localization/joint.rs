@@ -652,7 +652,7 @@ pub(super) fn joint_weight(loss: JointLoss, residual: f64, sigma: f64) -> Option
     match loss {
         JointLoss::Huber => {
             let huber = (HUBER_SIGMA_MULTIPLE / scaled).min(1.0);
-            huber.is_finite().then(|| huber / (sigma * sigma))
+            huber.is_finite().then_some(huber / (sigma * sigma))
         }
         JointLoss::Tukey(tuning) => {
             if scaled >= tuning {

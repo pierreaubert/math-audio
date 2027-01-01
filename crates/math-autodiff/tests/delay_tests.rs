@@ -200,3 +200,93 @@ fn delay_gradient_matches_finite_difference() {
         }
     }
 }
+
+#[test]
+fn ma1_delay_rejects_nonfinite_alias_decay_db() {
+    let input = random_spectrum(&[1, NFFT / 2 + 1, 1]);
+    let grad_out = random_spectrum(&[1, NFFT / 2 + 1, 1]);
+
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut delay = Delay::<f64>::new(NFFT, 1, 1, 0.0)
+            .unwrap()
+            .with_alias_decay_db(bad);
+        delay.param_grad.fill(2.5);
+        assert!(
+            delay.forward(&input).is_err(),
+            "Delay must reject non-finite alias_decay_db={bad} in forward"
+        );
+        assert!(
+            delay.backward(&input, &input, &grad_out).is_err(),
+            "Delay must reject non-finite alias_decay_db={bad} in backward"
+        );
+        assert!(
+            delay.param_grad.iter().all(|&g| (g - 2.5).abs() == 0.0),
+            "Delay must not mutate param_grad on non-finite alias_decay_db={bad}"
+        );
+        assert!(
+            Delay::<f64>::new(NFFT, 1, 1, 0.0)
+                .unwrap()
+                .try_with_alias_decay_db(bad)
+                .is_err(),
+            "Delay::try_with_alias_decay_db must reject {bad}"
+        );
+
+        let mut pdelay = ParallelDelay::<f64>::new(NFFT, 1, 0.0)
+            .unwrap()
+            .with_alias_decay_db(bad);
+        pdelay.param_grad.fill(2.5);
+        assert!(
+            pdelay.forward(&input).is_err(),
+            "ParallelDelay must reject non-finite alias_decay_db={bad} in forward"
+        );
+        assert!(
+            pdelay.backward(&input, &input, &grad_out).is_err(),
+            "ParallelDelay must reject non-finite alias_decay_db={bad} in backward"
+        );
+        assert!(
+            pdelay.param_grad.iter().all(|&g| (g - 2.5).abs() == 0.0),
+            "ParallelDelay must not mutate param_grad on non-finite alias_decay_db={bad}"
+        );
+        assert!(
+            ParallelDelay::<f64>::new(NFFT, 1, 0.0)
+                .unwrap()
+                .try_with_alias_decay_db(bad)
+                .is_err(),
+            "ParallelDelay::try_with_alias_decay_db must reject {bad}"
+        );
+    }
+
+    // Verify ParallelDelay with finite alias_decay_db matches diagonal Delay with same alias_decay_db.
+    let mut d_full = Delay::<f64>::new(NFFT, 2, 2, 0.5)
+        .unwrap()
+        .try_with_alias_decay_db(20.0)
+        .unwrap();
+    d_full.param[[0, 0]] = 1.5;
+    d_full.param[[1, 1]] = 2.5;
+    let mut d_par = ParallelDelay::<f64>::new(NFFT, 2, 0.5)
+        .unwrap()
+        .try_with_alias_decay_db(20.0)
+        .unwrap();
+    d_par.param[[0]] = 1.5;
+    d_par.param[[1]] = 2.5;
+
+    let inp2 = random_spectrum(&[1, NFFT / 2 + 1, 2]);
+    let out_par = d_par.forward(&inp2).unwrap();
+    let out_full = d_full.forward(&inp2).unwrap();
+    // Compare ParallelDelay damped response against diagonal Delay with identical alias_decay_db.
+    for ch in 0..2 {
+        for k in 0..=(NFFT / 2) {
+            // Diagonal channel output of Delay(diag) equals ParallelDelay when off-diagonals are zeroed.
+            let mut single_in = DiffTensor::zeros(IxDyn(&[1, NFFT / 2 + 1, 2]));
+            single_in.data[[0, k, ch]] = inp2.data[[0, k, ch]];
+            let out_s = d_full.forward(&single_in).unwrap();
+            assert!(
+                (out_par.data[[0, k, ch]] - out_s.data[[0, k, ch]]).norm() < 1e-12,
+                "ParallelDelay damped response mismatch at ch={ch} bin={k}: {:?} vs {:?}",
+                out_par.data[[0, k, ch]],
+                out_s.data[[0, k, ch]]
+            );
+        }
+    }
+    let _ = out_full;
+}

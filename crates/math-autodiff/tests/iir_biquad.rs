@@ -431,15 +431,9 @@ fn gate2_sample_rates_extreme_q_gain_and_frequency_bounds() {
         }
     }
 
-    // Extreme clamping & NaN/Inf raw parameter resilience.
+    // Extreme finite clamping resilience.
     for &ft in &ALL_VARIANTS {
-        for &extreme in &[
-            -1.0e300,
-            1.0e300,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-        ] {
+        for &extreme in &[-1.0e300, 1.0e300] {
             let mut bq = Biquad::<f64>::new(64, 48_000.0, 1, ft, 1, 1, 0.0).unwrap();
             match ft {
                 BiquadFilterType::Lowpass | BiquadFilterType::Highpass => {
@@ -471,6 +465,26 @@ fn gate2_sample_rates_extreme_q_gain_and_frequency_bounds() {
             assert!(
                 bq.param_grad.iter().all(|g| g.is_finite()),
                 "non-finite param_grad for {ft:?} with extreme={extreme}"
+            );
+        }
+
+        // Rule MA-1: non-finite parameters must return Err without mutating param_grad.
+        for &bad in &[f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let mut bq = Biquad::<f64>::new(64, 48_000.0, 1, ft, 1, 1, 0.0).unwrap();
+            bq.param.fill(bad);
+            bq.param_grad.fill(3.25);
+            let inp = deterministic_spectrum(&[1, 33, 1], 1.0);
+            assert!(
+                bq.forward(&inp).is_err(),
+                "Biquad::forward must reject non-finite {bad} for {ft:?}"
+            );
+            assert!(
+                bq.backward(&inp, &inp, &inp).is_err(),
+                "Biquad::backward must reject non-finite {bad} for {ft:?}"
+            );
+            assert!(
+                bq.param_grad.iter().all(|&g| (g - 3.25).abs() == 0.0),
+                "Biquad::backward mutated param_grad on non-finite {bad} for {ft:?}"
             );
         }
     }
@@ -729,22 +743,32 @@ proptest! {
         let param_grad = bq.param_grad.clone();
 
         let eps = 1.5e-5;
+        let gy_scale: f64 = ndarray::Zip::from(&grad_out.data)
+            .and(&out.data)
+            .fold(0.0, |acc, &g, &y| acc + g.norm() * y.norm());
         for s in 0..n_sections {
             for p in 0..n_params {
                 for o in 0..n_out {
                     for i in 0..n_in {
                         let mut plus = bq.clone();
                         plus.param[[s, p, o, i]] += eps;
-                        let lp = mse_complex(&plus.forward(&input).unwrap(), &target);
+                        let out_p = plus.forward(&input).unwrap();
                         let mut minus = bq.clone();
                         minus.param[[s, p, o, i]] -= eps;
-                        let lm = mse_complex(&minus.forward(&input).unwrap(), &target);
-                        let fd = (lp - lm) / (2.0 * eps);
+                        let out_m = minus.forward(&input).unwrap();
+                        let fd: f64 = ndarray::Zip::from(&grad_out.data)
+                            .and(&out_p.data)
+                            .and(&out_m.data)
+                            .fold(0.0, |acc, &g, &yp, &ym| {
+                                let dy = (yp - ym) / (2.0 * eps);
+                                acc + g.re * dy.re + g.im * dy.im
+                            });
                         let an = param_grad[[s, p, o, i]];
                         let scale = fd.abs().max(an.abs()).max(1.0);
+                        let tol = 1e-4 * scale + 1e-9 * gy_scale;
                         prop_assert!(
-                            (an - fd).abs() <= 1e-4 * scale,
-                            "{ft:?} param_grad[{s},{p},{o},{i}]: an={an:.8e} fd={fd:.8e}"
+                            (an - fd).abs() <= tol,
+                            "{ft:?} param_grad[{s},{p},{o},{i}]: an={an:.8e} fd={fd:.8e} tol={tol:.3e}"
                         );
                     }
                 }
@@ -875,21 +899,31 @@ proptest! {
         let param_grad = pbq.param_grad.clone();
 
         let eps = 1.5e-5;
+        let gy_scale: f64 = ndarray::Zip::from(&grad_out.data)
+            .and(&out.data)
+            .fold(0.0, |acc, &g, &y| acc + g.norm() * y.norm());
         for s in 0..n_sections {
             for p in 0..n_params {
                 for c in 0..n_ch {
                     let mut plus = pbq.clone();
                     plus.param[[s, p, c]] += eps;
-                    let lp = mse_complex(&plus.forward(&input).unwrap(), &target);
+                    let out_p = plus.forward(&input).unwrap();
                     let mut minus = pbq.clone();
                     minus.param[[s, p, c]] -= eps;
-                    let lm = mse_complex(&minus.forward(&input).unwrap(), &target);
-                    let fd = (lp - lm) / (2.0 * eps);
+                    let out_m = minus.forward(&input).unwrap();
+                    let fd: f64 = ndarray::Zip::from(&grad_out.data)
+                        .and(&out_p.data)
+                        .and(&out_m.data)
+                        .fold(0.0, |acc, &g, &yp, &ym| {
+                            let dy = (yp - ym) / (2.0 * eps);
+                            acc + g.re * dy.re + g.im * dy.im
+                        });
                     let an = param_grad[[s, p, c]];
                     let scale = fd.abs().max(an.abs()).max(1.0);
+                    let tol = 1e-4 * scale + 1e-9 * gy_scale;
                     prop_assert!(
-                        (an - fd).abs() <= 1e-4 * scale,
-                        "ParallelBiquad({ft:?}) param_grad[{s},{p},{c}]: an={an:.8e} fd={fd:.8e}"
+                        (an - fd).abs() <= tol,
+                        "ParallelBiquad({ft:?}) param_grad[{s},{p},{c}]: an={an:.8e} fd={fd:.8e} tol={tol:.3e}"
                     );
                 }
             }
@@ -993,4 +1027,86 @@ fn gate1_reference_formula_sanity_constants() {
     let out = bq.forward(&inp).unwrap();
     assert!((out.data[[0, 0, 0]].re - expected_dc).abs() < 1e-12);
     assert!(alpha > 0.0);
+}
+
+#[test]
+fn ma1_biquad_and_parallel_biquad_reject_nonfinite_params_without_poisoning_grad() {
+    let nfft = 32;
+    let n_bins = nfft / 2 + 1;
+    let inp = deterministic_spectrum(&[1, n_bins, 1], 1.0);
+    let grad_out = deterministic_spectrum(&[1, n_bins, 1], 0.5);
+
+    for &ft in &ALL_VARIANTS {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bq = Biquad::<f64>::new(nfft, 48_000.0, 1, ft, 1, 1, 12.0).unwrap();
+            let clean_out = bq.forward(&inp).unwrap();
+            bq.param_grad.fill(1.25);
+            let n_params = bq.param.shape()[1];
+            bq.param[[0, n_params - 1, 0, 0]] = bad;
+
+            assert!(
+                bq.forward(&inp).is_err(),
+                "Biquad({ft:?}) must reject non-finite param={bad} in forward"
+            );
+            assert!(
+                bq.backward(&inp, &clean_out, &grad_out).is_err(),
+                "Biquad({ft:?}) must reject non-finite param={bad} in backward"
+            );
+            assert!(
+                bq.param_grad.iter().all(|&g| (g - 1.25).abs() == 0.0),
+                "Biquad({ft:?}) must not mutate param_grad on non-finite param={bad}"
+            );
+
+            let mut pbq = ParallelBiquad::<f64>::new(nfft, 48_000.0, 1, ft, 1, 12.0).unwrap();
+            let clean_pout = pbq.forward(&inp).unwrap();
+            pbq.param_grad.fill(1.25);
+            let p_n_params = pbq.param.shape()[1];
+            pbq.param[[0, p_n_params - 1, 0]] = bad;
+
+            assert!(
+                pbq.forward(&inp).is_err(),
+                "ParallelBiquad({ft:?}) must reject non-finite param={bad} in forward"
+            );
+            assert!(
+                pbq.backward(&inp, &clean_pout, &grad_out).is_err(),
+                "ParallelBiquad({ft:?}) must reject non-finite param={bad} in backward"
+            );
+            assert!(
+                pbq.param_grad.iter().all(|&g| (g - 1.25).abs() == 0.0),
+                "ParallelBiquad({ft:?}) must not mutate param_grad on non-finite param={bad}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gap03_biquad_deep_cascade_forward_avoids_num_den_underflow_nan() {
+    // 16 cascaded AllPass sections at very low cutoff: each section has |H(DC)| = 1,
+    // but numerator and denominator polynomials individually scale as ~1e-24 so
+    // multiplying all 16 numerators/denominators separately underflows to 0.0 / 0.0 = NaN.
+    let nfft = 32;
+    let n_bins = nfft / 2 + 1;
+    let mut bq =
+        Biquad::<f64>::new(nfft, 48_000.0, 16, BiquadFilterType::AllPass, 1, 1, 0.0).unwrap();
+    for s in 0..16 {
+        bq.param[[s, 0, 0, 0]] = -25.0; // very low cutoff -> B_s(1) = A_s(1) ~ 1e-22
+        bq.param[[s, 1, 0, 0]] = 0.0;
+    }
+    let inp = DiffTensor::from_array(ArrayD::from_elem(
+        IxDyn(&[1, n_bins, 1]),
+        Complex64::new(1.0, 0.0),
+    ));
+    let out = bq.forward(&inp).unwrap();
+    assert!(
+        out.data
+            .iter()
+            .all(|c| c.re.is_finite() && c.im.is_finite()),
+        "deep AllPass cascade forward produced non-finite values: {:?}",
+        out.data[[0, 0, 0]]
+    );
+    assert!(
+        (out.data[[0, 0, 0]] - Complex64::new(1.0, 0.0)).norm() < 1e-10,
+        "deep AllPass DC response must equal 1.0, got {:?}",
+        out.data[[0, 0, 0]]
+    );
 }

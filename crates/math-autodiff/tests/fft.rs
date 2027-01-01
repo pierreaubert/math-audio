@@ -849,3 +849,62 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn ma3_simd_copy_helpers_match_scalar_reference_across_lengths() {
+    use math_audio_autodiff::fft::{copy_real_parts_scalar, store_real_as_complex_scalar};
+
+    let lengths = [0usize, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 63, 257, 4096];
+    let scales = [1.0_f64, -2.5, 0.125, 0.0];
+
+    for &len in &lengths {
+        let src64: Vec<Complex<f64>> = (0..len)
+            .map(|i| {
+                let re = ((i as f64) * 0.37 - 1.2).sin() * 13.7;
+                let im = ((i as f64) * 0.71 + 0.4).cos() * 9.3;
+                Complex::new(re, im)
+            })
+            .collect();
+        let mut real_simd64 = vec![f64::NAN; len];
+        let mut real_ref64 = vec![f64::NAN; len];
+        f64::copy_real_parts(&src64, &mut real_simd64);
+        copy_real_parts_scalar(&src64, &mut real_ref64);
+        assert_eq!(
+            real_simd64, real_ref64,
+            "f64 copy_real_parts mismatch at len={len}"
+        );
+
+        let src32: Vec<Complex<f32>> = src64
+            .iter()
+            .map(|c| Complex::new(c.re as f32, c.im as f32))
+            .collect();
+        let mut real_simd32 = vec![f32::NAN; len];
+        let mut real_ref32 = vec![f32::NAN; len];
+        f32::copy_real_parts(&src32, &mut real_simd32);
+        copy_real_parts_scalar(&src32, &mut real_ref32);
+        assert_eq!(
+            real_simd32, real_ref32,
+            "f32 copy_real_parts mismatch at len={len}"
+        );
+
+        for &scale in &scales {
+            let mut dst_simd64 = vec![Complex::new(f64::NAN, f64::NAN); len];
+            let mut dst_ref64 = vec![Complex::new(f64::NAN, f64::NAN); len];
+            f64::store_real_as_complex(&real_ref64, &mut dst_simd64, scale);
+            store_real_as_complex_scalar(&real_ref64, &mut dst_ref64, scale);
+            assert_eq!(
+                dst_simd64, dst_ref64,
+                "f64 store_real_as_complex mismatch at len={len}, scale={scale}"
+            );
+
+            let mut dst_simd32 = vec![Complex::new(f32::NAN, f32::NAN); len];
+            let mut dst_ref32 = vec![Complex::new(f32::NAN, f32::NAN); len];
+            f32::store_real_as_complex(&real_ref32, &mut dst_simd32, scale as f32);
+            store_real_as_complex_scalar(&real_ref32, &mut dst_ref32, scale as f32);
+            assert_eq!(
+                dst_simd32, dst_ref32,
+                "f32 store_real_as_complex mismatch at len={len}, scale={scale}"
+            );
+        }
+    }
+}

@@ -11,34 +11,81 @@
 //!   both `det = +1` and `det = -1` components of `O(n)`, unlike skew-symmetric
 //!   matrix exponentials which are restricted to `SO(n)`).
 
+use crate::error::AutodiffError;
 use crate::module::{Scalar, fconst};
 
 /// Log-frequency coordinate map: `fc = f_min * (f_max / f_min)^sigmoid(raw)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogFrequency<T: Scalar> {
-    /// Minimum frequency in Hz (must be `> 0`).
+    /// Minimum frequency in Hz (must be finite and `> 0`).
     pub f_min: T,
-    /// Maximum frequency in Hz (must be `> f_min`).
+    /// Maximum frequency in Hz (must be finite and `> f_min`).
     pub f_max: T,
 }
 
 impl<T: Scalar> LogFrequency<T> {
+    /// Fallible constructor for a log-frequency map on `[f_min, f_max]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `f_min` or `f_max` is non-finite, `f_min <= 0`, or `f_max <= f_min`.
+    pub fn try_new(f_min: T, f_max: T) -> Result<Self, AutodiffError> {
+        if !f_min.is_finite() || !f_max.is_finite() {
+            return Err(AutodiffError::Message(
+                "LogFrequency: f_min and f_max must be finite".to_string(),
+            ));
+        }
+        if f_min <= T::zero() {
+            return Err(AutodiffError::Message(
+                "LogFrequency: f_min must be positive".to_string(),
+            ));
+        }
+        if f_max <= f_min {
+            return Err(AutodiffError::Message(
+                "LogFrequency: f_max must exceed f_min".to_string(),
+            ));
+        }
+        Ok(Self { f_min, f_max })
+    }
+
     /// Create a new log-frequency map for `[f_min, f_max]`.
     ///
     /// # Panics
     ///
-    /// Panics if `f_min <= 0` or `f_max <= f_min`.
+    /// Panics if `f_min` or `f_max` is non-finite, `f_min <= 0`, or `f_max <= f_min`.
     #[must_use]
     pub fn new(f_min: T, f_max: T) -> Self {
+        assert!(
+            f_min.is_finite() && f_max.is_finite(),
+            "LogFrequency: bounds must be finite"
+        );
         assert!(f_min > T::zero(), "LogFrequency: f_min must be positive");
         assert!(f_max > f_min, "LogFrequency: f_max must exceed f_min");
         Self { f_min, f_max }
     }
 
     /// Map unconstrained `raw` to `(fc, d_fc / d_raw)`.
+    ///
+    /// Non-finite inputs clamp safely to the boundary (`f_min` for `NaN`/`-Inf`,
+    /// `f_max` for `+Inf`) with zero derivative.
     #[must_use]
     pub fn forward_with_deriv(&self, raw: T) -> (T, T) {
-        let sig = T::one() / (T::one() + (-raw).exp());
+        if raw.is_nan() {
+            return (self.f_min, T::zero());
+        }
+        if !raw.is_finite() {
+            return if raw > T::zero() {
+                (self.f_max, T::zero())
+            } else {
+                (self.f_min, T::zero())
+            };
+        }
+        let sig = if raw >= T::zero() {
+            T::one() / (T::one() + (-raw).exp())
+        } else {
+            let e = raw.exp();
+            e / (T::one() + e)
+        };
         let log_ratio = (self.f_max / self.f_min).ln();
         let fc = self.f_min * (log_ratio * sig).exp();
         let dfc_draw = fc * log_ratio * sig * (T::one() - sig);
@@ -46,11 +93,19 @@ impl<T: Scalar> LogFrequency<T> {
     }
 
     /// Inverse map from `fc in (f_min, f_max)` to unconstrained `raw`.
+    ///
+    /// Non-positive or non-finite inputs clamp safely to the interior logit margin.
     #[must_use]
     pub fn inverse(&self, fc: T) -> T {
         let eps = fconst::<T>(1e-6);
-        let log_ratio = (self.f_max / self.f_min).ln();
-        let sig = ((fc / self.f_min).ln() / log_ratio).clamp(eps, T::one() - eps);
+        let sig = if fc.is_nan() || fc <= T::zero() {
+            eps
+        } else if !fc.is_finite() {
+            T::one() - eps
+        } else {
+            let log_ratio = (self.f_max / self.f_min).ln();
+            ((fc / self.f_min).ln() / log_ratio).clamp(eps, T::one() - eps)
+        };
         (sig / (T::one() - sig)).ln()
     }
 }
@@ -66,8 +121,14 @@ pub struct SchurCohnBiquad;
 
 impl SchurCohnBiquad {
     /// Map unconstrained `(u1, u2)` to `([a1, a2], [[da1/du1, da1/du2], [da2/du1, da2/du2]])`.
+    ///
+    /// Non-finite inputs return the origin of the stability triangle (`[0, 0]`)
+    /// with zero Jacobian so poles remain strictly inside the unit disk.
     #[must_use]
     pub fn forward_with_jacobian<T: Scalar>(u1: T, u2: T) -> ([T; 2], [[T; 2]; 2]) {
+        if !u1.is_finite() || !u2.is_finite() {
+            return ([T::zero(), T::zero()], [[T::zero(); 2]; 2]);
+        }
         let k1 = u1.tanh();
         let k2 = u2.tanh();
         let dk1 = T::one() - k1 * k1;
@@ -83,6 +144,9 @@ impl SchurCohnBiquad {
     /// Pull back upstream gradient `[grad_a1, grad_a2]` to `[grad_u1, grad_u2]`.
     #[must_use]
     pub fn backward<T: Scalar>(u1: T, u2: T, grad_a: [T; 2]) -> [T; 2] {
+        if !u1.is_finite() || !u2.is_finite() || !grad_a[0].is_finite() || !grad_a[1].is_finite() {
+            return [T::zero(), T::zero()];
+        }
         let (_, jac) = Self::forward_with_jacobian(u1, u2);
         [
             jac[0][0] * grad_a[0] + jac[1][0] * grad_a[1],
@@ -134,6 +198,27 @@ pub fn householder_matrix<T: Scalar>(v: &[T]) -> Vec<T> {
         }
     }
     h
+}
+
+/// Fallible reverse-mode VJP of [`householder_matrix`]: given upstream matrix
+/// gradient `grad_h` (row-major `n x n`), returns `grad_v` (length `n`).
+///
+/// # Errors
+///
+/// Returns an error if `grad_h.len() != v.len() * v.len()`.
+pub fn try_householder_matrix_vjp<T: Scalar>(
+    v: &[T],
+    grad_h: &[T],
+) -> Result<Vec<T>, AutodiffError> {
+    let n = v.len();
+    if grad_h.len() != n.saturating_mul(n) {
+        return Err(AutodiffError::Message(format!(
+            "householder_matrix_vjp: expected grad_h length {}, got {}",
+            n.saturating_mul(n),
+            grad_h.len()
+        )));
+    }
+    Ok(householder_matrix_vjp(v, grad_h))
 }
 
 /// Exact reverse-mode VJP of [`householder_matrix`]: given upstream matrix

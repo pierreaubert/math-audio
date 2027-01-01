@@ -46,13 +46,6 @@ const SOLVER_TOLERANCE_V: f32 = 1e-4;
 /// Tight rails keep escaped iterates where the diode exponential still has
 /// slope instead of stranded on the exponent clamp with zero derivative.
 const SOLVER_RAIL_V: f32 = 2.0;
-/// Initial-guess clamp in volts.
-///
-/// The guess is the exact linear (diodes-off) node voltage, clamped into
-/// the diode conduction zone so cold starts never begin a long exponential
-/// crawl from the rails. Exact for small signals, within a few Newton
-/// steps everywhere else.
-const INITIAL_GUESS_LIMIT_V: f32 = 0.75;
 /// Loose acceptance band in volts for non-converged iterates.
 ///
 /// A stalled iterate within 1 mV of the root is inaudible (-60 dBFS) and
@@ -186,6 +179,13 @@ impl DiodeClipperModel {
             })
     }
 
+    /// Total Newton iterations executed across channels since the last reset.
+    pub fn solve_iterations(&self) -> u64 {
+        self.channels
+            .iter()
+            .fold(0_u64, |acc, channel| acc.saturating_add(channel.iterations))
+    }
+
     pub fn set_drive_db(&mut self, value: f32) -> Result<(), AnalogError> {
         validate_finite_range("drive_db", value, -60.0, 36.0)?;
         self.drive_db.set_target(value);
@@ -242,8 +242,10 @@ impl DiodeClipperModel {
             .validate(MAX_DEFECT_DELAY_SAMPLES)
             .map_err(|message| AnalogError::InvalidDefectConfig(message.to_string()))?;
         self.defects = defects;
-        if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+        if self.spec.is_some() {
+            for channel in &mut self.channels {
+                channel.defects.set_config(defects);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -317,6 +319,7 @@ impl AnalogProcessor for DiodeClipperModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {
             self.process_frame(frame, spec.channels);
         }
@@ -336,6 +339,7 @@ struct ClipperChannelState {
     defects: DefectState,
     dc_blocker: DcBlocker,
     solves: u64,
+    iterations: u64,
     fallbacks: u64,
 }
 
@@ -348,6 +352,7 @@ impl ClipperChannelState {
             defects: DefectState::new(defects, sample_rate, MAX_DEFECT_DELAY_SAMPLES),
             dc_blocker: DcBlocker::new(sample_rate),
             solves: 0,
+            iterations: 0,
             fallbacks: 0,
         };
         state.reconfigure(sample_rate, corner_hz);
@@ -378,15 +383,35 @@ impl ClipperChannelState {
         let rhs = source + SERIES_RESISTANCE_OHMS * equivalent_current;
         let linear_estimate = (source * inv_r + equivalent_current) / g_lin;
 
-        let mut lo = -SOLVER_RAIL_V;
-        let mut hi = SOLVER_RAIL_V;
-        let mut value = linear_estimate.clamp(-INITIAL_GUESS_LIMIT_V, INITIAL_GUESS_LIMIT_V);
+        let abs_rhs = rhs.abs();
+        let abs_lin = linear_estimate.abs();
+        let nvt = ideality * THERMAL_VOLTAGE;
+        let diode_scale = 2.0 * SERIES_RESISTANCE_OHMS * saturation_current;
+        // Both r_g_lin * |V| and 2*R*Is*sinh(|V|/(N*Vt)) are strictly positive
+        // and sum to |rhs|, so |V*| <= min(|linear_estimate|, N*Vt*asinh(|rhs|/(2*R*Is)))
+        // and sign(V*) == sign(rhs). Initializing at that analytical knee puts
+        // Newton within millivolts of the root in 1-3 iterations.
+        let v_asym = if abs_rhs > 0.0 && diode_scale > 0.0 {
+            nvt * (abs_rhs / diode_scale).asinh()
+        } else {
+            0.0
+        };
+        let mag_guess = abs_lin.min(v_asym).min(SOLVER_RAIL_V);
+        let bracket_mag = (mag_guess * 1.001 + 1e-4).min(SOLVER_RAIL_V);
+        let (mut lo, mut hi, mut value) = if rhs > 0.0 {
+            (0.0_f32, bracket_mag, mag_guess)
+        } else if rhs < 0.0 {
+            (-bracket_mag, 0.0_f32, -mag_guess)
+        } else {
+            (0.0_f32, 0.0_f32, 0.0_f32)
+        };
         let mut best_value = value;
         let mut best_residual = f32::INFINITY;
         let mut converged = false;
 
         self.solves = self.solves.saturating_add(1);
         for _ in 0..SOLVER_MAX_ITERATIONS {
+            self.iterations = self.iterations.saturating_add(1);
             let (diode_i, diode_g) =
                 diode_pair_current_and_slope(value, saturation_current, ideality);
             let residual = r_g_lin * value - rhs + SERIES_RESISTANCE_OHMS * diode_i;
@@ -479,6 +504,7 @@ impl ClipperChannelState {
         self.defects.reset();
         self.dc_blocker.reset();
         self.solves = 0;
+        self.iterations = 0;
         self.fallbacks = 0;
     }
 }

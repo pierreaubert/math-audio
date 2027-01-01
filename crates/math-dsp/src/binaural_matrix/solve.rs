@@ -1,5 +1,4 @@
 use super::transfer_matrix_bin::TransferMatrixBin;
-use super::transfer_matrix_bin::condition_number;
 use super::transfer_matrix_bin::position_errors;
 use super::types::MatrixInverseBin;
 use nalgebra::DMatrix;
@@ -50,6 +49,17 @@ pub fn solve_weighted_regularized_inverse_bin(
     if beta < 0.0 || !beta.is_finite() {
         return Err("beta must be finite and non-negative".to_string());
     }
+    if let Some(db) = max_gain_db
+        && !db.is_finite()
+    {
+        return Err("max_gain_db must be finite".to_string());
+    }
+    if target
+        .iter()
+        .any(|z| !z.re.is_finite() || !z.im.is_finite())
+    {
+        return Err("target entries must be finite".to_string());
+    }
 
     for (idx, matrix) in positions.iter().enumerate() {
         if !weights[idx].is_finite() || weights[idx] < 0.0 {
@@ -58,33 +68,155 @@ pub fn solve_weighted_regularized_inverse_bin(
         if matrix.num_ears != first.num_ears || matrix.num_speakers != first.num_speakers {
             return Err("all transfer matrices must have the same shape".to_string());
         }
+        if matrix
+            .values
+            .iter()
+            .any(|z| !z.re.is_finite() || !z.im.is_finite())
+        {
+            return Err("transfer matrix entries must be finite".to_string());
+        }
     }
 
     let speakers = first.num_speakers;
     let ears = first.num_ears;
+    if speakers == 0 || ears == 0 {
+        return Err("transfer matrix dimensions must be non-zero".to_string());
+    }
     let target_matrix = DMatrix::from_row_slice(ears, ears, target);
-    // Copy each position's transfer matrix once and reuse it for both the
-    // normal-equation accumulation and the reconstruction-error pass below.
+    // Copy each position's transfer matrix once and reuse it across solver and error passes.
     let h_matrices: Vec<DMatrix<Complex64>> =
         positions.iter().map(TransferMatrixBin::as_matrix).collect();
-    let mut normal = DMatrix::<Complex64>::zeros(speakers, speakers);
-    let mut rhs = DMatrix::<Complex64>::zeros(speakers, ears);
 
-    for (h, weight) in h_matrices.iter().zip(weights) {
-        let h_h = h.adjoint();
-        let w = Complex64::new(*weight, 0.0);
-        normal += (&h_h * h) * w;
-        rhs += (h_h * &target_matrix) * w;
+    // Build stacked weighted data operator A_data = [sqrt(w_p) * H_p] for active (w_p > 0)
+    // positions to measure multi-position conditioning without squaring kappa(H).
+    let active_indices: Vec<usize> = weights
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| (w > 0.0).then_some(i))
+        .collect();
+    let active_rows = active_indices.len() * ears;
+    let mut a_data = DMatrix::<Complex64>::zeros(active_rows, speakers);
+    for (block_idx, &pos_idx) in active_indices.iter().enumerate() {
+        let sqrt_w = weights[pos_idx].sqrt();
+        let row_offset = block_idx * ears;
+        let h = &h_matrices[pos_idx];
+        for r in 0..ears {
+            for c in 0..speakers {
+                a_data[(row_offset + r, c)] = h[(r, c)] * sqrt_w;
+            }
+        }
     }
 
-    for idx in 0..speakers {
-        normal[(idx, idx)] += Complex64::new(beta, 0.0);
-    }
+    let (max_sv, min_sv, system_cond) = if active_rows == 0 {
+        (0.0, 0.0, f64::INFINITY)
+    } else {
+        let svd = a_data.svd(false, false);
+        let mut max_s = 0.0_f64;
+        let mut min_s = f64::INFINITY;
+        for &s in svd.singular_values.iter() {
+            if !s.is_finite() {
+                return Err("non-finite singular value in transfer operator".to_string());
+            }
+            if s > max_s {
+                max_s = s;
+            }
+            if s < min_s {
+                min_s = s;
+            }
+        }
+        // An operator with fewer rows than speakers has nullspace -> min_sv = 0.
+        if active_rows < speakers {
+            min_s = 0.0;
+        }
+        let cond = if min_s > 0.0 && max_s.is_finite() {
+            max_s / min_s
+        } else {
+            f64::INFINITY
+        };
+        (max_s, min_s, cond)
+    };
 
-    let mut inverse = normal
-        .lu()
-        .solve(&rhs)
-        .ok_or_else(|| "regularized normal matrix is singular".to_string())?;
+    // Effective conditioning of the regularized stacked operator [A_data; sqrt(beta)*I].
+    let max_aug_sv = (max_sv * max_sv + beta).sqrt();
+    let min_aug_sv = (min_sv * min_sv + beta).sqrt();
+    let aug_cond = if min_aug_sv > 0.0 {
+        max_aug_sv / min_aug_sv
+    } else {
+        f64::INFINITY
+    };
+
+    // Fast Hermitian Cholesky path when the augmented operator is well-conditioned
+    // (avoids kappa^2 normal-equation precision loss); otherwise fall back to a
+    // direct stacked SVD least-squares solve on [A_data; sqrt(beta) I].
+    let cholesky_solution = if aug_cond < 1e6 && max_aug_sv > 0.0 {
+        let mut normal = DMatrix::<Complex64>::zeros(speakers, speakers);
+        let mut rhs = DMatrix::<Complex64>::zeros(speakers, ears);
+        for &pos_idx in &active_indices {
+            let h = &h_matrices[pos_idx];
+            let h_h = h.adjoint();
+            let w = Complex64::new(weights[pos_idx], 0.0);
+            normal += (&h_h * h) * w;
+            rhs += (h_h * &target_matrix) * w;
+        }
+        for idx in 0..speakers {
+            normal[(idx, idx)] += Complex64::new(beta, 0.0);
+        }
+        normal.cholesky().map(|chol| chol.solve(&rhs))
+    } else {
+        None
+    };
+
+    let mut inverse = if let Some(sol) = cholesky_solution {
+        sol
+    } else {
+        if active_rows == 0 {
+            if beta > 0.0 {
+                DMatrix::<Complex64>::zeros(speakers, ears)
+            } else {
+                return Err("regularized normal matrix is singular".to_string());
+            }
+        } else {
+            let extra_rows = if beta > 0.0 { speakers } else { 0 };
+            let total_rows = active_rows + extra_rows;
+            let mut a_aug = DMatrix::<Complex64>::zeros(total_rows, speakers);
+            let mut b_aug = DMatrix::<Complex64>::zeros(total_rows, ears);
+
+            for (block_idx, &pos_idx) in active_indices.iter().enumerate() {
+                let sqrt_w = weights[pos_idx].sqrt();
+                let row_offset = block_idx * ears;
+                let h = &h_matrices[pos_idx];
+                for r in 0..ears {
+                    for c in 0..speakers {
+                        a_aug[(row_offset + r, c)] = h[(r, c)] * sqrt_w;
+                    }
+                    for c in 0..ears {
+                        b_aug[(row_offset + r, c)] = target_matrix[(r, c)] * sqrt_w;
+                    }
+                }
+            }
+            if beta > 0.0 {
+                let sqrt_beta = Complex64::new(beta.sqrt(), 0.0);
+                for idx in 0..speakers {
+                    a_aug[(active_rows + idx, idx)] = sqrt_beta;
+                }
+            }
+
+            let svd = a_aug.svd(true, true);
+            let sv_tol = f64::EPSILON * max_aug_sv * (total_rows.max(speakers) as f64);
+            if beta == 0.0
+                && (total_rows < speakers
+                    || svd.singular_values.len() < speakers
+                    || svd
+                        .singular_values
+                        .iter()
+                        .any(|&s| !s.is_finite() || s <= sv_tol))
+            {
+                return Err("regularized normal matrix is singular".to_string());
+            }
+            svd.solve(&b_aug, sv_tol)
+                .map_err(|_| "regularized normal matrix is singular".to_string())?
+        }
+    };
 
     if let Some(max_gain_db) = max_gain_db {
         let max_gain = 10.0_f64.powf(max_gain_db / 20.0);
@@ -130,7 +262,7 @@ pub fn solve_weighted_regularized_inverse_bin(
 
     Ok(MatrixInverseBin {
         values,
-        condition_number: condition_number(first),
+        condition_number: system_cond,
         reconstruction_error,
         worst_position_error,
     })

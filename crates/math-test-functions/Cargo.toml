@@ -1,6 +1,6 @@
 [package]
 name = "math-test-functions"
-version = "0.6.7"
+version = "0.6.8"
 description = "A collection of non linear functions for testing optimisation algorithms"
 edition = { workspace = true }
 keywords.workspace = true
@@ -11,15 +11,16 @@ license = { workspace = true }
 
 [dependencies]
 ndarray = { workspace = true }
-clap = { workspace = true, features = ["derive"] }
-# `plotly` is gated behind the `plotly` feature (off by default). The library
-# never imports it; only the `plot-functions` binary needs it.
+# `plotly`, `directories`, and `clap` are gated behind the `plotly` feature
+# (off by default). The library never imports them; only the `plot-functions`
+# binary needs them.
+clap = { workspace = true, features = ["derive"], optional = true }
 plotly = { workspace = true, optional = true }
 directories = { workspace = true, optional = true }
 
 [features]
 default = []
-plotly = ["dep:plotly", "dep:directories"]
+plotly = ["dep:plotly", "dep:directories", "dep:clap"]
 
 [lib]
 name = "math_audio_test_functions"

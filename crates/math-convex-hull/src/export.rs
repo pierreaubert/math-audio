@@ -50,6 +50,22 @@ pub fn export_obj<P: AsRef<Path>>(hull: &ConvexHull3D, path: P) -> std::io::Resu
     Ok(())
 }
 
+/// Escape HTML special characters to prevent XSS injection in generated documents.
+fn escape_html(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#x27;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 /// Export a convex hull to HTML with Three.js visualization
 pub fn export_html<P: AsRef<Path>>(
     hull: &ConvexHull3D,
@@ -57,6 +73,7 @@ pub fn export_html<P: AsRef<Path>>(
     title: &str,
 ) -> std::io::Result<()> {
     let mut file = File::create(path)?;
+    let safe_title = escape_html(title);
 
     // Convert hull to JSON
     let vertices_json = hull
@@ -186,6 +203,8 @@ pub fn export_html<P: AsRef<Path>>(
         const size = new THREE.Vector3();
         box.getSize(size);
         const maxDim = Math.max(size.x, size.y, size.z);
+        const cameraNear = Math.max(maxDim * 1e-4, 1e-12);
+        const cameraFar = Math.max(maxDim * 100.0, 10.0);
 
         // ===== LEFT SCENE: Original Points =====
         const sceneLeft = new THREE.Scene();
@@ -194,8 +213,8 @@ pub fn export_html<P: AsRef<Path>>(
         const cameraLeft = new THREE.PerspectiveCamera(
             75,
             window.innerWidth / 2 / window.innerHeight,
-            0.1,
-            1000
+            cameraNear,
+            cameraFar
         );
 
         const rendererLeft = new THREE.WebGLRenderer({{ antialias: true }});
@@ -262,8 +281,8 @@ pub fn export_html<P: AsRef<Path>>(
         const cameraRight = new THREE.PerspectiveCamera(
             75,
             window.innerWidth / 2 / window.innerHeight,
-            0.1,
-            1000
+            cameraNear,
+            cameraFar
         );
 
         const rendererRight = new THREE.WebGLRenderer({{ antialias: true }});
@@ -374,7 +393,7 @@ pub fn export_html<P: AsRef<Path>>(
     </script>
 </body>
 </html>"#,
-        title = title,
+        title = safe_title,
         num_vertices = hull.num_vertices(),
         num_faces = hull.num_faces(),
         volume = hull.volume(),

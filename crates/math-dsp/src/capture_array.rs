@@ -84,13 +84,65 @@ impl MicArray {
             .fold(0.0f64, |m, &v| m.max(v))
     }
 
-    /// True when the array is flat to `tol_m` in z (elevation sign of a
-    /// DOA estimate is then ambiguous — see [`DoaEstimate`]).
+    /// True when the array is planar to within `tol_m` (orthogonal peak-to-peak
+    /// thickness along the minimum-variance principal normal in 3D, invariant
+    /// under rigid rotations; elevation/mirror ambiguity of a DOA estimate is
+    /// then present — see [`DoaEstimate`]).
     pub fn is_coplanar(&self, tol_m: f64) -> bool {
+        if !tol_m.is_finite() || tol_m < 0.0 {
+            return false;
+        }
+        let m = self.positions.len();
+        if m <= 3 {
+            return true;
+        }
+        let inv_m = 1.0 / m as f64;
+        let (mut cx, mut cy, mut cz) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for &[x, y, z] in &self.positions {
+            cx += x;
+            cy += y;
+            cz += z;
+        }
+        cx *= inv_m;
+        cy *= inv_m;
+        cz *= inv_m;
+
+        let (mut sxx, mut sxy, mut sxz, mut syy, mut syz, mut szz) =
+            (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        for &[x, y, z] in &self.positions {
+            let dx = x - cx;
+            let dy = y - cy;
+            let dz = z - cz;
+            sxx += dx * dx;
+            sxy += dx * dy;
+            sxz += dx * dz;
+            syy += dy * dy;
+            syz += dy * dz;
+            szz += dz * dz;
+        }
+        let matrix = nalgebra::Matrix3::new(sxx, sxy, sxz, sxy, syy, syz, sxz, syz, szz);
+        let Some(eigen) = matrix.try_symmetric_eigen(f64::EPSILON, 128) else {
+            return false;
+        };
+        let min_idx = eigen
+            .eigenvalues
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(i, _)| i);
+        let normal = eigen.eigenvectors.column(min_idx);
+        let norm = normal.norm();
+        if !norm.is_finite() || norm <= 0.0 {
+            return true;
+        }
+        let nx = normal.x / norm;
+        let ny = normal.y / norm;
+        let nz = normal.z / norm;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in &self.positions {
-            lo = lo.min(p[2]);
-            hi = hi.max(p[2]);
+        for &[x, y, z] in &self.positions {
+            let proj = (x - cx) * nx + (y - cy) * ny + (z - cz) * nz;
+            lo = lo.min(proj);
+            hi = hi.max(proj);
         }
         hi - lo <= tol_m
     }
@@ -161,6 +213,9 @@ pub fn check_geometry(
     pairs: &[PairDelay],
     tol_samples: f64,
 ) -> Result<f64, String> {
+    if !tol_samples.is_finite() || tol_samples < 0.0 {
+        return Err("check_geometry: tolerance must be finite and non-negative".to_string());
+    }
     if pairs.is_empty() {
         return Err("check_geometry: need at least one pair".to_string());
     }
@@ -394,25 +449,34 @@ pub fn delay_and_sum_power(
         return Err("delay_and_sum_power: channels must be non-empty".to_string());
     }
     let n = channels.iter().map(|ch| ch.len()).min().unwrap_or(0);
+    // Hoist per-microphone plane-wave steering delays outside the sample loop.
+    let delays: Vec<f64> = (0..channels.len())
+        .map(|mic| predicted_delay(array, dir, 0, mic))
+        .collect::<Result<_, _>>()?;
+    let inv_m = 1.0 / channels.len() as f64;
     let mut acc = 0.0f64;
     for i in 0..n {
-        let mut sum = 0.0;
-        for (mic, ch) in channels.iter().enumerate() {
+        let mut sum = 0.0_f32;
+        for (ch, &d) in channels.iter().zip(delays.iter()) {
             // Steer: advance mic `mic` by its plane-wave delay vs mic 0.
-            let d = predicted_delay(array, dir, 0, mic)?;
             let t = i as f64 + d;
-            let i0 = t.floor() as i64;
-            let frac = (t - t.floor()) as f32;
-            let at = |j: i64| {
-                if j < 0 || j >= ch.len() as i64 {
-                    0.0
-                } else {
-                    ch[j as usize]
-                }
+            let t_floor = t.floor();
+            let i0 = t_floor as i64;
+            let frac = (t - t_floor) as f32;
+            let len_i64 = ch.len() as i64;
+            let s0 = if i0 >= 0 && i0 < len_i64 {
+                ch[i0 as usize]
+            } else {
+                0.0
             };
-            sum += at(i0) * (1.0 - frac) + at(i0 + 1) * frac;
+            let s1 = if i0 + 1 >= 0 && i0 + 1 < len_i64 {
+                ch[(i0 + 1) as usize]
+            } else {
+                0.0
+            };
+            sum += s0 * (1.0 - frac) + s1 * frac;
         }
-        acc += (sum as f64 / channels.len() as f64).powi(2);
+        acc += (f64::from(sum) * inv_m).powi(2);
     }
     Ok(acc / n as f64)
 }
@@ -725,5 +789,57 @@ mod tests {
         let good = delay_and_sum_power(&channels, &array, &true_dir).expect("scores");
         let bad = delay_and_sum_power(&channels, &array, &wrong_dir).expect("scores");
         assert!(good > 3.0 * bad, "good {good} bad {bad}");
+    }
+
+    #[test]
+    fn gap_004_04_is_coplanar_handles_vertical_and_tilted_planes() {
+        // Vertical x = 0 plane
+        let vertical = MicArray::new(
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 0.12, 0.0],
+                [0.0, 0.0, 0.12],
+                [0.0, 0.12, 0.12],
+            ],
+            48_000.0,
+        )
+        .unwrap();
+        assert!(
+            vertical.is_coplanar(1e-6),
+            "vertical x=0 planar 4-mic array must be detected as coplanar"
+        );
+
+        // 45-degree tilted plane (y = z)
+        let tilted = MicArray::new(
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.12, 0.0, 0.0],
+                [0.0, 0.12, 0.12],
+                [0.12, 0.12, 0.12],
+            ],
+            48_000.0,
+        )
+        .unwrap();
+        assert!(
+            tilted.is_coplanar(1e-6),
+            "45-degree tilted planar 4-mic array must be detected as coplanar"
+        );
+
+        // 3D tetrahedron is NOT coplanar
+        let tetra = test_array();
+        assert!(!tetra.is_coplanar(1e-3));
+
+        // Invalid tolerances return false
+        assert!(!vertical.is_coplanar(f64::NAN));
+        assert!(!vertical.is_coplanar(-1e-3));
+    }
+
+    #[test]
+    fn gap_004_04_check_geometry_rejects_nan_and_negative_tolerance() {
+        let array = test_array();
+        let dir = dir_from_az_el(30.0, 10.0);
+        let pairs = exact_pairs(&array, &dir);
+        assert!(check_geometry(&array, &dir, &pairs, f64::NAN).is_err());
+        assert!(check_geometry(&array, &dir, &pairs, -0.5).is_err());
     }
 }

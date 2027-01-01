@@ -22,13 +22,19 @@
 )]
 
 use crate::error::AutodiffError;
-use crate::iir::response::BasisCache;
-use crate::iir::response::{SosFrequencyBasis, sos_coefficient_vjp_with_basis};
-use crate::module::{DiffModule, Scalar, fconst, to_f64, validate_spectral_gradient_shape};
+use crate::iir::response::{
+    BasisCache, SosFrequencyBasis, SosVjpScratch, complex_div, sos_coefficient_vjp_with_basis_into,
+};
+use crate::module::{
+    DiffModule, Scalar, fconst, reset_buffer, reset_buffer_with_axis, to_f64,
+    validate_spectral_gradient_shape,
+};
 use crate::tensor::DiffTensor;
+use crate::transfer::{TransferModule, ZContour};
 use math_audio_iir_fir::BiquadFilterType;
 use ndarray::{Array3, Array4, Array5, ArrayD, ArrayView4, ArrayViewMut4, Axis, IxDyn};
 use num_complex::Complex;
+use std::cell::RefCell;
 
 #[path = "biquad/compute.rs"]
 mod compute;
@@ -118,12 +124,13 @@ pub struct Biquad<T = f64> {
     coeff_cache: Option<BiquadCoeffCache>,
     /// Hash of state used to build `coeff_cache`.
     param_hash: u64,
-    /// Reusable working buffers for the backward pass (evaluated in `f64`).
+    /// Reusable working buffers for forward and backward passes (evaluated in `f64`).
+    forward_h: RefCell<Array3<Complex<f64>>>,
     work_h: Array3<Complex<f64>>,
     work_b_response: Array4<Complex<f64>>,
     work_a_response: Array4<Complex<f64>>,
     work_dl_dh: Array3<Complex<f64>>,
-    work_grad_input: ArrayD<Complex<T>>,
+    vjp_scratch: SosVjpScratch<f64>,
 }
 
 impl<T: BasisCache> Biquad<T> {
@@ -205,11 +212,12 @@ impl<T: BasisCache> Biquad<T> {
             alias_decay_db,
             coeff_cache: None,
             param_hash: 0,
+            forward_h: RefCell::new(Array3::zeros((0, 0, 0))),
             work_h: Array3::zeros((0, 0, 0)),
             work_b_response: Array4::zeros((0, 0, 0, 0)),
             work_a_response: Array4::zeros((0, 0, 0, 0)),
             work_dl_dh: Array3::zeros((0, 0, 0)),
-            work_grad_input: ArrayD::zeros(IxDyn(&[])),
+            vjp_scratch: SosVjpScratch::new(),
         })
     }
 
@@ -238,6 +246,11 @@ impl<T: BasisCache> Biquad<T> {
                 "{context}: alias_decay_db must be finite"
             )));
         }
+        if !self.param.iter().all(|v| v.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "{context}: parameter tensor must contain only finite values"
+            )));
+        }
         Ok(())
     }
 
@@ -247,9 +260,8 @@ impl<T: BasisCache> Biquad<T> {
         [1.0, gamma, gamma * gamma]
     }
 
-    /// Return a reference to the cached coefficients, recomputing only when
-    /// `(fs, filter_type, param)` has changed since the last call.
-    fn ensure_coeffs_cached(&mut self) -> Result<&BiquadCoeffCache, AutodiffError> {
+    /// Ensure `coeff_cache` is populated for the current `(fs, filter_type, param)`.
+    fn ensure_coeffs_cached(&mut self) -> Result<(), AutodiffError> {
         let hash = hash_state(self.fs, self.filter_type, &self.param);
         if self.coeff_cache.is_none() || self.param_hash != hash {
             let (b, a, db_dparam, da_dparam) = self.build_coeffs_and_grads()?;
@@ -261,7 +273,7 @@ impl<T: BasisCache> Biquad<T> {
                 da_dparam,
             });
         }
-        Ok(self.coeff_cache.as_ref().expect("cache just populated"))
+        Ok(())
     }
 
     /// Map raw parameters to normalized coefficients and parameter gradients in `f64`.
@@ -312,47 +324,29 @@ impl<T: BasisCache> Biquad<T> {
     }
 }
 
-impl<T: BasisCache> DiffModule<T> for Biquad<T> {
-    #[allow(clippy::too_many_lines)]
-    fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
-        self.validate_scalars("Biquad::forward")?;
-        let input_shape = input.data.shape();
-        if input_shape.len() < 3 {
-            return Err(AutodiffError::Message(format!(
-                "Biquad::forward: input must have at least 3 dimensions, got {:?}",
-                input_shape
-            )));
-        }
-        let n_bins = input_shape[1];
-        let n_in = input_shape[2];
+impl<T: BasisCache> Biquad<T> {
+    fn eval_transfer_f64_into(
+        &self,
+        nfft: usize,
+        gamma: &[f64; 3],
+        h_acc: &mut Array3<Complex<f64>>,
+    ) -> Result<(usize, usize, usize), AutodiffError> {
         let expected_params = n_params_for(self.filter_type);
         let param = biquad_param_view(&self.param, self.n_sections, expected_params)?;
-        let (n_sections, n_params, n_out, n_in_stored) = param.dim();
-        if n_bins != self.n_bins() {
-            return Err(AutodiffError::Message(format!(
-                "Biquad::forward: expected {} frequency bins, got {}",
-                self.n_bins(),
-                n_bins
-            )));
+        let (n_sections, n_params, n_out, n_in) = param.dim();
+        let n_bins = nfft / 2 + 1;
+        let basis = SosFrequencyBasis::<f64>::new(nfft, gamma);
+        if h_acc.dim() == (n_bins, n_out, n_in) {
+            h_acc.fill(Complex::new(1.0_f64, 0.0_f64));
+        } else {
+            *h_acc = Array3::from_elem((n_bins, n_out, n_in), Complex::new(1.0_f64, 0.0_f64));
         }
-        if n_in != n_in_stored {
-            return Err(AutodiffError::Message(format!(
-                "Biquad::forward: expected {} input channels, got {}",
-                n_in_stored, n_in
-            )));
-        }
-
-        let gamma = self.gamma_f64();
-        let basis = SosFrequencyBasis::<f64>::new(self.nfft, &gamma);
-        let mut num_acc = Array3::from_elem((n_bins, n_out, n_in), Complex::new(1.0_f64, 0.0_f64));
-        let mut den_acc = Array3::from_elem((n_bins, n_out, n_in), Complex::new(1.0_f64, 0.0_f64));
-        let basis_slice = basis.response.as_slice().expect("SOS basis is contiguous");
-        let num_slice = num_acc
-            .as_slice_mut()
-            .expect("numerator accumulator is contiguous");
-        let den_slice = den_acc
-            .as_slice_mut()
-            .expect("denominator accumulator is contiguous");
+        let basis_slice = basis.response.as_slice().ok_or_else(|| {
+            AutodiffError::Message("Biquad: SOS basis not contiguous".to_string())
+        })?;
+        let h_slice = h_acc.as_slice_mut().ok_or_else(|| {
+            AutodiffError::Message("Biquad: transfer accumulator not contiguous".to_string())
+        })?;
         let fs_f64 = to_f64(self.fs);
 
         for section in 0..n_sections {
@@ -376,18 +370,64 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
                             a[1] * z1.im + a[2] * z2.im,
                         );
                         let acc_idx = (bin * n_out + out_ch) * n_in + in_ch;
-                        num_slice[acc_idx] *= numerator;
-                        den_slice[acc_idx] *= denominator;
+                        h_slice[acc_idx] *= complex_div(numerator, denominator);
                     }
                 }
             }
         }
+        Ok((n_bins, n_out, n_in))
+    }
+}
 
-        let mut output_shape: Vec<usize> = input_shape.to_vec();
-        output_shape[2] = n_out;
-        let mut output = ArrayD::zeros(IxDyn(&output_shape));
+impl<T: BasisCache> DiffModule<T> for Biquad<T> {
+    fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut out = DiffTensor::zeros(IxDyn(&[0]));
+        self.forward_into(input, &mut out)?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn forward_into(
+        &self,
+        input: &DiffTensor<T>,
+        out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.validate_scalars("Biquad::forward")?;
+        let input_shape = input.data.shape();
+        if input_shape.len() < 3 {
+            return Err(AutodiffError::Message(format!(
+                "Biquad::forward: input must have at least 3 dimensions, got {:?}",
+                input_shape
+            )));
+        }
+        let n_bins = input_shape[1];
+        let n_in = input_shape[2];
+        let expected_params = n_params_for(self.filter_type);
+        let param = biquad_param_view(&self.param, self.n_sections, expected_params)?;
+        let (_, _, n_out, n_in_stored) = param.dim();
+        if n_bins != self.n_bins() {
+            return Err(AutodiffError::Message(format!(
+                "Biquad::forward: expected {} frequency bins, got {}",
+                self.n_bins(),
+                n_bins
+            )));
+        }
+        if n_in != n_in_stored {
+            return Err(AutodiffError::Message(format!(
+                "Biquad::forward: expected {} input channels, got {}",
+                n_in_stored, n_in
+            )));
+        }
+
+        let gamma = self.gamma_f64();
+        let mut h_acc = self.forward_h.borrow_mut();
+        self.eval_transfer_f64_into(self.nfft, &gamma, &mut h_acc)?;
+
+        reset_buffer_with_axis(out, input_shape, 2, n_out);
+        let output = &mut out.data;
 
         if input_shape.len() == 3
+            && let Some(h_slice) = h_acc.as_slice()
             && let Some(input_data) = input.data.as_slice()
             && let Some(output_data) = output.as_slice_mut()
         {
@@ -395,8 +435,7 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
             for out_ch in 0..n_out {
                 for in_ch in 0..n_in {
                     for bin in 0..n_bins {
-                        let acc_idx = (bin * n_out + out_ch) * n_in + in_ch;
-                        let hv = num_slice[acc_idx] / den_slice[acc_idx];
+                        let hv = h_slice[(bin * n_out + out_ch) * n_in + in_ch];
                         let h_val = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
                         for batch_index in 0..batch {
                             let frame = batch_index * n_bins + bin;
@@ -406,7 +445,7 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
                     }
                 }
             }
-            return Ok(DiffTensor::from_array(output));
+            return Ok(());
         }
 
         for bin in 0..n_bins {
@@ -414,8 +453,7 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
                 let input_axis2 = input.data.index_axis(Axis(2), in_ch);
                 let input_bin = input_axis2.index_axis(Axis(1), bin);
                 for out_ch in 0..n_out {
-                    let acc_idx = (bin * n_out + out_ch) * n_in + in_ch;
-                    let hv = num_slice[acc_idx] / den_slice[acc_idx];
+                    let hv = h_acc[[bin, out_ch, in_ch]];
                     let h_val = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
                     let mut output_axis2 = output.index_axis_mut(Axis(1), bin);
                     let mut output_bin = output_axis2.index_axis_mut(Axis(1), out_ch);
@@ -426,16 +464,86 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
             }
         }
 
-        Ok(DiffTensor::from_array(output))
+        Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn backward(
         &mut self,
         input: &DiffTensor<T>,
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut grad_input = DiffTensor::zeros(IxDyn(&[0]));
+        self.backward_into(input, output, grad_output, &mut grad_input)?;
+        Ok(grad_input)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_into(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+        grad_input_out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.backward_params_only(input, output, grad_output)?;
+
+        let input_shape = input.data.shape();
+        let grad_shape = grad_output.data.shape();
+        let n_bins = input_shape[1];
+        let n_in = input_shape[2];
+        let n_out = grad_shape[2];
+
+        reset_buffer(grad_input_out, input_shape);
+        let grad_input = &mut grad_input_out.data;
+
+        if input_shape.len() == 3
+            && grad_shape.len() == 3
+            && let Some(h_data) = self.work_h.as_slice()
+            && let Some(grad_data) = grad_output.data.as_slice()
+            && let Some(grad_input_data) = grad_input.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for in_ch in 0..n_in {
+                for out_ch in 0..n_out {
+                    for bin in 0..n_bins {
+                        let hc = h_data[(bin * n_out + out_ch) * n_in + in_ch].conj();
+                        let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
+                        for batch_index in 0..batch {
+                            let frame = batch_index * n_bins + bin;
+                            grad_input_data[frame * n_in + in_ch] +=
+                                grad_data[frame * n_out + out_ch] * h_conj;
+                        }
+                    }
+                }
+            }
+        } else {
+            for in_ch in 0..n_in {
+                for out_ch in 0..n_out {
+                    for bin in 0..n_bins {
+                        let hc = self.work_h[[bin, out_ch, in_ch]].conj();
+                        let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
+                        let grad_axis2 = grad_output.data.index_axis(Axis(2), out_ch);
+                        let grad_bin = grad_axis2.index_axis(Axis(1), bin);
+                        let mut input_axis2 = grad_input.index_axis_mut(Axis(2), in_ch);
+                        let mut input_bin = input_axis2.index_axis_mut(Axis(1), bin);
+                        for (destination, &gradient) in input_bin.iter_mut().zip(grad_bin.iter()) {
+                            *destination += gradient * h_conj;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_params_only(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         self.validate_scalars("Biquad::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -459,12 +567,12 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
             let view = biquad_param_view(&self.param, self.n_sections, expected_params)?;
             view.dim()
         };
-        let param_shape_vec = self.param.shape().to_vec();
-        if self.param_grad.shape() != param_shape_vec.as_slice() {
+        let expected_param_shape = [n_sections, n_params, n_out, n_in_stored];
+        if self.param_grad.shape() != expected_param_shape {
             return Err(AutodiffError::Message(format!(
                 "Biquad::backward: param_grad shape {:?} does not match param shape {:?}",
                 self.param_grad.shape(),
-                param_shape_vec
+                expected_param_shape
             )));
         }
         validate_spectral_gradient_shape("Biquad::backward", input_shape, grad_shape, n_out)?;
@@ -507,11 +615,6 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
             if self.work_a_response.dim() != (n_sections, n_bins, n_out, n_in) {
                 self.work_a_response = Array4::zeros((n_sections, n_bins, n_out, n_in));
             }
-            if self.work_grad_input.shape() != input_shape {
-                self.work_grad_input = ArrayD::zeros(IxDyn(input_shape));
-            }
-            self.work_grad_input
-                .fill(Complex::new(T::zero(), T::zero()));
 
             self.work_dl_dh.fill(Complex::new(0.0, 0.0));
             if input_shape.len() == 3
@@ -560,7 +663,7 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
             }
 
             let basis = SosFrequencyBasis::<f64>::new(nfft, &gamma);
-            let (response_db, response_da) = sos_coefficient_vjp_with_basis(
+            sos_coefficient_vjp_with_basis_into(
                 b,
                 a,
                 &basis,
@@ -568,20 +671,21 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
                 &mut self.work_h,
                 &mut self.work_b_response,
                 &mut self.work_a_response,
+                &mut self.vjp_scratch,
             )?;
 
             {
                 let mut param_grad =
-                    biquad_param_grad_view_mut(&mut self.param_grad, &param_shape_vec)?;
+                    biquad_param_grad_view_mut(&mut self.param_grad, &expected_param_shape)?;
                 for section in 0..n_sections {
                     for out_ch in 0..n_out {
                         for in_ch in 0..n_in {
                             for param_idx in 0..n_params {
                                 let mut accum = 0.0_f64;
                                 for tap in 0..3 {
-                                    accum += response_db[[section, tap, out_ch, in_ch]]
+                                    accum += self.vjp_scratch.db[[section, tap, out_ch, in_ch]]
                                         * db_dparam[[section, tap, param_idx, out_ch, in_ch]]
-                                        + response_da[[section, tap, out_ch, in_ch]]
+                                        + self.vjp_scratch.da[[section, tap, out_ch, in_ch]]
                                             * da_dparam[[section, tap, param_idx, out_ch, in_ch]];
                                 }
                                 param_grad[[section, param_idx, out_ch, in_ch]] +=
@@ -592,50 +696,7 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
                 }
             }
 
-            if input_shape.len() == 3
-                && grad_shape.len() == 3
-                && let Some(h_data) = self.work_h.as_slice()
-                && let Some(grad_data) = grad_output.data.as_slice()
-                && let Some(grad_input_data) = self.work_grad_input.as_slice_mut()
-            {
-                let batch = input_shape[0];
-                for in_ch in 0..n_in {
-                    for out_ch in 0..n_out {
-                        for bin in 0..n_bins {
-                            let hc = h_data[(bin * n_out + out_ch) * n_in + in_ch].conj();
-                            let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
-                            for batch_index in 0..batch {
-                                let frame = batch_index * n_bins + bin;
-                                grad_input_data[frame * n_in + in_ch] +=
-                                    grad_data[frame * n_out + out_ch] * h_conj;
-                            }
-                        }
-                    }
-                }
-            } else {
-                for in_ch in 0..n_in {
-                    for out_ch in 0..n_out {
-                        for bin in 0..n_bins {
-                            let hc = self.work_h[[bin, out_ch, in_ch]].conj();
-                            let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
-                            let grad_axis2 = grad_output.data.index_axis(Axis(2), out_ch);
-                            let grad_bin = grad_axis2.index_axis(Axis(1), bin);
-                            let mut input_axis2 =
-                                self.work_grad_input.index_axis_mut(Axis(2), in_ch);
-                            let mut input_bin = input_axis2.index_axis_mut(Axis(1), bin);
-                            for (destination, &gradient) in
-                                input_bin.iter_mut().zip(grad_bin.iter())
-                            {
-                                *destination += gradient * h_conj;
-                            }
-                        }
-                    }
-                }
-            }
-            let grad_input =
-                std::mem::replace(&mut self.work_grad_input, ArrayD::zeros(IxDyn(&[])));
-
-            Ok(DiffTensor::from_array(grad_input))
+            Ok(())
         })();
         self.coeff_cache = Some(cache);
         result
@@ -667,5 +728,60 @@ impl<T: BasisCache> DiffModule<T> for Biquad<T> {
 
     fn zero_grad(&mut self) {
         self.param_grad.fill(T::zero());
+    }
+
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        visitor(&self.param);
+    }
+
+    fn transfer_response_into(&self, out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        self.validate_scalars("Biquad::transfer_response_into")?;
+        let gamma = self.gamma_f64();
+        let mut h_acc = self.forward_h.borrow_mut();
+        let (n_bins, n_out, n_in) = self.eval_transfer_f64_into(self.nfft, &gamma, &mut h_acc)?;
+        if out.dim() != (n_bins, n_out, n_in) {
+            *out = Array3::zeros((n_bins, n_out, n_in));
+        }
+        for bin in 0..n_bins {
+            for o in 0..n_out {
+                for i in 0..n_in {
+                    let hv = h_acc[[bin, o, i]];
+                    out[[bin, o, i]] = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl<T: BasisCache> TransferModule<T> for Biquad<T> {
+    fn input_channels(&self) -> usize {
+        self.param.shape().get(3).copied().unwrap_or(0)
+    }
+
+    fn output_channels(&self) -> usize {
+        self.param.shape().get(2).copied().unwrap_or(0)
+    }
+
+    fn transfer_response(
+        &self,
+        contour: &ZContour<T>,
+    ) -> Result<Array3<Complex<T>>, AutodiffError> {
+        self.validate_scalars("Biquad::transfer_response")?;
+        let g = to_f64(contour.gamma);
+        let gamma = [1.0, g, g * g];
+        let mut h_acc = self.forward_h.borrow_mut();
+        let (n_bins, n_out, n_in) =
+            self.eval_transfer_f64_into(contour.nfft, &gamma, &mut h_acc)?;
+        let mut out = Array3::zeros((n_bins, n_out, n_in));
+        for bin in 0..n_bins {
+            for o in 0..n_out {
+                for i in 0..n_in {
+                    let hv = h_acc[[bin, o, i]];
+                    out[[bin, o, i]] = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
+                }
+            }
+        }
+        Ok(out)
     }
 }

@@ -23,6 +23,7 @@
 //!   [`wavelet_heatmap_at`]).
 
 use num_complex::Complex;
+use rayon::prelude::*;
 
 /// Number of sine cycles inside ±2σ of the Morlet envelope.
 pub const WAVELET_CYCLES: f64 = 3.0;
@@ -87,9 +88,21 @@ pub struct WaveletHeatmap {
 
 /// Build the heatmap with an automatic direct reference (argmax `|ir|`).
 pub fn wavelet_heatmap(ir: &[f32], sample_rate: f64, config: &WaveletConfig) -> WaveletHeatmap {
+    if ir.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || ir.iter().any(|s| !s.is_finite())
+    {
+        return WaveletHeatmap {
+            freqs_hz: Vec::new(),
+            times_ms: Vec::new(),
+            mags_db: Vec::new(),
+        };
+    }
     let direct = ir
         .iter()
         .enumerate()
+        .filter(|(_, s)| s.is_finite())
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .map_or(0, |(i, _)| i);
     wavelet_heatmap_at(ir, sample_rate, direct, config)
@@ -116,9 +129,21 @@ pub fn wavelet_heatmap_detailed(
     sample_rate: f64,
     config: &WaveletConfig,
 ) -> WaveletHeatmap {
+    if ir.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || ir.iter().any(|s| !s.is_finite())
+    {
+        return WaveletHeatmap {
+            freqs_hz: Vec::new(),
+            times_ms: Vec::new(),
+            mags_db: Vec::new(),
+        };
+    }
     let direct = ir
         .iter()
         .enumerate()
+        .filter(|(_, s)| s.is_finite())
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .map_or(0, |(i, _)| i);
     wavelet_heatmap_impl(ir, sample_rate, direct, config, true)
@@ -140,7 +165,13 @@ fn wavelet_heatmap_impl(
         times_ms: Vec::new(),
         mags_db: Vec::new(),
     };
-    if ir.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 || direct_sample >= ir.len()
+    if ir.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || !config.freqs_per_octave.is_finite()
+        || config.freqs_per_octave <= 0.0
+        || direct_sample >= ir.len()
+        || ir.iter().any(|s| !s.is_finite())
     {
         return empty;
     }
@@ -191,41 +222,44 @@ fn wavelet_heatmap_impl(
     }
 
     // One row per centre frequency: direct convolution with the unit-energy
-    // Morlet kernel, evaluated only at the frame centres.
+    // Morlet kernel, evaluated only at the frame centres in parallel across rows.
     let ir_f: Vec<f64> = ir.iter().map(|&s| f64::from(s)).collect();
-    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(freqs.len());
-    for &fc in &freqs {
-        let sigma = WAVELET_CYCLES / (2.0 * std::f64::consts::PI * fc) * sample_rate; // samples
-        let half = (2.0 * sigma).ceil() as usize;
-        let kernel: Vec<Complex<f64>> = (-(half as i64)..=half as i64)
-            .map(|m| {
-                let t = m as f64 / sample_rate;
-                let gauss = (-0.5 * (m as f64 / sigma).powi(2)).exp();
-                let phase = 2.0 * std::f64::consts::PI * fc * t;
-                Complex::new(gauss * phase.cos(), gauss * phase.sin())
-            })
-            .collect();
-        let energy: f64 = kernel.iter().map(|z| z.norm_sqr()).sum();
-        let norm = energy.sqrt().max(1e-30);
-        // Reference gain: a unit sine at fc correlates to Σg/2 (the
-        // analytic half, with Σg the Gaussian envelope sum), so dividing
-        // by Σg/2 reads exactly 1.0 → 0 dB.
-        let sum_g: f64 = kernel.iter().map(|z| z.norm()).sum::<f64>().max(1e-30);
-        let cal = sum_g / (2.0 * norm);
-        let mut row = Vec::with_capacity(centres.len());
-        for &ctr in &centres {
-            let ci = ctr.round() as i64;
-            let mut acc = Complex::new(0.0, 0.0);
-            for (ki, k) in kernel.iter().enumerate() {
-                let idx = ci + ki as i64 - half as i64;
-                if idx >= 0 && (idx as usize) < ir_f.len() {
-                    acc += k.conj() * ir_f[idx as usize];
+    let rows: Vec<Vec<f64>> = freqs
+        .par_iter()
+        .map(|&fc| {
+            let sigma = WAVELET_CYCLES / (2.0 * std::f64::consts::PI * fc) * sample_rate; // samples
+            let half = (2.0 * sigma).ceil() as usize;
+            let kernel: Vec<Complex<f64>> = (-(half as i64)..=half as i64)
+                .map(|m| {
+                    let t = m as f64 / sample_rate;
+                    let gauss = (-0.5 * (m as f64 / sigma).powi(2)).exp();
+                    let phase = 2.0 * std::f64::consts::PI * fc * t;
+                    Complex::new(gauss * phase.cos(), gauss * phase.sin())
+                })
+                .collect();
+            let energy: f64 = kernel.iter().map(|z| z.norm_sqr()).sum();
+            let norm = energy.sqrt().max(1e-30);
+            // Reference gain: a unit sine at fc correlates to Σg/2 (the
+            // analytic half, with Σg the Gaussian envelope sum), so dividing
+            // by Σg/2 reads exactly 1.0 → 0 dB.
+            let sum_g: f64 = kernel.iter().map(|z| z.norm()).sum::<f64>().max(1e-30);
+            let cal = sum_g / (2.0 * norm);
+            let inv_scale = 1.0 / (norm * cal);
+            let mut row = Vec::with_capacity(centres.len());
+            for &ctr in &centres {
+                let ci = ctr.round() as i64;
+                let mut acc = Complex::new(0.0, 0.0);
+                for (ki, k) in kernel.iter().enumerate() {
+                    let idx = ci + ki as i64 - half as i64;
+                    if idx >= 0 && (idx as usize) < ir_f.len() {
+                        acc += k.conj() * ir_f[idx as usize];
+                    }
                 }
+                row.push(acc.norm() * inv_scale);
             }
-            row.push(acc.norm() / (norm * cal));
-        }
-        rows.push(row);
-    }
+            row
+        })
+        .collect();
 
     // Normalise to the grid peak; the earlier unit-sine calibration does not
     // survive this display normalization as an absolute dB reference.

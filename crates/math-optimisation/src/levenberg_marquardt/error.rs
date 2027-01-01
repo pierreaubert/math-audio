@@ -50,4 +50,8 @@ pub enum LMError {
         /// Returned number of columns.
         got_cols: usize,
     },
+
+    /// Configuration parameter is invalid (missing x0, non-finite inputs, zero maxeval, etc.).
+    #[error("invalid LM config: {0}")]
+    InvalidConfig(String),
 }

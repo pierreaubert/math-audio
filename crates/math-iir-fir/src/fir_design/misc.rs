@@ -27,18 +27,23 @@ pub fn save_fir_to_wav(
     Ok(())
 }
 
-/// Interpolate values from source frequencies to target frequencies using log-space
-pub(super) fn interpolate_log_space(
+/// Interpolate values from source frequencies to target frequencies using log-space,
+/// reusing `out` storage without reallocating when its capacity suffices.
+pub(super) fn interpolate_log_space_into(
     src_freqs: &[f64],
     src_values: &[f64],
     target_freqs: &[f64],
-) -> Vec<f64> {
-    let mut result = Vec::with_capacity(target_freqs.len());
+    out: &mut Vec<f64>,
+) {
+    out.clear();
+    if out.capacity() < target_freqs.len() {
+        out.reserve(target_freqs.len() - out.len());
+    }
 
     for &f in target_freqs {
         if f <= 0.0 {
             // DC: use first value or extrapolate
-            result.push(src_values.first().copied().unwrap_or(0.0));
+            out.push(src_values.first().copied().unwrap_or(0.0));
             continue;
         }
 
@@ -55,7 +60,7 @@ pub(super) fn interpolate_log_space(
         };
 
         if lower_idx == upper_idx || src_freqs[lower_idx] <= 0.0 || src_freqs[upper_idx] <= 0.0 {
-            result.push(src_values[lower_idx]);
+            out.push(src_values[lower_idx]);
         } else {
             // Log-linear interpolation
             let log_f_low = src_freqs[lower_idx].ln();
@@ -63,9 +68,18 @@ pub(super) fn interpolate_log_space(
             let t = (log_f - log_f_low) / (log_f_high - log_f_low);
             let interp_val =
                 src_values[lower_idx] + t * (src_values[upper_idx] - src_values[lower_idx]);
-            result.push(interp_val);
+            out.push(interp_val);
         }
     }
+}
 
-    result
+#[cfg(test)]
+pub(super) fn interpolate_log_space(
+    src_freqs: &[f64],
+    src_values: &[f64],
+    target_freqs: &[f64],
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(target_freqs.len());
+    interpolate_log_space_into(src_freqs, src_values, target_freqs, &mut out);
+    out
 }

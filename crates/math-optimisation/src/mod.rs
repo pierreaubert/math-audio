@@ -124,6 +124,7 @@ pub mod apply_wls;
 mod argmin;
 /// Gaussian-process Bayesian optimizers for expensive objectives.
 pub mod bayesian;
+pub(crate) mod bounds_validation;
 /// Pure-Rust CMA-ES global optimizer.
 pub mod cmaes;
 /// Surrogate-assisted constrained optimizer (COBRA-style RBF models).

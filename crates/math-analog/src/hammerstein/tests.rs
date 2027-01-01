@@ -166,3 +166,66 @@ fn adaa_antiderivatives_match_each_chebyshev_branch_order() {
         }
     }
 }
+
+#[test]
+fn pre_filter_and_branches_reject_nyquist_boundary_and_nan() {
+    use super::hammerstein_biquad_branch::HammersteinBiquadBranch;
+
+    // HammersteinPreFilter::new must reject NaN and Inf parameters.
+    assert!(HammersteinPreFilter::new(BiquadFilterType::Highpass, f32::NAN, 0.707, 0.0).is_err());
+    assert!(
+        HammersteinPreFilter::new(BiquadFilterType::Highpass, f32::INFINITY, 0.707, 0.0).is_err()
+    );
+    assert!(HammersteinPreFilter::new(BiquadFilterType::Highpass, 1_000.0, f32::NAN, 0.0).is_err());
+    assert!(
+        HammersteinPreFilter::new(BiquadFilterType::Highpass, 1_000.0, 0.707, f32::NAN).is_err()
+    );
+
+    let spec = ProcessSpec::new(48_000.0, 1, 32);
+    let nyquist = spec.sample_rate * 0.5;
+
+    // Strict inequality: frequency_hz == nyquist must be rejected during prepare().
+    let mut with_nyquist_pre = HammersteinModel::new();
+    with_nyquist_pre.set_pre_filter(Some(
+        HammersteinPreFilter::new(BiquadFilterType::Lowpass, nyquist, 0.707, 0.0).unwrap(),
+    ));
+    assert!(
+        matches!(
+            with_nyquist_pre.prepare(spec),
+            Err(AnalogError::ParameterOutOfRange {
+                parameter: "pre_filter_frequency_hz",
+                ..
+            })
+        ),
+        "pre_filter at exact Nyquist must be rejected"
+    );
+
+    let biquad_at_nyquist =
+        HammersteinBiquadBranch::new(1, 1.0, BiquadFilterType::Lowpass, nyquist, 0.707, 0.0)
+            .unwrap();
+    let mut with_nyquist_biquad =
+        HammersteinModel::with_biquad_branches(&[biquad_at_nyquist]).unwrap();
+    assert!(
+        matches!(
+            with_nyquist_biquad.prepare(spec),
+            Err(AnalogError::ParameterOutOfRange {
+                parameter: "branch_frequency_hz",
+                ..
+            })
+        ),
+        "biquad branch at exact Nyquist must be rejected"
+    );
+
+    let onepole_at_nyquist = HammersteinBranch::new(1, 1.0, nyquist).unwrap();
+    let mut with_nyquist_onepole = HammersteinModel::with_branches(&[onepole_at_nyquist]).unwrap();
+    assert!(
+        matches!(
+            with_nyquist_onepole.prepare(spec),
+            Err(AnalogError::ParameterOutOfRange {
+                parameter: "branch_cutoff_hz",
+                ..
+            })
+        ),
+        "one-pole branch at exact Nyquist must be rejected"
+    );
+}

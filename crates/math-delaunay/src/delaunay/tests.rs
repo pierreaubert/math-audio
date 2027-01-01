@@ -909,3 +909,99 @@ fn test_collinear_find_step_and_coordinate_error_display() {
     assert!((cx - 0.5).abs() < 1e-6);
     assert!((cy - (-6.25e8)).abs() / 6.25e8 < 1e-6);
 }
+
+#[test]
+fn test_extreme_scale_non_collinear_triangulation() {
+    let s = 1.0e160_f64;
+    let pts = [(0.0, 0.0), (s, 0.0), (0.5 * s, s), (0.5 * s, 0.4 * s)];
+    let d = Delaunay::from_points(&pts);
+    assert!(
+        d.collinear().is_empty(),
+        "valid 1e160 configuration must not be misclassified as collinear"
+    );
+    assert!(
+        d.triangles().len() >= 9,
+        "expected >= 3 triangles, got {}",
+        d.triangles().len() / 3
+    );
+    let n_tri = d.triangles().len() / 3;
+    for t in 0..n_tri {
+        let (cx, cy) = d.circumcenter(t);
+        assert!(
+            cx.is_finite() && cy.is_finite(),
+            "triangle {t} circumcenter not finite: ({cx}, {cy})"
+        );
+    }
+}
+
+#[test]
+fn test_find_and_contains_reject_infinite_queries() {
+    let d = Delaunay::from_points(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]);
+    let v = d.voronoi([0.0, 0.0, 1.0, 1.0]);
+    for (x, y) in [
+        (f64::INFINITY, 0.5),
+        (f64::NEG_INFINITY, 0.5),
+        (0.5, f64::INFINITY),
+        (0.5, f64::NEG_INFINITY),
+    ] {
+        assert_eq!(
+            d.find(x, y, 0),
+            delaunator::EMPTY,
+            "find({x}, {y}) must return EMPTY"
+        );
+        assert!(
+            !v.contains(0, x, y),
+            "contains(0, {x}, {y}) must return false"
+        );
+    }
+}
+
+#[test]
+fn test_large_collinear_find_and_voronoi_are_fast_and_exact() {
+    let n = 5_000usize;
+    let pts: Vec<(f64, f64)> = (0..n).map(|i| (i as f64, 0.0)).collect();
+    let d = Delaunay::from_points(&pts);
+    assert_eq!(d.collinear().len(), n);
+
+    let start = std::time::Instant::now();
+    // Repeated point location queries across the entire collinear line
+    for q in [0.0, 1234.4, 2500.6, 4998.9, 5010.0, -5.0] {
+        let got = d.find(q, 0.0, 0);
+        let want = q.round().clamp(0.0, (n - 1) as f64) as usize;
+        assert_eq!(got, want, "find({q}, 0.0, 0)");
+    }
+    assert_eq!(d.neighbors(0), vec![1]);
+    assert_eq!(d.neighbors(2500), vec![2499, 2501]);
+    assert_eq!(d.neighbors(n - 1), vec![n - 2]);
+
+    let v = d.voronoi([0.0, -1.0, (n - 1) as f64, 1.0]);
+    let polys = v.cell_polygons();
+    let elapsed = start.elapsed();
+
+    assert_eq!(polys.len(), n);
+    let total_area: f64 = polys
+        .iter()
+        .map(|(_, poly)| {
+            let m = poly.len();
+            let mut s = 0.0;
+            for k in 0..m {
+                let (x0, y0) = poly[k];
+                let (x1, y1) = poly[(k + 1) % m];
+                s += x0 * y1 - x1 * y0;
+            }
+            0.5 * s.abs()
+        })
+        .sum();
+    let expected_area = (n - 1) as f64 * 2.0;
+    assert!(
+        (total_area - expected_area).abs() < 1e-3,
+        "total area {total_area} vs {expected_area}"
+    );
+    // With O(1)/O(log n) precomputed collinear tables, 5000 cells + queries take a few ms
+    // instead of ~seconds of O(n^2) unique-vector rebuilds.
+    assert!(
+        elapsed.as_secs_f64() < 0.25,
+        "collinear 5k find + cell_polygons took {:.3}s (quadratic regression)",
+        elapsed.as_secs_f64()
+    );
+}

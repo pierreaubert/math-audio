@@ -23,7 +23,8 @@
 //!   least-squares line fit of that bin's dB decay over
 //!   [`DECAY_FIT_FROM_MS`]…[`DECAY_FIT_TO_MS`]; `T60 = −60 / slope`.
 
-use rustfft::{FftPlanner, num_complex::Complex};
+use realfft::RealFftPlanner;
+use rustfft::num_complex::Complex;
 
 /// STFT analysis window length (ms): 32 ms resolves room modes down to
 /// ~30 Hz (an 8 ms window is shorter than one period at 110 Hz, so bass
@@ -121,9 +122,21 @@ fn hann_symmetric(n: usize) -> Vec<f64> {
 
 /// Build the waterfall grid with an automatic direct reference (argmax `|ir|`).
 pub fn waterfall_grid(ir: &[f32], sample_rate: f64, config: &WaterfallConfig) -> WaterfallGrid {
+    if ir.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || ir.iter().any(|s| !s.is_finite())
+    {
+        return WaterfallGrid {
+            times_ms: Vec::new(),
+            freqs_hz: Vec::new(),
+            mags_db: Vec::new(),
+        };
+    }
     let direct = ir
         .iter()
         .enumerate()
+        .filter(|(_, s)| s.is_finite())
         .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .map_or(0, |(i, _)| i);
     waterfall_grid_at(ir, sample_rate, direct, config)
@@ -142,17 +155,28 @@ pub fn waterfall_grid_at(
         freqs_hz: Vec::new(),
         mags_db: Vec::new(),
     };
-    if ir.is_empty() || sample_rate <= 0.0 || direct_sample >= ir.len() {
+    if ir.is_empty()
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || direct_sample >= ir.len()
+        || ir.iter().any(|s| !s.is_finite())
+    {
         return empty;
     }
-    let win_n = ((WATERFALL_WINDOW_MS * sample_rate / 1000.0).round() as usize).max(16);
+    let win_f = (WATERFALL_WINDOW_MS * sample_rate / 1000.0).round();
+    if !win_f.is_finite() || win_f > (1usize << 24) as f64 {
+        return empty;
+    }
+    let win_n = (win_f as usize).max(16);
     let hop_n = ((WATERFALL_HOP_MS * sample_rate / 1000.0).round() as usize).max(1);
-    let n_fft = win_n.next_power_of_two();
+    let Some(n_fft) = win_n.checked_next_power_of_two() else {
+        return empty;
+    };
     let window = hann_symmetric(win_n);
 
     let t0 = direct_sample as f64 + WATERFALL_PRE_MS * sample_rate / 1000.0;
     let t1 = direct_sample as f64 + WATERFALL_POST_MS * sample_rate / 1000.0;
-    if t1 <= 0.0 {
+    if !t0.is_finite() || !t1.is_finite() || t1 <= 0.0 {
         return empty;
     }
     // Frame centres from max(t0, 0): the first frame is centred exactly at
@@ -171,25 +195,30 @@ pub fn waterfall_grid_at(
         return empty;
     }
 
-    let mut planner = FftPlanner::new();
+    let mut planner = RealFftPlanner::<f64>::new();
     let fft = planner.plan_fft_forward(n_fft);
     let half = n_fft / 2;
     let df = sample_rate / n_fft as f64;
     let mut frames: Vec<Vec<f64>> = Vec::with_capacity(centres.len());
-    let mut buf = vec![Complex::new(0.0, 0.0); n_fft];
+    let mut time_buf = vec![0.0_f64; n_fft];
+    let mut spec_buf = vec![Complex::new(0.0_f64, 0.0); half + 1];
+    let mut scratch = vec![Complex::new(0.0_f64, 0.0); fft.get_scratch_len()];
     for &ctr in &centres {
         let start = (ctr - win_n as f64 / 2.0).round() as i64;
-        for v in buf.iter_mut() {
-            *v = Complex::new(0.0, 0.0);
-        }
+        time_buf.fill(0.0);
         for (i, &w) in window.iter().enumerate() {
             let idx = start + i as i64;
             if idx >= 0 && (idx as usize) < ir.len() {
-                buf[i].re = f64::from(ir[idx as usize]) * w;
+                time_buf[i] = f64::from(ir[idx as usize]) * w;
             }
         }
-        fft.process(&mut buf);
-        frames.push((0..=half).map(|k| buf[k].norm_sqr()).collect());
+        if fft
+            .process_with_scratch(&mut time_buf, &mut spec_buf, &mut scratch)
+            .is_err()
+        {
+            return empty;
+        }
+        frames.push(spec_buf.iter().map(|z| z.norm_sqr()).collect());
     }
 
     // dB rel. grid peak.

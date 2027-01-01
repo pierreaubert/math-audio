@@ -9,7 +9,7 @@
 //! logarithmic timing chirp at sweep start and one at sweep end, TDOA read
 //! over the 2–8 kHz portion of the chirp where small-room SNR is usable.
 
-use crate::analysis::{plan_fft_forward, plan_fft_inverse};
+use crate::analysis::{plan_fft_inverse, plan_real_fft_forward};
 use realfft::RealFftPlanner;
 use rustfft::num_complex::{Complex32, Complex64};
 
@@ -116,54 +116,75 @@ pub fn estimate_chirp_tdoa(
     {
         return invalid;
     }
+    // Scale-normalize in f64 before single-precision FFT so tiny/huge signal
+    // amplitudes (1e-30..1e30) cannot underflow or overflow the cross-spectrum.
+    let ref_scale: f64 = reference
+        .iter()
+        .map(|&s| f64::from(s).abs())
+        .fold(0.0_f64, f64::max);
+    let rec_scale: f64 = recorded
+        .iter()
+        .map(|&s| f64::from(s).abs())
+        .fold(0.0_f64, f64::max);
+    if ref_scale == 0.0 || rec_scale == 0.0 {
+        return invalid;
+    }
+
     let size = (reference.len() + recorded.len()).next_power_of_two();
-    let forward = plan_fft_forward(size);
+    let r2c = plan_real_fft_forward(size);
     let inverse = plan_fft_inverse(size);
+    let bins = size / 2 + 1;
 
-    let mut ref_buf: Vec<Complex32> = reference
-        .iter()
-        .map(|&s| Complex32::new(s, 0.0))
-        .chain(std::iter::repeat_n(
-            Complex32::new(0.0, 0.0),
-            size - reference.len(),
-        ))
-        .collect();
-    let mut rec_buf: Vec<Complex32> = recorded
-        .iter()
-        .map(|&s| Complex32::new(s, 0.0))
-        .chain(std::iter::repeat_n(
-            Complex32::new(0.0, 0.0),
-            size - recorded.len(),
-        ))
-        .collect();
-    forward.process(&mut ref_buf);
-    forward.process(&mut rec_buf);
+    let mut real_buf = vec![0.0_f32; size];
+    let mut r2c_scratch = vec![Complex32::new(0.0, 0.0); r2c.get_scratch_len()];
+    let mut ref_spec = vec![Complex32::new(0.0, 0.0); bins];
+    let mut rec_spec = vec![Complex32::new(0.0, 0.0); bins];
 
-    // PHAT-weighted cross spectrum, restricted to the usable band.
+    for (dst, &src) in real_buf.iter_mut().zip(reference.iter()) {
+        *dst = (f64::from(src) / ref_scale) as f32;
+    }
+    if r2c
+        .process_with_scratch(&mut real_buf, &mut ref_spec, &mut r2c_scratch)
+        .is_err()
+    {
+        return invalid;
+    }
+
+    real_buf.fill(0.0);
+    for (dst, &src) in real_buf.iter_mut().zip(recorded.iter()) {
+        *dst = (f64::from(src) / rec_scale) as f32;
+    }
+    if r2c
+        .process_with_scratch(&mut real_buf, &mut rec_spec, &mut r2c_scratch)
+        .is_err()
+    {
+        return invalid;
+    }
+
+    // PHAT/matched cross-spectrum fused with one-sided analytic Hilbert weights
+    // (DC & Nyquist weight 1, positive bins 1..size/2 weight 2, negative bins 0).
     let bin_hz = config.sample_rate_hz / size as f64;
     let lo_bin = ((config.band_lo_hz / bin_hz).ceil() as usize).max(1);
     let hi_bin = ((config.band_hi_hz / bin_hz).floor() as usize).min(size / 2);
     if hi_bin <= lo_bin {
         return invalid;
     }
-    let mut cross = vec![Complex32::new(0.0, 0.0); size];
+    let mut analytic = vec![Complex32::new(0.0, 0.0); size];
     let mut band_energy = 0.0f64;
+    let nyquist_bin = size / 2;
     for k in lo_bin..=hi_bin {
         // conj(reference) * recorded: with rec[n] = ref[n-D] the cross
         // phase is e^{-j2πkD/N}, so the inverse FFT peaks at +D, i.e. a
         // positive offset means the recording lags the reference.
-        let c = rec_buf[k] * ref_buf[k].conj();
+        let c = rec_spec[k] * ref_spec[k].conj();
         let mag = c.norm() as f64;
         band_energy += mag * mag;
-        // Symmetric bins (kept for clarity; the analytic correlation
-        // below reads the non-negative half).
-        cross[k] = match config.weighting {
+        let weighted = match config.weighting {
             TdoaWeighting::Matched => c,
             TdoaWeighting::Phat => c / Complex32::new((mag + 1e-12) as f32, 0.0),
         };
-        if k > 0 && k < size - k {
-            cross[size - k] = cross[k].conj();
-        }
+        let hilbert_gain = if k < nyquist_bin { 2.0_f32 } else { 1.0_f32 };
+        analytic[k] = weighted * hilbert_gain;
     }
     if !band_energy.is_finite() || band_energy <= 0.0 {
         return invalid;
@@ -171,16 +192,9 @@ pub fn estimate_chirp_tdoa(
 
     // Analytic correlation (one-sided spectrum): the envelope carries no
     // carrier cusps, so argmax and parabolic interpolation read the true
-    // pulse peak. Interpolating the raw magnitude instead misplaces the
-    // peak by ~1 sample whenever a carrier zero falls near the top — a
-    // systematic bias, not noise.
-    let mut analytic = vec![Complex32::new(0.0, 0.0); size];
-    analytic[0] = cross[0];
-    for k in 1..size / 2 {
-        analytic[k] = cross[k] * Complex32::new(2.0, 0.0);
-    }
-    analytic[size / 2] = cross[size / 2];
-    inverse.process(&mut analytic);
+    // pulse peak.
+    let mut inv_scratch = vec![Complex32::new(0.0, 0.0); inverse.get_inplace_scratch_len()];
+    inverse.process_with_scratch(&mut analytic, &mut inv_scratch);
     let corr: Vec<f64> = analytic
         .iter()
         .map(|c| (c.norm() / size as f32) as f64)
@@ -414,7 +428,11 @@ pub fn estimate_sro_cross_spectrum_phase_slope(
     const N_FFT: usize = 2048;
     const HOP: usize = 1024;
     let len = reference.len().min(recorded.len());
-    if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 || len < N_FFT + 4 * HOP {
+    if !sample_rate_hz.is_finite()
+        || sample_rate_hz <= 0.0
+        || len < N_FFT + 4 * HOP
+        || reference.iter().chain(recorded).any(|s| !s.is_finite())
+    {
         return None;
     }
     let n_frames = (len - N_FFT) / HOP + 1;
@@ -434,33 +452,49 @@ pub fn estimate_sro_cross_spectrum_phase_slope(
     let mut y_buf = vec![0.0_f64; N_FFT];
     let mut x_spec = vec![Complex64::new(0.0, 0.0); bins];
     let mut y_spec = vec![Complex64::new(0.0, 0.0); bins];
-    let mut cross_frames: Vec<Vec<Complex64>> = Vec::with_capacity(n_frames);
+    let mut r2c_scratch = vec![Complex64::new(0.0, 0.0); r2c.get_scratch_len()];
+    // Single flat ring buffer of `stride * bins` cross-spectra eliminates per-frame heap allocations.
+    let mut ring = vec![Complex64::new(0.0, 0.0); stride * bins];
+    let mut c_avg = vec![Complex64::new(0.0, 0.0); bins];
+    let mut mag_sum = vec![0.0_f64; bins];
 
     for m in 0..n_frames {
         let start = m * HOP;
-        for i in 0..N_FFT {
-            x_buf[i] = f64::from(reference[start + i]) * hann[i];
-            y_buf[i] = f64::from(recorded[start + i]) * hann[i];
+        let ref_win = reference.get(start..start + N_FFT)?;
+        let rec_win = recorded.get(start..start + N_FFT)?;
+        for (((xb, yb), (&r, &y)), &w) in x_buf
+            .iter_mut()
+            .zip(y_buf.iter_mut())
+            .zip(ref_win.iter().zip(rec_win.iter()))
+            .zip(hann.iter())
+        {
+            *xb = f64::from(r) * w;
+            *yb = f64::from(y) * w;
         }
-        r2c.process(&mut x_buf, &mut x_spec).ok()?;
-        r2c.process(&mut y_buf, &mut y_spec).ok()?;
-        let p: Vec<Complex64> = y_spec
-            .iter()
-            .zip(x_spec.iter())
-            .map(|(y, x)| *y * x.conj())
-            .collect();
-        cross_frames.push(p);
-    }
-
-    let mut c_avg = vec![Complex64::new(0.0, 0.0); bins];
-    let mut mag_sum = vec![0.0_f64; bins];
-    for m in 0..n_pairs {
-        let p0 = &cross_frames[m];
-        let p1 = &cross_frames[m + stride];
-        for k in 0..bins {
-            let prod = p1[k] * p0[k].conj();
-            c_avg[k] += prod;
-            mag_sum[k] += prod.norm();
+        r2c.process_with_scratch(&mut x_buf, &mut x_spec, &mut r2c_scratch)
+            .ok()?;
+        r2c.process_with_scratch(&mut y_buf, &mut y_spec, &mut r2c_scratch)
+            .ok()?;
+        let base = (m % stride) * bins;
+        let ring_slot = ring.get_mut(base..base + bins)?;
+        if m < stride {
+            for (dst, (&y, &x)) in ring_slot.iter_mut().zip(y_spec.iter().zip(x_spec.iter())) {
+                *dst = y * x.conj();
+            }
+        } else {
+            for (((slot, (&y, &x)), c_acc), m_acc) in ring_slot
+                .iter_mut()
+                .zip(y_spec.iter().zip(x_spec.iter()))
+                .zip(c_avg.iter_mut())
+                .zip(mag_sum.iter_mut())
+            {
+                let p0 = *slot;
+                let p1 = y * x.conj();
+                *slot = p1;
+                let prod = p1 * p0.conj();
+                *c_acc += prod;
+                *m_acc += prod.norm();
+            }
         }
     }
 
@@ -468,10 +502,17 @@ pub fn estimate_sro_cross_spectrum_phase_slope(
     let mut adj_sum = Complex64::new(0.0, 0.0);
     let mut coh_num = 0.0_f64;
     let mut coh_den = 0.0_f64;
-    for k in 2..bins.saturating_sub(2) {
-        adj_sum += c_avg[k + 1] * c_avg[k].conj();
-        coh_num += c_avg[k].norm();
-        coh_den += mag_sum[k];
+    let end_bin = bins.saturating_sub(2);
+    if let (Some(c_cur), Some(c_next), Some(m_cur)) = (
+        c_avg.get(2..end_bin),
+        c_avg.get(3..end_bin + 1),
+        mag_sum.get(2..end_bin),
+    ) {
+        for ((&cc, &cn), &ms) in c_cur.iter().zip(c_next.iter()).zip(m_cur.iter()) {
+            adj_sum += cn * cc.conj();
+            coh_num += cc.norm();
+            coh_den += ms;
+        }
     }
     if adj_sum.norm() <= 1e-30 || coh_den <= 1e-30 {
         return None;
@@ -508,6 +549,9 @@ pub fn detect_onset_sta_lta_kurtosis(
         || peak_idx >= envelope.len()
         || !sample_rate_hz.is_finite()
         || sample_rate_hz <= 0.0
+        || !sta_lta_threshold.is_finite()
+        || sta_lta_threshold <= 0.0
+        || envelope.iter().any(|v| !v.is_finite())
     {
         return None;
     }
@@ -872,6 +916,58 @@ mod tests {
         assert!(
             (onset as isize - 1500).abs() <= 4,
             "expected direct onset near 1500, got {onset}"
+        );
+    }
+
+    #[test]
+    fn gap_004_06_chirp_tdoa_succeeds_at_tiny_scale_1e_20() {
+        let sr = 48_000;
+        let chirp = gen_log_sweep(1000.0, 10_000.0, 1.0, sr, 0.2);
+        let delayed = fractional_delay_fir(&chirp, 12.35);
+        let scale = 1e-20_f32;
+        let ref_tiny: Vec<f32> = chirp.iter().map(|&s| s * scale).collect();
+        let rec_tiny: Vec<f32> = delayed.iter().map(|&s| s * scale).collect();
+        let cfg = TdoaConfig::default();
+        let est = estimate_chirp_tdoa(&ref_tiny, &rec_tiny, &cfg);
+        assert!(
+            est.valid,
+            "estimate_chirp_tdoa must remain valid at 1e-20 scale (conf={})",
+            est.confidence_db
+        );
+        assert!(
+            (est.offset_samples - 12.35).abs() < 0.05,
+            "expected ~12.35 samples at 1e-20 scale, got {}",
+            est.offset_samples
+        );
+    }
+
+    #[test]
+    fn gap_004_03_sro_and_sta_lta_reject_non_finite_inputs() {
+        let sr = 48_000.0_f64;
+        // Trailing sample outside STFT frames contains NaN -> must still be rejected.
+        let mut reference = crate::signals::gen_white_noise_seeded(0.5, 48_000, 0.2, 0xBEEF_0001);
+        let recorded = reference.clone();
+        let last = reference.len() - 1;
+        reference[last] = f32::NAN;
+        assert!(
+            estimate_sro_cross_spectrum_phase_slope(&reference, &recorded, sr).is_none(),
+            "SRO must reject NaN anywhere in input slices"
+        );
+
+        let mut env = vec![1e-3_f64; 2000];
+        env[1000] = 1.0;
+        assert!(
+            detect_onset_sta_lta_kurtosis(&env, sr, 1000, f64::NAN).is_none(),
+            "STA/LTA must reject NaN threshold"
+        );
+        assert!(
+            detect_onset_sta_lta_kurtosis(&env, sr, 1000, -1.0).is_none(),
+            "STA/LTA must reject negative threshold"
+        );
+        env[500] = f64::NAN;
+        assert!(
+            detect_onset_sta_lta_kurtosis(&env, sr, 1000, 4.0).is_none(),
+            "STA/LTA must reject NaN in envelope"
         );
     }
 }

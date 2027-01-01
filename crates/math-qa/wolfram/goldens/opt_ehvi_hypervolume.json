@@ -1,0 +1,1 @@
+{"case":"math-qa.opt-ehvi-hypervolume.v1","discrete_3d_hv_exact":0.352,"discrete_3d_points":[[0.2,0.5,0.6],[0.4,0.2,0.5],[0.6,0.4,0.2]],"discrete_3d_tolerance":1e-12,"hv_2d_continuous_exact":0.8333333333333333,"hv_2d_gap_tolerance":0.12,"hv_3d_continuous_exact":0.8333333333333333,"hv_3d_gap_tolerance":0.35,"ref_2d":[1.0,1.0],"ref_3d":[1.0,1.0,1.0],"schema_version":1}

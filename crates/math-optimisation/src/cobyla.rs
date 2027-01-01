@@ -229,19 +229,54 @@ where
             upper_len: n,
         });
     }
-    for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
+    for (i, &(lo, hi)) in config.bounds.iter().enumerate() {
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(DEError::InvalidBounds {
                 index: i,
-                lower: *lo,
-                upper: *hi,
+                lower: lo,
+                upper: hi,
             });
         }
+    }
+    if config.x0.iter().any(|v| !v.is_finite()) {
+        return Err(DEError::InvalidConfig {
+            message: "initial guess x0 must contain only finite values".into(),
+        });
+    }
+    if config.maxeval == 0 {
+        return Err(DEError::InvalidConfig {
+            message: "maxeval must be greater than zero".into(),
+        });
     }
 
     // Translate config into the `cobyla_native` API (hand-translated
     // Rust port of NLopt 2.7.1's cobyla.c, replacing the c2rust output).
     use crate::cobyla_native as native;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static COBYLA_X_SCRATCH: RefCell<Array1<f64>> = RefCell::new(Array1::zeros(0));
+    }
+
+    fn eval_with_scratch<Eval>(x: &[f64], eval: Eval) -> f64
+    where
+        Eval: FnOnce(&Array1<f64>) -> f64,
+    {
+        COBYLA_X_SCRATCH.with(|slot| {
+            let mut buf = slot.borrow_mut();
+            if buf.len() != x.len() {
+                *buf = Array1::zeros(x.len());
+            }
+            if let Some(slice) = buf.as_slice_mut() {
+                slice.copy_from_slice(x);
+            } else {
+                for (dst, &src) in buf.iter_mut().zip(x.iter()) {
+                    *dst = src;
+                }
+            }
+            eval(&buf)
+        })
+    }
 
     // Build per-dim initial steps (rhobeg).
     let dx: Vec<f64> = match &config.rho_begin {
@@ -273,21 +308,16 @@ where
         maxeval: config.maxeval,
     };
 
-    // Wrap user-facing closures (Array1) as &[f64] for the native API.
+    // Wrap user-facing closures (Array1) as &[f64] for the native API using a
+    // thread-local scratch Array1 to avoid per-evaluation heap allocations.
     // Constraint convention is identical: feasible when `g(x) <= 0`.
-    let f_native = |x: &[f64]| -> f64 {
-        let arr = Array1::from(x.to_vec());
-        f(&arr)
-    };
+    let f_native = |x: &[f64]| -> f64 { eval_with_scratch(x, |arr| f(arr)) };
     type SliceObj = Box<dyn Fn(&[f64]) -> f64>;
     let cons_native: Vec<SliceObj> = constraints
         .iter()
         .map(|c| {
             let g = c.fun.clone();
-            let b: SliceObj = Box::new(move |x: &[f64]| {
-                let arr = Array1::from(x.to_vec());
-                g(&arr)
-            });
+            let b: SliceObj = Box::new(move |x: &[f64]| eval_with_scratch(x, |arr| g(arr)));
             b
         })
         .collect();

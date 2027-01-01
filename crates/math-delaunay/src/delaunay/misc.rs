@@ -2,17 +2,8 @@ use delaunator::EMPTY;
 
 pub(super) const NO_EDGE: usize = EMPTY;
 
-/// Squared bounding-box diagonal of a flat coordinate array.
-///
-/// Translation-invariant — moving the entire point set by a large offset
-/// (e.g. lon/lat shifted by `1e6`) does not inflate the scale. The
-/// previous implementation used the maximum absolute coordinate, which
-/// caused non-degenerate triangulations on translated point sets to be
-/// mis-flagged as collinear.
-///
-/// Returns at least `1.0` so the threshold never collapses to zero on
-/// degenerate (single-point or coincident) inputs.
-pub(super) fn bbox_scale_sq(coords: &[f64]) -> f64 {
+/// Finite bounding-box `[xmin, ymin, xmax, ymax]` of complete coordinate pairs.
+pub(super) fn finite_bbox(coords: &[f64]) -> Option<[f64; 4]> {
     let mut xmin = f64::INFINITY;
     let mut xmax = f64::NEG_INFINITY;
     let mut ymin = f64::INFINITY;
@@ -38,13 +29,61 @@ pub(super) fn bbox_scale_sq(coords: &[f64]) -> f64 {
             ymax = y;
         }
     }
-    if !xmin.is_finite() || !ymin.is_finite() {
-        return 1.0;
+    if xmin.is_finite() && ymin.is_finite() {
+        Some([xmin, ymin, xmax, ymax])
+    } else {
+        None
     }
+}
+
+/// Overflow-free half-diagonal of the finite bounding box:
+/// `hypot(0.5 * xmax - 0.5 * xmin, 0.5 * ymax - 0.5 * ymin)`.
+pub(super) fn bbox_half_diag(coords: &[f64]) -> f64 {
+    let Some([xmin, ymin, xmax, ymax]) = finite_bbox(coords) else {
+        return 0.0;
+    };
+    let half_dx = 0.5 * xmax - 0.5 * xmin;
+    let half_dy = 0.5 * ymax - 0.5 * ymin;
+    half_dx.hypot(half_dy)
+}
+
+/// Squared bounding-box diagonal of a flat coordinate array.
+///
+/// Translation-invariant — moving the entire point set by a large offset
+/// (e.g. lon/lat shifted by `1e6`) does not inflate the scale.
+///
+/// Returns at least `1.0` so the threshold never collapses to zero on
+/// degenerate (single-point or coincident) inputs.
+#[cfg(test)]
+pub(super) fn bbox_scale_sq(coords: &[f64]) -> f64 {
+    let Some([xmin, ymin, xmax, ymax]) = finite_bbox(coords) else {
+        return 1.0;
+    };
     let dx = xmax - xmin;
     let dy = ymax - ymin;
     let s2 = dx * dx + dy * dy;
     if s2 > 0.0 { s2 } else { 1.0 }
+}
+
+/// Overflow- and underflow-safe distance comparison helper: returns `true` when
+/// `(ax, ay)` is strictly closer to `(qx, qy)` than `(bx, by)`.
+#[inline]
+pub(super) fn is_closer(qx: f64, qy: f64, ax: f64, ay: f64, bx: f64, by: f64) -> bool {
+    let adx = qx - ax;
+    let ady = qy - ay;
+    let bdx = qx - bx;
+    let bdy = qy - by;
+    let da = adx * adx + ady * ady;
+    let db = bdx * bdx + bdy * bdy;
+    if da.is_finite()
+        && db.is_finite()
+        && (da > 0.0 || (adx == 0.0 && ady == 0.0))
+        && (db > 0.0 || (bdx == 0.0 && bdy == 0.0))
+    {
+        da < db
+    } else {
+        adx.hypot(ady) < bdx.hypot(bdy)
+    }
 }
 
 pub(super) fn splitmix64(mut x: u64) -> u64 {
@@ -66,29 +105,33 @@ pub(super) fn jitter_unit(i: usize, x: f64, y: f64, salt: u64) -> f64 {
 /// Test whether all returned triangles are degenerate (collinear within
 /// a bounding-box-relative tolerance).
 ///
-/// The 2D cross product has units of area (`length²`), so we compare it
-/// to `1e-10 · bbox_diagonal²` — a relative tolerance that is translation
-/// invariant.
+/// The 2D cross product has units of area (`length²`), so we normalize each
+/// half-edge by `bbox_half_diag` before forming the cross product and compare
+/// against `1e-10`. This is mathematically identical to
+/// `|cross| <= 1e-10 · bbox_diagonal²` while remaining free of intermediate
+/// overflow or underflow across the full IEEE 754 binary64 exponent range.
 ///
 /// **NaN handling.** If any vertex coordinate is non-finite we return
-/// `false` (treat as not-collinear) so the caller skips the jitter
-/// path. The previous implementation returned `true` for NaN input
-/// because `f64::NAN.abs() > x` is always `false`, which silently
-/// triggered jitter on otherwise-finite point sets containing a single
-/// NaN.
+/// `false` (treat as not-collinear) so the caller skips the jitter path.
 pub(super) fn is_collinear(triangles: &[usize], coords: &[f64]) -> bool {
-    let scale_sq = bbox_scale_sq(coords);
-    let threshold = 1e-10 * scale_sq;
-    for i in (0..triangles.len()).step_by(3) {
-        let a = 2 * triangles[i];
-        let b = 2 * triangles[i + 1];
-        let c = 2 * triangles[i + 2];
-        let ax = coords[a];
-        let ay = coords[a + 1];
-        let bx = coords[b];
-        let by = coords[b + 1];
-        let cx = coords[c];
-        let cy = coords[c + 1];
+    let half_diag = bbox_half_diag(coords);
+    if half_diag == 0.0 || !half_diag.is_finite() {
+        return true;
+    }
+    for tri in triangles.as_chunks::<3>().0 {
+        let a = 2 * tri[0];
+        let b = 2 * tri[1];
+        let c = 2 * tri[2];
+        let (Some(&ax), Some(&ay), Some(&bx), Some(&by), Some(&cx), Some(&cy)) = (
+            coords.get(a),
+            coords.get(a + 1),
+            coords.get(b),
+            coords.get(b + 1),
+            coords.get(c),
+            coords.get(c + 1),
+        ) else {
+            return false;
+        };
         if !(ax.is_finite()
             && ay.is_finite()
             && bx.is_finite()
@@ -98,8 +141,14 @@ pub(super) fn is_collinear(triangles: &[usize], coords: &[f64]) -> bool {
         {
             return false;
         }
-        let cross = (cx - ax) * (by - ay) - (bx - ax) * (cy - ay);
-        if cross.abs() > threshold {
+        // `(0.5 * cx - 0.5 * ax) / half_diag == (cx - ax) / diag`
+        // so `|ux * vy - vx * uy| == |cross| / diag²`.
+        let ux = (0.5 * cx - 0.5 * ax) / half_diag;
+        let uy = (0.5 * cy - 0.5 * ay) / half_diag;
+        let vx = (0.5 * bx - 0.5 * ax) / half_diag;
+        let vy = (0.5 * by - 0.5 * ay) / half_diag;
+        let cross_norm = ux * vy - vx * uy;
+        if cross_norm.abs() > 1e-10 {
             return false;
         }
     }

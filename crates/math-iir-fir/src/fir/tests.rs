@@ -608,4 +608,120 @@ mod fir_tests {
             }
         }
     }
+
+    fn fir_simd_vs_scalar_parity<T: FilterFloat>() {
+        let tap_counts = [1usize, 3, 7, 31, 127, 128, 512, 1025];
+        let block_lengths = [1usize, 3, 7, 15, 31, 33, 63, 129, 544];
+        let total_len: usize = block_lengths.iter().sum();
+        let source: Vec<T> = (0..total_len)
+            .map(|n| {
+                T::from_f64((n as f64 * 0.173).sin() + 0.3 * (n as f64 * 0.419).cos()).unwrap()
+            })
+            .collect();
+        let tol = 100.0 * T::epsilon().to_f64().unwrap();
+
+        for symmetric in [true, false] {
+            for &taps in &tap_counts {
+                let weights: Vec<f64> = (0..taps)
+                    .map(|i| (i.min(taps - 1 - i) + 1) as f64)
+                    .collect();
+                let sum: f64 = weights.iter().sum();
+                let mut coeffs: Vec<T> = weights
+                    .iter()
+                    .map(|w| T::from_f64(w / sum).unwrap())
+                    .collect();
+                if !symmetric && taps > 1 {
+                    coeffs[0] *= T::from_f64(0.85).unwrap();
+                }
+
+                // Direct scalar f64 reference convolution
+                let expected: Vec<f64> = (0..total_len)
+                    .map(|n| {
+                        coeffs
+                            .iter()
+                            .enumerate()
+                            .take(n + 1)
+                            .map(|(k, c)| c.to_f64().unwrap() * source[n - k].to_f64().unwrap())
+                            .sum()
+                    })
+                    .collect();
+
+                let mut fir = Fir::new_custom(coeffs, T::from_f64(48_000.0).unwrap());
+                fir.prepare(256);
+                let mut out = source.clone();
+                let mut offset = 0;
+                for &blk_len in &block_lengths {
+                    fir.process_block(&mut out[offset..offset + blk_len]);
+                    offset += blk_len;
+                }
+                for (idx, (&actual, &exp)) in out.iter().zip(&expected).enumerate() {
+                    let diff = (actual.to_f64().unwrap() - exp).abs();
+                    assert!(
+                        diff <= tol,
+                        "FIR parity mismatch sym={symmetric} taps={taps} idx={idx}: diff={diff:e} > tol={tol:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_fir_simd_vs_scalar_parity_f32_and_f64() {
+        fir_simd_vs_scalar_parity::<f32>();
+        fir_simd_vs_scalar_parity::<f64>();
+    }
+
+    #[test]
+    fn test_fir_crossover_matches_direct_scalar_convolution() {
+        use crate::FirCrossover;
+        for &taps in &[1usize, 3, 7, 31, 127, 513, 1025] {
+            let mut xo = FirCrossover::<f64>::new(1000.0, 48_000.0, 2, taps);
+            let coeffs = xo.lowpass_coefficients().to_vec();
+            let delay = xo.latency_samples();
+            let len = 300;
+            let src0: Vec<f64> = (0..len).map(|n| (n as f64 * 0.19).sin()).collect();
+            let src1: Vec<f64> = (0..len).map(|n| (n as f64 * 0.31).cos()).collect();
+            let tol = 100.0 * f64::EPSILON;
+
+            for n in 0..len {
+                let mut low = [0.0; 2];
+                let mut high = [0.0; 2];
+                xo.process_frame(&[src0[n], src1[n]], &mut low, &mut high);
+                let exp_l0: f64 = coeffs
+                    .iter()
+                    .enumerate()
+                    .take(n + 1)
+                    .map(|(k, &c)| c * src0[n - k])
+                    .sum();
+                let exp_l1: f64 = coeffs
+                    .iter()
+                    .enumerate()
+                    .take(n + 1)
+                    .map(|(k, &c)| c * src1[n - k])
+                    .sum();
+                let delayed0 = if n >= delay { src0[n - delay] } else { 0.0 };
+                let delayed1 = if n >= delay { src1[n - delay] } else { 0.0 };
+                assert!(
+                    (low[0] - exp_l0).abs() <= tol,
+                    "taps={taps} n={n} ch0 low diff={:e}",
+                    (low[0] - exp_l0).abs()
+                );
+                assert!(
+                    (high[0] - (delayed0 - exp_l0)).abs() <= tol,
+                    "taps={taps} n={n} ch0 high diff={:e}",
+                    (high[0] - (delayed0 - exp_l0)).abs()
+                );
+                assert!(
+                    (low[1] - exp_l1).abs() <= tol,
+                    "taps={taps} n={n} ch1 low diff={:e}",
+                    (low[1] - exp_l1).abs()
+                );
+                assert!(
+                    (high[1] - (delayed1 - exp_l1)).abs() <= tol,
+                    "taps={taps} n={n} ch1 high diff={:e}",
+                    (high[1] - (delayed1 - exp_l1)).abs()
+                );
+            }
+        }
+    }
 }

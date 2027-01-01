@@ -31,8 +31,15 @@ impl DualWindowStft {
     /// * `synthesis_size` - Synthesis window size (determines output latency)
     /// * `hop_size` - Hop size in samples
     pub fn new(analysis_size: usize, synthesis_size: usize, hop_size: usize) -> Self {
-        let (analysis_window, synthesis_window) =
+        let (analysis_window, mut synthesis_window) =
             design_dual_windows(analysis_size, synthesis_size, hop_size);
+
+        // Pre-scale synthesis_window by 1/analysis_size to compensate for
+        // realfft's unnormalized IFFT output (output * N) once at construction.
+        let inv_n = 1.0 / analysis_size as f32;
+        for w in &mut synthesis_window {
+            *w *= inv_n;
+        }
 
         let fft = RealFftProcessor::new_bidirectional(analysis_size);
 
@@ -65,16 +72,9 @@ impl DualWindowStft {
         }
 
         // Read the analysis window worth of samples directly into the FFT
-        // time buffer, then apply the analysis window in place.
+        // time buffer, then apply the analysis window in place via SIMD.
         self.input_ring.read_window(&mut self.fft.time_buffer);
-        for (t, &w) in self
-            .fft
-            .time_buffer
-            .iter_mut()
-            .zip(self.analysis_window.iter())
-        {
-            *t *= w;
-        }
+        crate::simd::window_mul_simd_inplace(&mut self.fft.time_buffer, &self.analysis_window);
 
         // Forward FFT
         self.fft.forward();
@@ -97,19 +97,31 @@ impl DualWindowStft {
     /// `realfft`'s IFFT output is unnormalized: `IFFT(FFT(x))[n] = N * x[n]`.
     /// `design_dual_windows` normalizes the synthesis window so that the COLA
     /// overlap-add sum equals 1 assuming a hypothetical normalized IFFT (output = 1).
-    /// The `1/N` factor corrects for `realfft`'s unnormalized output.
+    /// The `1/N` factor (folded into `self.synthesis_window` at construction)
+    /// corrects for `realfft`'s unnormalized output.
     /// The two normalizations serve distinct roles: synthesis window → COLA unity;
     /// `1/N` → IFFT scale convention. Neither makes the other redundant.
     pub fn synthesize_in_place(&mut self) {
         // Inverse FFT (operates on self.fft.freq_buffer directly)
         self.fft.inverse();
 
-        // Apply synthesis window and overlap-add.
-        // 1/analysis_size compensates for realfft's unnormalized IFFT (output × N).
-        let scale = 1.0 / self.analysis_size as f32;
-        for i in 0..self.analysis_size {
-            let pos = (self.output_read_pos + i) % self.output_accum.len();
-            self.output_accum[pos] += self.fft.time_buffer[i] * self.synthesis_window[i] * scale;
+        // Apply pre-scaled synthesis window in place via SIMD, then overlap-add
+        // into the circular accumulator using at most two contiguous slices.
+        crate::simd::window_mul_simd_inplace(&mut self.fft.time_buffer, &self.synthesis_window);
+        let accum_len = self.output_accum.len();
+        let first_len = (accum_len - self.output_read_pos).min(self.analysis_size);
+        crate::simd::scale_add_simd(
+            &mut self.output_accum[self.output_read_pos..self.output_read_pos + first_len],
+            &self.fft.time_buffer[..first_len],
+            1.0,
+        );
+        let rem = self.analysis_size - first_len;
+        if rem > 0 {
+            crate::simd::scale_add_simd(
+                &mut self.output_accum[..rem],
+                &self.fft.time_buffer[first_len..self.analysis_size],
+                1.0,
+            );
         }
     }
 
@@ -117,7 +129,10 @@ impl DualWindowStft {
     pub fn read_output(&mut self) -> f32 {
         let sample = self.output_accum[self.output_read_pos];
         self.output_accum[self.output_read_pos] = 0.0;
-        self.output_read_pos = (self.output_read_pos + 1) % self.output_accum.len();
+        self.output_read_pos += 1;
+        if self.output_read_pos == self.output_accum.len() {
+            self.output_read_pos = 0;
+        }
         sample
     }
 

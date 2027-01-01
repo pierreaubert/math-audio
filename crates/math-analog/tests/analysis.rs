@@ -627,3 +627,67 @@ proptest! {
         prop_assert_eq!(peak_idx, delay);
     }
 }
+
+// ============================================================================
+// T004: HermiteAdaaTable & SynchronizedSweep edge-case guards (GAP-ANA-07)
+// ============================================================================
+
+#[test]
+fn hermite_lut_and_synchronized_sweep_reject_non_finite_and_ragged_inputs() {
+    use math_audio_analog::hermite_lut::HermiteAdaaTable;
+    use math_audio_analog::swept_sine::{SynchronizedSweep, harmonics_to_monomial_branches};
+
+    // 1. HermiteAdaaTable::build must panic on infinite or NaN bounds instead of
+    //    building an all-NaN table.
+    for &(xmin, xmax) in &[
+        (f64::NEG_INFINITY, 1.0),
+        (-1.0, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::INFINITY),
+        (f64::NAN, 1.0),
+        (-1.0, f64::NAN),
+    ] {
+        let res = std::panic::catch_unwind(|| {
+            HermiteAdaaTable::build(xmin, xmax, 16, |x| x.tanh(), |x| 1.0 - x.tanh().powi(2))
+        });
+        assert!(
+            res.is_err(),
+            "HermiteAdaaTable::build({xmin}, {xmax}) should reject non-finite bounds"
+        );
+    }
+
+    // 2. HermiteAdaaTable eval* must return finite 0.0 on NaN queries.
+    let table = HermiteAdaaTable::build(-4.0, 4.0, 64, |x| x.tanh(), |x| 1.0 - x.tanh().powi(2));
+    assert_eq!(table.eval(f64::NAN), 0.0);
+    assert_eq!(table.eval_ad1(f64::NAN), 0.0);
+    assert_eq!(table.eval_ad2(f64::NAN), 0.0);
+
+    // 3. SynchronizedSweep::new must reject non-finite parameters and excessive
+    //    sample counts instead of saturating to usize::MAX and aborting on OOM.
+    for &(f1, f2, dur, fs) in &[
+        (f64::NAN, 10_000.0, 1.0, 48_000.0),
+        (20.0, f64::INFINITY, 1.0, 48_000.0),
+        (20.0, 10_000.0, f64::INFINITY, 48_000.0),
+        (20.0, 10_000.0, 1.0, f64::INFINITY),
+        (20.0, 10_000.0, 1.0e9, 48_000.0),
+    ] {
+        let res = std::panic::catch_unwind(|| SynchronizedSweep::new(f1, f2, dur, fs));
+        assert!(
+            res.is_err(),
+            "SynchronizedSweep::new({f1}, {f2}, {dur}, {fs}) should reject non-finite/oversized parameters"
+        );
+    }
+
+    // 4. harmonics_to_monomial_branches must handle ragged inner vector lengths
+    //    without panicking (clamping to the shortest harmonic vector length).
+    let ragged = vec![
+        vec![1.0, 0.5, 0.25, 0.1],
+        vec![0.2, 0.1],
+        vec![0.05, 0.02, 0.01],
+    ];
+    let branches = harmonics_to_monomial_branches(&ragged);
+    assert_eq!(branches.len(), 3);
+    for branch in &branches {
+        assert_eq!(branch.len(), 2);
+        assert!(branch.iter().all(|v| v.is_finite()));
+    }
+}

@@ -6,8 +6,9 @@ use super::misc::normalize;
 use super::misc::random_point;
 use super::types::BayesAcquisition;
 use super::types::BayesOptCallback;
+use crate::bounds_validation::{validate_bounds_finite_span, validate_x0};
 use crate::error::{DEError, Result};
-use crate::init_sobol::init_halton;
+use crate::init_sobol::{init_halton, init_halton_offset};
 use crate::parallel_eval::ParallelConfig;
 use ndarray::Array1;
 use rand::rngs::StdRng;
@@ -71,27 +72,35 @@ impl Default for BayesOptConfig {
 }
 
 pub(super) fn validate_config(config: &BayesOptConfig) -> Result<()> {
-    if config.bounds.is_empty() {
-        return Err(DEError::BoundsMismatch {
-            lower_len: 0,
-            upper_len: 0,
+    validate_bounds_finite_span(&config.bounds)?;
+    if let Some(ref x0) = config.x0 {
+        validate_x0(x0, config.bounds.len())?;
+    }
+    if let Some(ref ls) = config.lengthscales
+        && ls.iter().any(|v| !v.is_finite() || *v <= 0.0)
+    {
+        return Err(DEError::InvalidConfig {
+            message: "lengthscales must be finite and positive".into(),
         });
     }
-    for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
-            return Err(DEError::InvalidBounds {
-                index: i,
-                lower: *lo,
-                upper: *hi,
-            });
-        }
+    if !config.kernel_variance.is_finite() || config.kernel_variance <= 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "kernel_variance must be finite and positive".into(),
+        });
     }
-    if let Some(ref x0) = config.x0
-        && x0.len() != config.bounds.len()
-    {
-        return Err(DEError::X0DimensionMismatch {
-            expected: config.bounds.len(),
-            got: x0.len(),
+    if !config.noise.is_finite() || config.noise < 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "noise must be finite and non-negative".into(),
+        });
+    }
+    if !config.exploration.is_finite() || config.exploration < 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "exploration must be finite and non-negative".into(),
+        });
+    }
+    if !config.posterior_std_threshold.is_finite() || config.posterior_std_threshold < 0.0 {
+        return Err(DEError::InvalidConfig {
+            message: "posterior_std_threshold must be finite and non-negative".into(),
         });
     }
     if config.maxeval == 0 {
@@ -100,6 +109,39 @@ pub(super) fn validate_config(config: &BayesOptConfig) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Sanitize objective targets for GP fitting.
+///
+/// Returns `None` when zero finite observations exist (caller should fall back
+/// to bounded low-discrepancy/random infill). When finite and non-finite
+/// observations are mixed, non-finite targets are replaced by
+/// `finite_max + max(finite_max - finite_min, 1.0)`.
+pub(super) fn sanitize_targets(ys: &[f64]) -> Option<Vec<f64>> {
+    let mut finite_min = f64::INFINITY;
+    let mut finite_max = f64::NEG_INFINITY;
+    let mut any_non_finite = false;
+    for &y in ys {
+        if y.is_finite() {
+            finite_min = finite_min.min(y);
+            finite_max = finite_max.max(y);
+        } else {
+            any_non_finite = true;
+        }
+    }
+    if !finite_min.is_finite() {
+        return None;
+    }
+    if !any_non_finite {
+        return Some(ys.to_vec());
+    }
+    let span = (finite_max - finite_min).abs().max(1.0);
+    let penalty = finite_max + span;
+    Some(
+        ys.iter()
+            .map(|&y| if y.is_finite() { y } else { penalty })
+            .collect(),
+    )
 }
 
 pub(super) fn fit_gp(
@@ -171,11 +213,17 @@ pub(super) fn candidate_pool(
     config: &BayesOptConfig,
     size: usize,
     existing_norm: &[Array1<f64>],
+    halton_offset: usize,
     rng: &mut StdRng,
 ) -> Vec<Array1<f64>> {
     let mut candidates = Vec::with_capacity(size);
     let sobol_count = size / 2;
-    for s in init_halton(config.bounds.len(), sobol_count, &config.bounds) {
+    for s in init_halton_offset(
+        config.bounds.len(),
+        sobol_count,
+        halton_offset,
+        &config.bounds,
+    ) {
         let x = Array1::from(s);
         if is_new_point(
             &normalize(&x, &config.bounds),

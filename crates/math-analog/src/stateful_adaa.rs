@@ -27,17 +27,31 @@ pub struct StatefulAdaaDiodeClipper {
     comp_prev: f64,
 }
 
+#[inline]
+fn clamp_finite_positive(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else if value.is_infinite() && value.is_sign_positive() {
+        max
+    } else {
+        fallback
+    }
+}
+
 impl StatefulAdaaDiodeClipper {
     const SECANT_TOL: f64 = 1e-6;
 
     /// Construct a new stateful-ADAA RC diode clipper.
     #[must_use]
     pub fn new(r_ohm: f64, c_farad: f64, i_sat: f64, eta_vt: f64, sample_rate: f64) -> Self {
+        let r = clamp_finite_positive(r_ohm, 1e-9, 1e12, 1e-9);
+        let c = clamp_finite_positive(c_farad, 1e-15, 1.0, 1e-15);
+        let fs = clamp_finite_positive(sample_rate, 1.0, 1e7, 48_000.0);
         Self {
-            g_r: 1.0 / r_ohm.max(1e-9),
-            g_c: 2.0 * c_farad.max(1e-15) * sample_rate.max(1.0),
-            i_sat: i_sat.max(1e-18),
-            eta_vt: eta_vt.max(1e-4),
+            g_r: 1.0 / r,
+            g_c: 2.0 * c * fs,
+            i_sat: clamp_finite_positive(i_sat, 1e-18, 1.0, 1e-18),
+            eta_vt: clamp_finite_positive(eta_vt, 1e-4, 10.0, 1e-4),
             s_cap: 0.0,
             v_prev: 0.0,
             f1_prev: 0.0,
@@ -81,8 +95,22 @@ impl StatefulAdaaDiodeClipper {
     /// Process one input voltage sample `v_in` using the stateful ADAA1
     /// trapezoidal KCL equation.
     pub fn process_sample(&mut self, v_in: f64) -> f64 {
+        let v_in = if v_in.is_finite() { v_in } else { 0.0 };
+        if !self.s_cap.is_finite()
+            || !self.v_prev.is_finite()
+            || !self.f1_prev.is_finite()
+            || !self.comp_prev.is_finite()
+        {
+            self.reset();
+        }
         let g_lin = self.g_r + self.g_c;
-        let rhs = self.g_r * v_in + self.s_cap;
+        let rhs_raw = self.g_r * v_in + self.s_cap;
+        let rhs = if rhs_raw.is_finite() {
+            rhs_raw
+        } else {
+            self.s_cap = 0.0;
+            0.0
+        };
 
         let mut v = self.v_prev.clamp(-1.5, 1.5);
         for _ in 0..24 {
@@ -112,27 +140,41 @@ impl StatefulAdaaDiodeClipper {
                 };
 
             let res = g_lin * v + i_bar - rhs;
+            if !res.is_finite() {
+                v = 0.0;
+                break;
+            }
             if res.abs() < 1e-13 {
                 break;
             }
             let df = g_lin + di_bar_dv;
+            if !df.is_finite() || df <= 0.0 {
+                break;
+            }
             let step = (res / df).clamp(-0.5, 0.5);
+            if !step.is_finite() {
+                break;
+            }
             v -= step;
             if step.abs() < 1e-13 {
                 break;
             }
         }
+        if !v.is_finite() {
+            v = 0.0;
+        }
 
         let (f1_final, _, _) = self.diode_f1_i_di(v);
         self.v_prev = v;
-        self.f1_prev = f1_final;
+        self.f1_prev = if f1_final.is_finite() { f1_final } else { 0.0 };
         self.initialized = true;
-        self.s_cap = 2.0 * self.g_c * v - self.s_cap;
+        let next_cap = 2.0 * self.g_c * v - self.s_cap;
+        self.s_cap = if next_cap.is_finite() { next_cap } else { 0.0 };
         if self.hf_compensation {
             const C: f64 = 0.08;
             let y = (1.0 + C) * v - C * self.comp_prev;
             self.comp_prev = v;
-            y
+            if y.is_finite() { y } else { 0.0 }
         } else {
             v
         }

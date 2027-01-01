@@ -143,3 +143,172 @@ fn normalized_records_require_raw_components_and_recompute_the_ratio() {
         .is_err()
     );
 }
+
+#[test]
+fn record_gate_tolerates_one_ulp_roundtrip_while_rejecting_limit_violations() {
+    let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    // 1-ULP decimal round-trip on single-metric tolerance vs manifest limit.
+    let single_manifest = format!(
+        "[[case]]\nid = 'single'\nmetric = 'peak_error'\nunit = 'dB'\nlimit = 0.01\nallowance_sha256 = '{digest}'\n"
+    );
+    let tol_plus_1ulp = f64::from_bits(0.01_f64.to_bits() + 1);
+    let single_1ulp = format!(
+        "QA_RESULT: {}",
+        serde_json::json!({
+            "case": "single",
+            "pass": true,
+            "metric": "peak_error",
+            "unit": "dB",
+            "error": 0.005,
+            "tolerance": tol_plus_1ulp,
+            "allowance_sha256": digest,
+            "provenance": "checked-in-golden"
+        })
+    );
+    assert_eq!(
+        math_qa::verify_result_records(&single_1ulp, &single_manifest).unwrap(),
+        1,
+        "1-ULP round-trip on tolerance vs limit should pass"
+    );
+
+    // Genuine error > limit must still be rejected even if within 1e-12 of limit!
+    let error_over_limit = format!(
+        "QA_RESULT: {}",
+        serde_json::json!({
+            "case": "single",
+            "pass": true,
+            "metric": "peak_error",
+            "unit": "dB",
+            "error": tol_plus_1ulp,
+            "tolerance": tol_plus_1ulp,
+            "allowance_sha256": digest,
+            "provenance": "checked-in-golden"
+        })
+    );
+    assert!(
+        math_qa::verify_result_records(&error_over_limit, &single_manifest).is_err(),
+        "error strictly exceeding manifest limit must fail closed"
+    );
+
+    // 1-ULP decimal round-trip on recomputed normalized ratio vs recorded error.
+    let norm_manifest = format!(
+        "[[case]]\nid = 'norm'\nmetric = 'max_error_over_entry_tolerance'\nunit = 'ratio'\nlimit = 1.0\nallowance_sha256 = '{digest}'\nallowances = {{ angle = 0.1, rms = 0.01 }}\n"
+    );
+    let raw = serde_json::json!({"angle": 0.03, "rms": 0.001});
+    let expected_ratio = 0.03_f64 / 0.1_f64;
+    let ratio_plus_1ulp = f64::from_bits(expected_ratio.to_bits() + 1);
+    let norm_1ulp = format!(
+        "QA_RESULT: {}",
+        serde_json::json!({
+            "case": "norm",
+            "pass": true,
+            "metric": "max_error_over_entry_tolerance",
+            "unit": "ratio",
+            "error": ratio_plus_1ulp,
+            "tolerance": 1.0,
+            "allowance_sha256": digest,
+            "provenance": "checked-in-golden",
+            "components": raw
+        })
+    );
+    assert_eq!(
+        math_qa::verify_result_records(&norm_1ulp, &norm_manifest).unwrap(),
+        1,
+        "1-ULP round-trip on normalized ratio should pass"
+    );
+
+    // Macroscopic drift on normalized ratio must still fail.
+    let norm_drift = format!(
+        "QA_RESULT: {}",
+        serde_json::json!({
+            "case": "norm",
+            "pass": true,
+            "metric": "max_error_over_entry_tolerance",
+            "unit": "ratio",
+            "error": expected_ratio + 1e-6,
+            "tolerance": 1.0,
+            "allowance_sha256": digest,
+            "provenance": "checked-in-golden",
+            "components": raw
+        })
+    );
+    assert!(
+        math_qa::verify_result_records(&norm_drift, &norm_manifest).is_err(),
+        "macroscopic normalized ratio mismatch must fail closed"
+    );
+}
+
+#[test]
+fn verify_qa_results_cli_lists_tiers_and_writes_goldens_atomically() {
+    let bin = env!("CARGO_BIN_EXE_verify-qa-results");
+
+    // 1. --list-tier smoke and --list-tier deep
+    let smoke_out = std::process::Command::new(bin)
+        .args(["--list-tier", "smoke"])
+        .output()
+        .expect("run verify-qa-results --list-tier smoke");
+    assert!(smoke_out.status.success());
+    let smoke_list = String::from_utf8_lossy(&smoke_out.stdout);
+    assert!(smoke_list.lines().any(|l| l == "wolfram_biquad_response"));
+
+    let deep_out = std::process::Command::new(bin)
+        .args(["--list-tier", "deep"])
+        .output()
+        .expect("run verify-qa-results --list-tier deep");
+    assert!(deep_out.status.success());
+    let deep_list = String::from_utf8_lossy(&deep_out.stdout);
+    assert!(deep_list.lines().any(|l| l == "wolfram_waterfall_spots"));
+    assert!(deep_list.lines().any(|l| l == "wolfram_morlet_spots"));
+
+    // 2. --write-golden extracts JSON payload atomically and rejects bad payloads.
+    let dir = std::env::temp_dir().join(format!("math-qa-cli-golden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let raw_file = dir.join("raw.txt");
+    let dest_file = dir.join("biquad_response.json");
+    std::fs::write(
+        &raw_file,
+        "banner noise\n{\"case\":\"math-qa.biquad-response.v1\",\"ok\":true}\n\n",
+    )
+    .expect("write raw");
+    let ok = std::process::Command::new(bin)
+        .arg("--write-golden")
+        .arg(&raw_file)
+        .arg(&dest_file)
+        .output()
+        .expect("run --write-golden");
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&dest_file).expect("read dest"))
+            .expect("valid json");
+    assert_eq!(written["case"], "math-qa.biquad-response.v1");
+
+    // Wrong case id for a known manifest golden must fail closed.
+    std::fs::write(&raw_file, "{\"case\":\"wrong.case.v1\"}\n").expect("write bad raw");
+    let bad = std::process::Command::new(bin)
+        .arg("--write-golden")
+        .arg(&raw_file)
+        .arg(&dest_file)
+        .output()
+        .expect("run bad --write-golden");
+    assert!(!bad.status.success());
+
+    // No-args usage error must fail closed.
+    let no_args = std::process::Command::new(bin)
+        .output()
+        .expect("run without args");
+    assert!(!no_args.status.success());
+
+    // Missing log file fails closed.
+    let bad_log = std::process::Command::new(bin)
+        .arg(dir.join("missing.log"))
+        .output()
+        .expect("run with missing log");
+    assert!(!bad_log.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

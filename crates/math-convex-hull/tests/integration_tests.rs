@@ -385,3 +385,72 @@ fn exports_use_an_isolated_temporary_directory() {
     );
     assert!(fs::read_to_string(&html).unwrap().contains("Cube"));
 }
+
+#[test]
+fn export_html_escapes_xss_title_and_uses_scale_adaptive_camera_frustum() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = r#"Hull <script>alert("xss")</script> & 'quote'"#;
+
+    // Micro-scale and macro-scale hulls
+    for (name, size) in [("micro", 1e-5_f64), ("macro", 1e5_f64)] {
+        let hull = ConvexHull3D::build(&testdata::cube_vertices(size)).unwrap();
+        let html_path = dir.path().join(format!("{name}.html"));
+        export_html(&hull, &html_path, payload).unwrap();
+        let html = fs::read_to_string(&html_path).unwrap();
+
+        // Must not contain raw unescaped XSS payload
+        assert!(
+            !html.contains(r#"<script>alert("xss")</script>"#),
+            "raw XSS script tag leaked into HTML"
+        );
+        let escaped =
+            "Hull &lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; &#x27;quote&#x27;";
+        assert!(
+            html.contains(&format!("<title>{escaped}</title>")),
+            "escaped title missing from <title>"
+        );
+        assert!(
+            html.contains(&format!("<h2>{escaped}</h2>")),
+            "escaped title missing from <h2>"
+        );
+
+        // Must compute camera near/far dynamically from maxDim rather than hardcoding 0.1 / 1000
+        assert!(
+            !html.contains("0.1,\n            1000"),
+            "hardcoded camera frustum [0.1, 1000] still present"
+        );
+        assert!(
+            html.contains("Math.max(maxDim * 1e-4, 1e-12)")
+                && html.contains("Math.max(maxDim * 100.0, 10.0)"),
+            "scale-adaptive camera near/far formulas missing"
+        );
+    }
+}
+
+#[test]
+fn vertex_add_noise_is_deterministic_and_bounded() {
+    let v1 = Vertex::new(1.25, -3.5, 0.75);
+    let v2 = Vertex::new(1.25, -3.5, 0.76);
+    let eps = 1e-3;
+
+    let a = v1.add_noise(eps);
+    let b = v1.add_noise(eps);
+    assert_eq!(
+        a, b,
+        "add_noise must be deterministic across repeated calls"
+    );
+    assert_ne!(
+        a, v1,
+        "add_noise with positive epsilon should perturb vertex"
+    );
+    assert!((a.x - v1.x).abs() <= 0.5 * eps + 1e-15);
+    assert!((a.y - v1.y).abs() <= 0.5 * eps + 1e-15);
+    assert!((a.z - v1.z).abs() <= 0.5 * eps + 1e-15);
+
+    let c = v2.add_noise(eps);
+    assert_ne!(
+        (a.x - v1.x, a.y - v1.y, a.z - v1.z),
+        (c.x - v2.x, c.y - v2.y, c.z - v2.z),
+        "distinct vertices should receive distinct deterministic noise offsets"
+    );
+}

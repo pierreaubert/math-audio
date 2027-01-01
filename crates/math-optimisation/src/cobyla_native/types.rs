@@ -161,30 +161,51 @@ where
     // per-dim rescaling factor `s[i]`).
     let lb_rs_for_cfc = lb_rescaled.clone();
     let ub_rs_for_cfc = ub_rescaled.clone();
+    let x_orig_buf = std::cell::RefCell::new(vec![0.0_f64; n]);
     let calcfc = |x_rs: &[f64], con: &mut [f64]| -> f64 {
-        // Unscale to evaluate user functions in original coordinates.
-        let x_orig: Vec<f64> = x_rs.iter().zip(&s).map(|(xi, si)| xi * si).collect();
+        // Unscale into reusable scratch buffer to evaluate user functions in
+        // original coordinates without per-evaluation heap allocation.
+        let mut x_orig = x_orig_buf.borrow_mut();
+        for ((dst, &xr), &si) in x_orig.iter_mut().zip(x_rs.iter()).zip(s.iter()) {
+            *dst = xr * si;
+        }
 
         // User-provided inequality constraints: feasible when g(x) <= 0,
-        // so con[k] = -g(x) (feasible when con[k] >= 0).
-        for k in 0..m {
-            con[k] = -constraints[k](&x_orig);
+        // so con[k] = -g(x) (feasible when con[k] >= 0). Map NaN to -Inf
+        // so NaN constraint values are always treated as infeasible.
+        for (dst, g) in con.iter_mut().zip(constraints.iter()) {
+            let g_val = g(&x_orig);
+            *dst = if g_val.is_nan() {
+                f64::NEG_INFINITY
+            } else {
+                -g_val
+            };
         }
         // Bound constraints in RESCALED space, ordered (lb_i, ub_i) per dim
         // to match the order in `func_wrap` (cobyla.c L114-122). Skip
         // infinite bounds — those dims aren't constrained.
         let mut idx = m;
-        for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        for (((&(lo, hi), &xr), &lb_r), &ub_r) in bounds
+            .iter()
+            .zip(x_rs.iter())
+            .zip(lb_rs_for_cfc.iter())
+            .zip(ub_rs_for_cfc.iter())
+        {
             if lo.is_finite() {
-                con[idx] = x_rs[i] - lb_rs_for_cfc[i];
+                if let Some(slot) = con.get_mut(idx) {
+                    *slot = xr - lb_r;
+                }
                 idx += 1;
             }
             if hi.is_finite() {
-                con[idx] = ub_rs_for_cfc[i] - x_rs[i];
+                if let Some(slot) = con.get_mut(idx) {
+                    *slot = ub_r - xr;
+                }
                 idx += 1;
             }
         }
-        f(&x_orig)
+        let val = f(&x_orig);
+        if val.is_finite() { val } else { f64::INFINITY }
     };
 
     let mut nfev = 0usize;
@@ -222,17 +243,40 @@ where
     );
 
     // Unscale back into x.
-    for i in 0..n {
-        x[i] = x_rescaled[i] * s[i];
+    for (((dst, &xr), &si), &(lo, hi)) in x
+        .iter_mut()
+        .zip(x_rescaled.iter())
+        .zip(s.iter())
+        .zip(bounds.iter())
+    {
         // Round-off can push slightly out of bounds — clip.
-        x[i] = x[i].clamp(bounds[i].0, bounds[i].1);
+        *dst = (xr * si).clamp(lo, hi);
     }
 
-    // Recompute final feasibility from user constraints.
-    let max_v: f64 = constraints
-        .iter()
-        .map(|g| g(x))
-        .fold(0.0_f64, |acc, v| acc.max(v));
+    // Read final user-constraint violation directly from the already-evaluated
+    // simplex vertex (`datmat` column `n`) or current `con` slice on stopval
+    // exit — zero uncounted post-loop evaluations and NaN-safe folding.
+    let mut max_v = 0.0_f64;
+    if nfev > 0 {
+        for k in 0..m {
+            let ck = if status == super::status::Status::StopvalReached {
+                con.get(k).copied().unwrap_or(f64::NEG_INFINITY)
+            } else {
+                datmat
+                    .get(super::misc::idx2(k, n, mpp))
+                    .copied()
+                    .unwrap_or(f64::NEG_INFINITY)
+            };
+            let v = -ck;
+            if v.is_nan() {
+                max_v = f64::INFINITY;
+            } else if v > max_v {
+                max_v = v;
+            }
+        }
+    } else if m > 0 {
+        max_v = f64::INFINITY;
+    }
 
     let termination = status.typed_termination();
     Ok((

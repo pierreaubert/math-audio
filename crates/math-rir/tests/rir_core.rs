@@ -169,27 +169,29 @@ fn gate2_ssir_boundary_regimes() {
 #[test]
 fn gate2_bands_boundary_regimes() {
     let mut bp = BandpassWorkspace::new();
-    // Empty & invalid configs return input unchanged without panic or NaN
+    // Empty input returns empty output; invalid order > 0 configs zero-fill
+    // instead of leaking unfiltered broadband audio; order == 0 passes through.
     assert!(
         bp.process(&[], 1000.0, BandWidth::Octave, 48_000.0, 4)
             .is_empty()
     );
     let sample = [1.0_f32, -0.5, 0.25];
+    let zeros = [0.0_f32; 3];
     assert_eq!(
         bp.process(&sample, f64::NAN, BandWidth::Octave, 48_000.0, 4),
-        &sample
+        &zeros
     );
     assert_eq!(
         bp.process(&sample, 1000.0, BandWidth::Octave, f64::NAN, 4),
-        &sample
+        &zeros
     );
     assert_eq!(
         bp.process(&sample, -10.0, BandWidth::Octave, 48_000.0, 4),
-        &sample
+        &zeros
     );
     assert_eq!(
         bp.process(&sample, 1000.0, BandWidth::Octave, 0.0, 4),
-        &sample
+        &zeros
     );
     assert_eq!(
         bp.process(&sample, 1000.0, BandWidth::Octave, 48_000.0, 0),
@@ -610,4 +612,91 @@ proptest! {
         let r_noisy = analyze_stipa_direct(&rec_noisy, Some(&reference), sr, &opts).unwrap();
         prop_assert!(r_base.sti > r_noisy.sti, "STI did not decrease with added noise: {} vs {}", r_base.sti, r_noisy.sti);
     }
+}
+
+#[test]
+fn gate2_ssir_config_extremes_sub_1hz_and_bformat_nonfinite() {
+    // Negative, NaN, and +Inf millisecond fields must not panic or saturate to usize::MAX.
+    let mut rir = vec![0.0_f32; 256];
+    rir[20] = 1.0;
+    rir[100] = 0.5;
+
+    for bad_ms in [-10.0, f64::NAN, f64::INFINITY] {
+        let cfg = SsirConfig {
+            sample_rate: 48_000.0,
+            direct_sound_window_ms: (bad_ms, bad_ms),
+            ler_window_ms: bad_ms,
+            toa_threshold_ms: bad_ms,
+            min_segment_ms: bad_ms,
+            mixing_time_ms: Some(bad_ms),
+            onset_window_ms: bad_ms,
+            final_segment_ms: bad_ms,
+            ..SsirConfig::default()
+        };
+        let res = analyze_rir(&rir, &cfg);
+        assert_eq!(
+            res.mixing_time_samples, 0,
+            "bad_ms={bad_ms} must clamp ms_to_samples to 0 rather than saturating"
+        );
+    }
+
+    // Valid sub-1 Hz sample rate must not distort effective mixing_time_ms via `.max(1.0)`.
+    // At fs = 0.5 Hz, 40_000 ms = 20 samples; a `.max(1.0)` denominator cuts it to 10 samples,
+    // missing the reflection at sample 15.
+    let mut sub_rir = vec![0.001_f32; 32];
+    sub_rir[2] = 1.0; // direct sound
+    sub_rir[15] = 0.6; // reflection between 10 and 20 samples
+    let sub_cfg = SsirConfig {
+        sample_rate: 0.5,
+        direct_sound_window_ms: (0.0, 2_000.0), // 1 sample
+        ler_window_ms: 8_000.0,                 // 4 samples
+        toa_threshold_ms: 2_000.0,              // 1 sample
+        min_segment_ms: 2_000.0,                // 1 sample
+        mixing_time_ms: Some(40_000.0),         // 20 samples
+        onset_window_ms: 2_000.0,
+        final_segment_ms: 4_000.0,
+        doa_bandpass_order: 0,
+        ..SsirConfig::default()
+    };
+    let sub_res = analyze_rir(&sub_rir, &sub_cfg);
+    assert_eq!(sub_res.mixing_time_samples, 20);
+    assert!(
+        sub_res
+            .segments
+            .iter()
+            .any(|s| !s.is_direct_sound && s.toa_sample == 15),
+        "sub-1 Hz reflection at sample 15 missed: {:?}",
+        sub_res.segments
+    );
+
+    // Non-finite samples in B-format X, Y, or Z channels must be rejected cleanly.
+    let len = 512;
+    let mut w = vec![0.0_f32; len];
+    let mut x = vec![0.0_f32; len];
+    let mut y = vec![0.0_f32; len];
+    let mut z = vec![0.0_f32; len];
+    w[50] = 1.0;
+    x[50] = 1.0;
+    w[200] = 0.5;
+    y[200] = 0.5;
+    let srir_cfg = SsirConfig::new(48_000.0);
+
+    for channel_idx in 1..4 {
+        for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut chs = [w.clone(), x.clone(), y.clone(), z.clone()];
+            chs[channel_idx][120] = bad_val;
+            let refs: [&[f32]; 4] = [&chs[0], &chs[1], &chs[2], &chs[3]];
+            let res = analyze_srir(&refs, &srir_cfg);
+            assert!(
+                res.segments.is_empty(),
+                "B-format channel {channel_idx} with {bad_val} must be rejected"
+            );
+            assert_eq!(
+                res.mixing_time_samples, 0,
+                "B-format channel {channel_idx} with {bad_val} must not compute mixing time"
+            );
+        }
+    }
+    // Silence unused-mut warnings on clean fixtures if any.
+    z[0] = 0.0;
 }

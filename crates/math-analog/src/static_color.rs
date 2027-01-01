@@ -3,6 +3,7 @@ use math_audio_dsp::adaa::{
     adaa2_tanh,
 };
 use math_audio_dsp::simd::{hardclip_static_simd, softclip_static_simd};
+use math_audio_iir_fir::denormals::ScopedFlushToZero;
 
 use crate::chain::DcBlocker;
 use crate::level::calibrated_input_gain;
@@ -188,38 +189,41 @@ impl StaticColorModel {
         let character_bias = (self.character.advance() - 0.5) * 0.8;
         let amount = self.amount.advance();
         let mix = self.mix.advance();
-        for channel in 0..spec.channels {
-            let state = &mut self.channels[channel];
-            for (frame, out) in state.simd_input[..frames].iter_mut().enumerate() {
-                let index = frame * spec.channels + channel;
-                *out = sanitize_sample(samples[index]) * drive + character_bias;
-            }
-            match self.curve {
-                StaticCurve::TanhStyle => {
-                    for frame in 0..frames {
-                        state.simd_output[frame] = state.simd_input[frame].tanh();
+        for (channel, state) in self.channels.iter_mut().enumerate().take(spec.channels) {
+            if let (Some(simd_in), Some(simd_out)) = (
+                state.simd_input.get_mut(..frames),
+                state.simd_output.get_mut(..frames),
+            ) {
+                for (frame_slice, out) in
+                    samples.chunks_exact(spec.channels).zip(simd_in.iter_mut())
+                {
+                    if let Some(&s) = frame_slice.get(channel) {
+                        *out = sanitize_sample(s) * drive + character_bias;
                     }
                 }
-                StaticCurve::SoftClipStyle => {
-                    softclip_static_simd(
-                        &state.simd_input[..frames],
-                        &mut state.simd_output[..frames],
-                    );
+                match self.curve {
+                    StaticCurve::TanhStyle => {
+                        for (&inp, out) in simd_in.iter().zip(simd_out.iter_mut()) {
+                            *out = inp.tanh();
+                        }
+                    }
+                    StaticCurve::SoftClipStyle => {
+                        softclip_static_simd(simd_in, simd_out);
+                    }
+                    StaticCurve::HardClipStyle => {
+                        hardclip_static_simd(simd_in, simd_out);
+                    }
                 }
-                StaticCurve::HardClipStyle => {
-                    hardclip_static_simd(
-                        &state.simd_input[..frames],
-                        &mut state.simd_output[..frames],
-                    );
+                for (frame_slice, &y) in
+                    samples.chunks_exact_mut(spec.channels).zip(simd_out.iter())
+                {
+                    if let Some(slot) = frame_slice.get_mut(channel) {
+                        let dry = sanitize_sample(*slot);
+                        let shaped = finite_output(state.dc_blocker.process(y) * output_gain);
+                        let effected = dry + amount * (shaped - dry);
+                        *slot = finite_output(dry + mix * (effected - dry));
+                    }
                 }
-            }
-            for frame in 0..frames {
-                let index = frame * spec.channels + channel;
-                let dry = sanitize_sample(samples[index]);
-                let shaped =
-                    finite_output(state.dc_blocker.process(state.simd_output[frame]) * output_gain);
-                let effected = dry + amount * (shaped - dry);
-                samples[index] = finite_output(dry + mix * (effected - dry));
             }
         }
     }
@@ -264,6 +268,7 @@ impl AnalogProcessor for StaticColorModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = ScopedFlushToZero::new();
         let anti_aliasing = self.anti_aliasing;
         if frames > 0
             && anti_aliasing == crate::harmonics::AntiAliasing::Off
@@ -348,12 +353,9 @@ impl StaticChannelState {
             (StaticCurve::HardClipStyle, crate::harmonics::AntiAliasing::Adaa2) => {
                 self.hardclip_second.process(driven)
             }
-            (StaticCurve::TanhStyle, crate::harmonics::AntiAliasing::Off) => {
-                (driven as f64).tanh() as f32
-            }
+            (StaticCurve::TanhStyle, crate::harmonics::AntiAliasing::Off) => driven.tanh(),
             (StaticCurve::SoftClipStyle, crate::harmonics::AntiAliasing::Off) => {
-                let x = driven as f64;
-                (x / (1.0 + x.abs())) as f32
+                driven / (1.0 + driven.abs())
             }
             (StaticCurve::HardClipStyle, crate::harmonics::AntiAliasing::Off) => {
                 driven.clamp(-1.0, 1.0)

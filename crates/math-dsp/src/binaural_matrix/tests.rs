@@ -425,3 +425,114 @@ fn lu_solve_matches_explicit_inverse_reference() {
         }
     }
 }
+
+#[test]
+fn gap_004_04_binaural_matrix_rejects_non_finite_inputs() {
+    let target = vec![
+        Complex64::new(1.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(1.0, 0.0),
+    ];
+    let bad_h = TransferMatrixBin::new(
+        2,
+        2,
+        vec![
+            Complex64::new(f64::NAN, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(1.0, 0.0),
+        ],
+    );
+    assert!(
+        solve_regularized_inverse_bin(&[bad_h], &target, 1e-3, None).is_err(),
+        "NaN in TransferMatrixBin must be rejected"
+    );
+
+    let good_h = TransferMatrixBin::new(
+        2,
+        2,
+        vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(1.0, 0.0),
+        ],
+    );
+    let mut bad_target = target.clone();
+    bad_target[0] = Complex64::new(f64::INFINITY, 0.0);
+    assert!(
+        solve_regularized_inverse_bin(std::slice::from_ref(&good_h), &bad_target, 1e-3, None)
+            .is_err(),
+        "Inf in target must be rejected"
+    );
+    assert!(
+        solve_regularized_inverse_bin(std::slice::from_ref(&good_h), &target, 1e-3, Some(f64::NAN))
+            .is_err(),
+        "NaN max_gain_db must be rejected"
+    );
+    assert!(
+        solve_regularized_inverse_bin(&[good_h], &target, 1e-3, Some(f64::INFINITY)).is_err(),
+        "+Inf max_gain_db must be rejected"
+    );
+}
+
+#[test]
+fn gap_004_04_binaural_matrix_ill_conditioned_zero_beta_and_multi_position_cond() {
+    let target = vec![
+        Complex64::new(1.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(1.0, 0.0),
+    ];
+
+    // Matrix with kappa(H) ~ 4e8 -> kappa(H)^2 ~ 1.6e17 exceeds f64 precision in normal equations.
+    let eps = 1e-8;
+    let ill = TransferMatrixBin::new(
+        2,
+        2,
+        vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(1.0, 0.0),
+            Complex64::new(1.0, 0.0),
+            Complex64::new(1.0 + eps, 0.0),
+        ],
+    );
+    let solved = solve_regularized_inverse_bin(&[ill], &target, 0.0, None)
+        .expect("stacked SVD/QR fallback must solve ill-conditioned beta=0 system");
+    assert!(
+        solved.reconstruction_error < 1e-6,
+        "ill-conditioned beta=0 lost precision in normal equations: err={}",
+        solved.reconstruction_error
+    );
+
+    // Multi-position condition number must reflect weighted system across all positions, not position 0 alone.
+    let well = TransferMatrixBin::new(
+        2,
+        2,
+        vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(1.0, 0.0),
+        ],
+    );
+    let poor = TransferMatrixBin::new(
+        2,
+        2,
+        vec![
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(1e-4, 0.0),
+        ],
+    );
+    let multi =
+        solve_weighted_regularized_inverse_bin(&[well, poor], &[0.0, 1.0], &target, 0.0, None)
+            .unwrap();
+    assert!(
+        multi.condition_number > 1e3,
+        "condition_number must reflect active weighted system across positions, got {}",
+        multi.condition_number
+    );
+}

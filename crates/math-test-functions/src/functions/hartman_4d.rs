@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn test_hartman_4d_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -56,7 +56,7 @@ mod tests {
             .expect("Function hartman_4d should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

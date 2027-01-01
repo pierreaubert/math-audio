@@ -12,15 +12,19 @@ pub(super) fn standard_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
 /// Reflect `v` into `[lo, hi]`. If `v` falls outside, mirror it back across
 /// the violated boundary; if it overshoots after one reflection, clamp.
 pub(super) fn reflect_into_bounds(v: f64, lo: f64, hi: f64) -> f64 {
+    if hi <= lo {
+        return lo;
+    }
+    let mid = f64::midpoint(lo, hi);
     if !v.is_finite() {
-        return (lo + hi) * 0.5;
+        return mid;
     }
     if v < lo {
         let r = lo + (lo - v);
-        if r > hi { (lo + hi) * 0.5 } else { r }
+        if !r.is_finite() || r > hi { mid } else { r }
     } else if v > hi {
         let r = hi - (v - hi);
-        if r < lo { (lo + hi) * 0.5 } else { r }
+        if !r.is_finite() || r < lo { mid } else { r }
     } else {
         v
     }

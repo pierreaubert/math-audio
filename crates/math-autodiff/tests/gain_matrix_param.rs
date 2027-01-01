@@ -949,3 +949,131 @@ proptest! {
         prop_assert!((grads.grad_eta_vt - fd_vt).abs() < 1e-3 * fd_vt.abs().max(1.0));
     }
 }
+
+#[test]
+fn ma1_param_and_implicit_nonfinite_and_domain_hardening() {
+    // LogFrequency::new must reject infinite bounds.
+    assert!(
+        std::panic::catch_unwind(|| LogFrequency::new(20.0_f64, f64::INFINITY)).is_err(),
+        "LogFrequency::new must reject infinite f_max"
+    );
+    let lf = LogFrequency::new(20.0_f64, 20_000.0);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (fc, dfc) = lf.forward_with_deriv(bad);
+        assert!(
+            fc.is_finite() && dfc.is_finite(),
+            "LogFrequency::forward_with_deriv({bad}) returned non-finite ({fc}, {dfc})"
+        );
+        assert!(
+            (20.0..=20_000.0).contains(&fc),
+            "LogFrequency::forward_with_deriv({bad}) out of range: {fc}"
+        );
+        assert!(
+            lf.inverse(bad).is_finite(),
+            "LogFrequency::inverse({bad}) must be finite"
+        );
+    }
+    assert!(
+        lf.inverse(0.0).is_finite() && lf.inverse(-10.0).is_finite(),
+        "LogFrequency::inverse must guard non-positive frequencies"
+    );
+
+    // SchurCohnBiquad must guard NaN / Inf inputs and maintain strict stability triangle.
+    for (u1, u2) in [
+        (f64::NAN, 0.0),
+        (0.0, f64::NAN),
+        (f64::INFINITY, 0.5),
+        (-0.5, f64::NEG_INFINITY),
+    ] {
+        let ([a1, a2], jac) = SchurCohnBiquad::forward_with_jacobian(u1, u2);
+        assert!(
+            a1.is_finite() && a2.is_finite() && jac.iter().flatten().all(|x| x.is_finite()),
+            "SchurCohnBiquad::forward_with_jacobian({u1}, {u2}) produced non-finite"
+        );
+        assert!(
+            a2.abs() < 1.0 && a1.abs() < 1.0 + a2,
+            "SchurCohnBiquad({u1}, {u2}) left stability triangle: a1={a1}, a2={a2}"
+        );
+        let grad = SchurCohnBiquad::backward(u1, u2, [1.0, -1.0]);
+        assert!(
+            grad[0].is_finite() && grad[1].is_finite(),
+            "SchurCohnBiquad::backward({u1}, {u2}) produced non-finite: {grad:?}"
+        );
+    }
+
+    // implicit_root_1d_vjp must guard subnormal pivots (<= 1e-18) without producing Inf/NaN.
+    let mut grad_theta = [1.5_f64, -2.0];
+    let lambda = implicit_root_1d_vjp(1e-310_f64, &[1.0, 2.0], 1.0, &mut grad_theta);
+    assert_eq!(lambda, 0.0, "subnormal pivot must return zero multiplier");
+    assert_eq!(
+        grad_theta,
+        [1.5, -2.0],
+        "subnormal pivot must not mutate grad_theta"
+    );
+
+    // diode_clipper_forward / diode_clipper_backward must guard non-positive/negative/non-finite
+    // physical parameters and non-finite inputs without emitting NaN/Inf.
+    let base = DiffDiodeClipperParams {
+        r_ohm: 2_200.0,
+        c_farad: 47e-9,
+        i_sat: 2.52e-9,
+        eta_vt: 0.04529,
+        sample_rate: 48_000.0,
+    };
+    let bad_params = [
+        DiffDiodeClipperParams { r_ohm: 0.0, ..base },
+        DiffDiodeClipperParams {
+            r_ohm: -100.0,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            eta_vt: 0.0,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            eta_vt: -0.025,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            sample_rate: 0.0,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            sample_rate: -48_000.0,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            c_farad: -1e-9,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            i_sat: -1e-9,
+            ..base
+        },
+        DiffDiodeClipperParams {
+            r_ohm: f64::NAN,
+            ..base
+        },
+    ];
+    let u = [0.5, -0.5, 1.0, -1.0];
+    let gv = [1.0, 1.0, 1.0, 1.0];
+    for p in bad_params {
+        let (v, s) = diode_clipper_forward(&u, 0.0, p);
+        assert!(
+            v.iter().all(|x| x.is_finite()) && s.iter().all(|x| x.is_finite()),
+            "diode_clipper_forward produced non-finite for invalid params {p:?}"
+        );
+        let g = diode_clipper_backward(&u, &v, &s, &gv, p);
+        assert!(
+            g.grad_u.iter().all(|x| x.is_finite())
+                && g.grad_s0.is_finite()
+                && g.grad_r_ohm.is_finite()
+                && g.grad_c_farad.is_finite()
+                && g.grad_i_sat.is_finite()
+                && g.grad_eta_vt.is_finite(),
+            "diode_clipper_backward produced non-finite for invalid params {p:?}"
+        );
+    }
+    let (v_nan, s_nan) = diode_clipper_forward(&[0.5, f64::NAN], 0.0, base);
+    assert!(v_nan.iter().all(|x| x.is_finite()) && s_nan.iter().all(|x| x.is_finite()));
+}

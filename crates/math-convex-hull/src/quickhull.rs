@@ -17,13 +17,83 @@ use crate::geometry::find_extreme_points;
 use crate::types::{ConvexHull3D, Face, Vertex};
 use crate::{ConvexHullError, Result, compute_relative_epsilon, deduplicate_vertices};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_ITERATIONS: usize = 100000;
 
 /// Threshold for parallel processing (below this, sequential is faster)
 const PARALLEL_THRESHOLD: usize = 100;
+
+/// Deterministic fast hasher for integer/edge keys in hot Quickhull tables.
+#[derive(Default)]
+struct FastEdgeHasher(u64);
+
+impl Hasher for FastEdgeHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(b);
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = self.0.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (i as u64);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastEdgeHasher>>;
+
+/// Total-ordered wrapper around finite `f64` distances for `BinaryHeap`.
+#[derive(Debug, Clone, Copy)]
+struct OrderedDist(f64);
+
+impl PartialEq for OrderedDist {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for OrderedDist {}
+
+impl PartialOrd for OrderedDist {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedDist {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[inline]
+fn register_face_edges(map: &mut FastMap<(usize, usize), usize>, face_idx: usize, v: [usize; 3]) {
+    map.insert((v[0], v[1]), face_idx);
+    map.insert((v[1], v[2]), face_idx);
+    map.insert((v[2], v[0]), face_idx);
+}
+
+#[inline]
+fn unregister_face_edges(map: &mut FastMap<(usize, usize), usize>, v: [usize; 3]) {
+    map.remove(&(v[0], v[1]));
+    map.remove(&(v[1], v[2]));
+    map.remove(&(v[2], v[0]));
+}
 
 /// Internal representation of a face during hull construction
 #[derive(Debug, Clone)]
@@ -43,23 +113,29 @@ impl HullFace {
     /// instead of falling back to a dummy normal.
     fn new(v0: usize, v1: usize, v2: usize, vertices: &[Vertex], epsilon: f64) -> Option<Self> {
         let vertices_arr = [v0, v1, v2];
-        let p0 = &vertices[v0];
-        let p1 = &vertices[v1];
-        let p2 = &vertices[v2];
+        let p0 = vertices.get(v0)?;
+        let p1 = vertices.get(v1)?;
+        let p2 = vertices.get(v2)?;
 
         // Compute normal; reject truly degenerate zero-area faces using a
-        // symmetric scale across all three edges so valid slivers are not
-        // dropped asymmetrically.
+        // symmetric scale across all three edges, normalized by max_edge so
+        // extreme coordinate scales (<= 1e-150 or >= 1e150) cannot underflow
+        // or overflow the cross product.
         let e1 = p1.sub(p0);
         let e2 = p2.sub(p0);
         let e3 = p2.sub(p1);
-        let cross = e1.cross(&e2);
-        let mag = cross.magnitude();
         let max_edge = e1.magnitude().max(e2.magnitude()).max(e3.magnitude());
-        if !mag.is_finite() || mag <= 1e-15 * max_edge * max_edge {
+        if !max_edge.is_finite() || max_edge == 0.0 {
             return None;
         }
-        let normal = cross.scale(1.0 / mag);
+        let e1_n = Vertex::new(e1.x / max_edge, e1.y / max_edge, e1.z / max_edge);
+        let e2_n = Vertex::new(e2.x / max_edge, e2.y / max_edge, e2.z / max_edge);
+        let cross_n = e1_n.cross(&e2_n);
+        let mag_n = cross_n.magnitude();
+        if !mag_n.is_finite() || mag_n <= 1e-15 {
+            return None;
+        }
+        let normal = Vertex::new(cross_n.x / mag_n, cross_n.y / mag_n, cross_n.z / mag_n);
 
         Some(Self {
             vertices: vertices_arr,
@@ -92,32 +168,25 @@ impl HullFace {
         }
     }
 
-    fn furthest_point(&self, vertices: &[Vertex]) -> Option<(usize, f64)> {
-        // Use cached furthest point if available
-        if let Some(idx) = self.furthest_point {
-            return Some((idx, self.furthest_distance));
-        }
-        // Fallback to linear search if no cached value
+    fn recompute_furthest(&mut self, vertices: &[Vertex]) -> Option<(usize, f64)> {
         let mut max_distance = 0.0;
         let mut max_idx = None;
-
         for &idx in &self.outside_points {
-            let distance = self.signed_distance(&vertices[idx]);
-            if distance > max_distance {
-                max_distance = distance;
-                max_idx = Some(idx);
+            if let Some(v) = vertices.get(idx) {
+                let distance = self.signed_distance(v);
+                if distance > max_distance {
+                    max_distance = distance;
+                    max_idx = Some(idx);
+                }
             }
         }
-
+        self.furthest_point = max_idx;
+        self.furthest_distance = max_distance;
         max_idx.map(|idx| (idx, max_distance))
-    }
-
-    fn to_face(&self) -> Face {
-        Face::new(self.vertices[0], self.vertices[1], self.vertices[2])
     }
 }
 
-/// Edge representation for horizon computation
+/// Oriented edge representation for horizon computation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Edge {
     v0: usize,
@@ -125,17 +194,7 @@ struct Edge {
 }
 
 impl Edge {
-    #[inline]
-    fn new(v0: usize, v1: usize) -> Self {
-        // Normalize edge orientation for consistent hashing
-        if v0 < v1 {
-            Self { v0, v1 }
-        } else {
-            Self { v0: v1, v1: v0 }
-        }
-    }
-
-    /// Create with explicit orientation (don't normalize)
+    /// Create with explicit orientation
     #[inline]
     fn oriented(v0: usize, v1: usize) -> Self {
         Self { v0, v1 }
@@ -147,8 +206,13 @@ struct ScratchBuffers {
     visible_face_indices: Vec<usize>,
     orphaned_points: Vec<usize>,
     new_faces: Vec<HullFace>,
-    edge_to_face: HashMap<Edge, usize>,
     horizon_edges: Vec<Edge>,
+    visible_stamp: Vec<u32>,
+    stamp_gen: u32,
+    adj_faces: Vec<(usize, usize)>,
+    to_absorb: Vec<usize>,
+    vertex_out_edge: FastMap<usize, usize>,
+    neighbor_ring: Vec<usize>,
 }
 
 impl ScratchBuffers {
@@ -157,8 +221,13 @@ impl ScratchBuffers {
             visible_face_indices: Vec::with_capacity(64),
             orphaned_points: Vec::with_capacity(256),
             new_faces: Vec::with_capacity(64),
-            edge_to_face: HashMap::with_capacity(128),
             horizon_edges: Vec::with_capacity(64),
+            visible_stamp: Vec::with_capacity(128),
+            stamp_gen: 0,
+            adj_faces: Vec::with_capacity(64),
+            to_absorb: Vec::with_capacity(32),
+            vertex_out_edge: FastMap::with_capacity_and_hasher(64, BuildHasherDefault::default()),
+            neighbor_ring: Vec::with_capacity(32),
         }
     }
 
@@ -166,8 +235,24 @@ impl ScratchBuffers {
         self.visible_face_indices.clear();
         self.orphaned_points.clear();
         self.new_faces.clear();
-        self.edge_to_face.clear();
         self.horizon_edges.clear();
+        self.adj_faces.clear();
+        self.to_absorb.clear();
+        self.neighbor_ring.clear();
+    }
+
+    /// Advance the visibility stamp generation in O(1) without zeroing the whole array.
+    fn next_visible_stamp(&mut self, face_count: usize) -> u32 {
+        if self.stamp_gen == u32::MAX {
+            self.visible_stamp.fill(0);
+            self.stamp_gen = 1;
+        } else {
+            self.stamp_gen += 1;
+        }
+        if self.visible_stamp.len() < face_count {
+            self.visible_stamp.resize(face_count, 0);
+        }
+        self.stamp_gen
     }
 }
 
@@ -184,12 +269,19 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
         return Err(ConvexHullError::NonFiniteVertex { index });
     }
 
+    if vertices.len() < 4 {
+        return Err(ConvexHullError::InsufficientVertices);
+    }
+
     // Compute scale-aware epsilon for this input
     let relative_eps = compute_relative_epsilon(vertices);
 
     // Deduplicate points to handle duplicates
     let unique_vertices = deduplicate_vertices(vertices, relative_eps);
 
+    if unique_vertices.len() == 1 {
+        return Err(ConvexHullError::DegenerateConfiguration);
+    }
     if unique_vertices.len() < 4 {
         return Err(ConvexHullError::InsufficientVertices);
     }
@@ -199,21 +291,18 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
 
     // Compute the centroid of the initial simplex - guaranteed to be inside the hull
     let simplex_centroid = Vertex {
-        x: (unique_vertices[initial_simplex[0]].x
-            + unique_vertices[initial_simplex[1]].x
-            + unique_vertices[initial_simplex[2]].x
-            + unique_vertices[initial_simplex[3]].x)
-            / 4.0,
-        y: (unique_vertices[initial_simplex[0]].y
-            + unique_vertices[initial_simplex[1]].y
-            + unique_vertices[initial_simplex[2]].y
-            + unique_vertices[initial_simplex[3]].y)
-            / 4.0,
-        z: (unique_vertices[initial_simplex[0]].z
-            + unique_vertices[initial_simplex[1]].z
-            + unique_vertices[initial_simplex[2]].z
-            + unique_vertices[initial_simplex[3]].z)
-            / 4.0,
+        x: 0.25 * unique_vertices[initial_simplex[0]].x
+            + 0.25 * unique_vertices[initial_simplex[1]].x
+            + 0.25 * unique_vertices[initial_simplex[2]].x
+            + 0.25 * unique_vertices[initial_simplex[3]].x,
+        y: 0.25 * unique_vertices[initial_simplex[0]].y
+            + 0.25 * unique_vertices[initial_simplex[1]].y
+            + 0.25 * unique_vertices[initial_simplex[2]].y
+            + 0.25 * unique_vertices[initial_simplex[3]].y,
+        z: 0.25 * unique_vertices[initial_simplex[0]].z
+            + 0.25 * unique_vertices[initial_simplex[1]].z
+            + 0.25 * unique_vertices[initial_simplex[2]].z
+            + 0.25 * unique_vertices[initial_simplex[3]].z,
     };
 
     // Build initial hull from simplex
@@ -240,9 +329,25 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
     // Scratch buffers for the main loop
     let mut scratch = ScratchBuffers::new();
 
-    // Active face count (faces not marked as deleted)
+    // Persistent directed half-edge -> face map for O(1) BFS visibility and
+    // horizon twin lookup across the closed 2-manifold.
+    let mut directed_edge_to_face: FastMap<(usize, usize), usize> =
+        FastMap::with_capacity_and_hasher(
+            unique_vertices.len().saturating_mul(6).max(32),
+            BuildHasherDefault::default(),
+        );
+    let mut furthest_heap: BinaryHeap<(OrderedDist, usize)> =
+        BinaryHeap::with_capacity(unique_vertices.len().max(16));
+    for (fi, face) in hull_faces.iter().enumerate() {
+        register_face_edges(&mut directed_edge_to_face, fi, face.vertices);
+        if face.furthest_point.is_some() {
+            furthest_heap.push((OrderedDist(face.furthest_distance), fi));
+        }
+    }
+
+    // Active and deleted face counts tracked in O(1)
     let mut active_face_count = hull_faces.len();
-    let _total_faces = active_face_count;
+    let mut deleted_count = 0usize;
 
     // Main iteration loop
     let mut iterations = 0;
@@ -257,61 +362,82 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
             return Err(ConvexHullError::MaxIterationsExceeded);
         }
 
-        // Adaptive compaction: trigger when deleted face ratio exceeds threshold
-        let deleted_count = hull_faces.iter().filter(|f| f.deleted).count();
-        let deleted_ratio = deleted_count as f64 / hull_faces.len() as f64;
-
-        if deleted_ratio > 0.3 || (iterations % 500 == 0 && deleted_count > 0) {
+        // Adaptive compaction when deleted tombstones exceed half of storage
+        if deleted_count >= 128 && deleted_count * 2 > hull_faces.len() {
             compact_faces(&mut hull_faces);
             active_face_count = hull_faces.len();
-
-            let total_outside_points: usize = hull_faces
-                .iter()
-                .filter(|f| !f.deleted)
-                .map(|f| f.outside_points.len())
-                .sum();
-            log::debug!(
-                "Iteration {}: {} faces, {} outside points remaining",
-                iterations,
-                active_face_count,
-                total_outside_points
-            );
+            deleted_count = 0;
+            directed_edge_to_face.clear();
+            furthest_heap.clear();
+            for (fi, face) in hull_faces.iter().enumerate() {
+                register_face_edges(&mut directed_edge_to_face, fi, face.vertices);
+                if face.furthest_point.is_some() {
+                    furthest_heap.push((OrderedDist(face.furthest_distance), fi));
+                }
+            }
         }
 
-        // Find face with furthest outside point
-        // NOTE: outside-point indices address `unique_vertices` (post-dedup),
-        // so the distance lookup must use `unique_vertices`, not the
-        // pre-dedup `vertices` slice.
-        let (face_idx, point_idx, _) =
-            match find_face_with_furthest_point(&hull_faces, &unique_vertices) {
-                Some(result) => result,
-                None => break, // No more outside points
+        // Pop face with globally furthest outside point in amortized O(log F).
+        let Some((face_idx, point_idx)) = (loop {
+            let Some((OrderedDist(dist), fi)) = furthest_heap.pop() else {
+                break None;
             };
+            let Some(face) = hull_faces.get(fi) else {
+                continue;
+            };
+            if face.deleted {
+                continue;
+            }
+            if let Some(pt_idx) = face.furthest_point
+                && face.furthest_distance.to_bits() == dist.to_bits()
+            {
+                break Some((fi, pt_idx));
+            }
+        }) else {
+            break; // No more outside points
+        };
 
         let point = unique_vertices[point_idx];
 
-        // Clear scratch buffers
+        // Clear scratch buffers and advance visibility generation stamp
         scratch.clear();
+        let stamp = scratch.next_visible_stamp(hull_faces.len());
 
-        // Find all visible faces (can be parallelized for large face counts)
-        if hull_faces.len() >= PARALLEL_THRESHOLD {
-            find_visible_faces_parallel(&hull_faces, &point, &mut scratch.visible_face_indices);
-        } else {
-            for (i, face) in hull_faces.iter().enumerate() {
-                if !face.deleted && face.is_visible_from(&point) {
-                    scratch.visible_face_indices.push(i);
+        // BFS from `face_idx` across twin half-edges to find the connected visible
+        // patch in O(|visible|) instead of scanning all O(F) faces.
+        if hull_faces[face_idx].is_visible_from(&point) {
+            if let Some(slot) = scratch.visible_stamp.get_mut(face_idx) {
+                *slot = stamp;
+            }
+            scratch.visible_face_indices.push(face_idx);
+            let mut head = 0usize;
+            while head < scratch.visible_face_indices.len() {
+                let fi = scratch.visible_face_indices[head];
+                head += 1;
+                let [a, b, c] = hull_faces[fi].vertices;
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    if let Some(&nb) = directed_edge_to_face.get(&(v, u))
+                        && scratch.visible_stamp.get(nb).copied() != Some(stamp)
+                        && let Some(nb_face) = hull_faces.get(nb)
+                        && !nb_face.deleted
+                        && nb_face.is_visible_from(&point)
+                    {
+                        if let Some(slot) = scratch.visible_stamp.get_mut(nb) {
+                            *slot = stamp;
+                        }
+                        scratch.visible_face_indices.push(nb);
+                    }
                 }
             }
         }
 
         if scratch.visible_face_indices.is_empty() {
             // Shouldn't happen, but handle gracefully: remove the point and
-            // clear the cached furthest_point so the loop cannot spin forever.
+            // recompute furthest_point so the loop cannot spin forever.
             let face = &mut hull_faces[face_idx];
             face.outside_points.retain(|&p| p != point_idx);
-            if face.furthest_point == Some(point_idx) {
-                face.furthest_point = None;
-                face.furthest_distance = 0.0;
+            if let Some((_, d)) = face.recompute_furthest(&unique_vertices) {
+                furthest_heap.push((OrderedDist(d), face_idx));
             }
             continue;
         }
@@ -321,9 +447,11 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
         // outward-oriented, and convex against adjacent kept faces.
         let built_valid_cone = refine_visible_and_build_cone_faces(
             &hull_faces,
+            &directed_edge_to_face,
             active_face_count,
             face_idx,
             point_idx,
+            stamp,
             &unique_vertices,
             &simplex_centroid,
             relative_eps,
@@ -334,34 +462,61 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
             // disturbing the closed manifold.
             let face = &mut hull_faces[face_idx];
             face.outside_points.retain(|&p| p != point_idx);
-            if face.furthest_point == Some(point_idx) {
-                face.furthest_point = None;
-                face.furthest_distance = 0.0;
+            if let Some((_, d)) = face.recompute_furthest(&unique_vertices) {
+                furthest_heap.push((OrderedDist(d), face_idx));
             }
             continue;
         }
 
         // Collect orphaned points from visible faces
-        for &face_idx in &scratch.visible_face_indices {
+        for &fi in &scratch.visible_face_indices {
             scratch
                 .orphaned_points
-                .extend(hull_faces[face_idx].outside_points.iter().copied());
+                .extend(hull_faces[fi].outside_points.iter().copied());
         }
         scratch.orphaned_points.retain(|&p| p != point_idx);
 
-        // Mark visible faces as deleted (O(1) per face instead of O(n) removal)
-        for &face_idx in &scratch.visible_face_indices {
-            hull_faces[face_idx].deleted = true;
-            hull_faces[face_idx].outside_points.clear(); // Free memory
-            active_face_count -= 1;
+        // Collect 1-ring (and 2-ring) kept neighbor faces around the horizon for
+        // O(1) fallback reassignment of orphans without scanning all O(F) faces.
+        scratch.neighbor_ring.clear();
+        for &(adj_fi, _) in &scratch.adj_faces {
+            if !scratch.neighbor_ring.contains(&adj_fi) {
+                scratch.neighbor_ring.push(adj_fi);
+            }
+        }
+        let ring1_len = scratch.neighbor_ring.len();
+        for idx in 0..ring1_len {
+            let fi = scratch.neighbor_ring[idx];
+            let [a, b, c] = hull_faces[fi].vertices;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                if let Some(&nb) = directed_edge_to_face.get(&(v, u))
+                    && scratch.visible_stamp.get(nb).copied() != Some(stamp)
+                    && !hull_faces[nb].deleted
+                    && !scratch.neighbor_ring.contains(&nb)
+                {
+                    scratch.neighbor_ring.push(nb);
+                }
+            }
         }
 
-        // Reassign orphaned points to new faces first, then existing faces
+        // Mark visible faces as deleted and remove their half-edges in O(1) per face.
+        for &fi in &scratch.visible_face_indices {
+            unregister_face_edges(&mut directed_edge_to_face, hull_faces[fi].vertices);
+            hull_faces[fi].deleted = true;
+            hull_faces[fi].outside_points.clear();
+            hull_faces[fi].furthest_point = None;
+            hull_faces[fi].furthest_distance = 0.0;
+            active_face_count -= 1;
+            deleted_count += 1;
+        }
+
+        // Reassign orphaned points to new cone faces first, then horizon neighbor ring.
+        // By convexity of the hull, any point visible from a deleted face that remains
+        // outside a kept face must be visible across the horizon boundary.
         for &orphan_idx in &scratch.orphaned_points {
             let orphan = &unique_vertices[orphan_idx];
             let mut assigned = false;
 
-            // Try new faces first (most likely)
             for face in &mut scratch.new_faces {
                 if face.is_visible_from(orphan) {
                     let distance = face.signed_distance(orphan);
@@ -371,19 +526,31 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
                 }
             }
 
-            // If not assigned, try existing non-deleted faces
             if !assigned {
-                for face in hull_faces.iter_mut().filter(|f| !f.deleted) {
-                    if face.is_visible_from(orphan) {
+                for &adj_fi in &scratch.neighbor_ring {
+                    let face = &mut hull_faces[adj_fi];
+                    if !face.deleted && face.is_visible_from(orphan) {
+                        let old_dist = face.furthest_distance;
                         let distance = face.signed_distance(orphan);
                         face.assign_point(orphan_idx, distance);
+                        if face.furthest_distance > old_dist || face.outside_points.len() == 1 {
+                            furthest_heap.push((OrderedDist(face.furthest_distance), adj_fi));
+                        }
                         break;
                     }
                 }
             }
         }
 
-        // Add new faces to hull
+        // Add new faces to hull, registering their half-edges and heap entries.
+        let base_idx = hull_faces.len();
+        for (offset, face) in scratch.new_faces.iter().enumerate() {
+            let fi = base_idx + offset;
+            register_face_edges(&mut directed_edge_to_face, fi, face.vertices);
+            if face.furthest_point.is_some() {
+                furthest_heap.push((OrderedDist(face.furthest_distance), fi));
+            }
+        }
         active_face_count += scratch.new_faces.len();
         hull_faces.append(&mut scratch.new_faces);
     }
@@ -391,10 +558,42 @@ pub fn quickhull_3d(vertices: &[Vertex]) -> Result<ConvexHull3D> {
     // Final compaction - remove all deleted faces
     compact_faces(&mut hull_faces);
 
-    // Convert to final format
-    let faces: Vec<Face> = hull_faces.iter().map(|f| f.to_face()).collect();
+    // Compact vertices down to the ordered subset actually referenced by
+    // surviving hull faces so `num_vertices()` equals V in Euler's V - E + F = 2
+    // and OBJ/HTML exports do not include interior non-hull points.
+    let mut used = vec![false; unique_vertices.len()];
+    for face in &hull_faces {
+        for &v in &face.vertices {
+            if let Some(flag) = used.get_mut(v) {
+                *flag = true;
+            }
+        }
+    }
+    let mut remap = vec![0usize; unique_vertices.len()];
+    let mut compacted_vertices = Vec::with_capacity(unique_vertices.len());
+    for (old_idx, (&vert, &is_used)) in unique_vertices.iter().zip(used.iter()).enumerate() {
+        if is_used {
+            if let Some(slot) = remap.get_mut(old_idx) {
+                *slot = compacted_vertices.len();
+            }
+            compacted_vertices.push(vert);
+        }
+    }
 
-    Ok(ConvexHull3D::new(unique_vertices, faces))
+    // Convert to final format with remapped vertex indices
+    let faces: Vec<Face> = hull_faces
+        .iter()
+        .map(|f| {
+            let [a, b, c] = f.vertices;
+            Face::new(
+                remap.get(a).copied().unwrap_or(0),
+                remap.get(b).copied().unwrap_or(0),
+                remap.get(c).copied().unwrap_or(0),
+            )
+        })
+        .collect();
+
+    Ok(ConvexHull3D::new(compacted_vertices, faces))
 }
 
 /// Assign points to faces in parallel
@@ -450,23 +649,6 @@ fn assign_points_sequential(hull_faces: &mut [HullFace], vertices: &[Vertex], po
     }
 }
 
-/// Find visible faces in parallel
-fn find_visible_faces_parallel(hull_faces: &[HullFace], point: &Vertex, result: &mut Vec<usize>) {
-    let visible: Vec<usize> = hull_faces
-        .par_iter()
-        .enumerate()
-        .filter_map(|(i, face)| {
-            if !face.deleted && face.is_visible_from(point) {
-                Some(i)
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    result.extend(visible);
-}
-
 /// Find the initial simplex (tetrahedron) to start the algorithm
 fn find_initial_simplex(vertices: &[Vertex], epsilon: f64) -> Result<[usize; 4]> {
     // Find the 6 extreme points
@@ -496,10 +678,14 @@ fn find_initial_simplex(vertices: &[Vertex], epsilon: f64) -> Result<[usize; 4]>
     // Find the point furthest from the line v0-v1
     let line_dir = vertices[v1].sub(&vertices[v0]);
     let line_mag = line_dir.magnitude();
-    if line_mag < epsilon {
+    if line_mag < epsilon || !line_mag.is_finite() {
         return Err(ConvexHullError::DegenerateConfiguration);
     }
-    let line_dir = line_dir.scale(1.0 / line_mag);
+    let line_dir = Vertex::new(
+        line_dir.x / line_mag,
+        line_dir.y / line_mag,
+        line_dir.z / line_mag,
+    );
 
     let mut max_distance = 0.0;
     let mut v2 = 0;
@@ -528,15 +714,20 @@ fn find_initial_simplex(vertices: &[Vertex], epsilon: f64) -> Result<[usize; 4]>
         return Err(ConvexHullError::DegenerateConfiguration);
     }
 
-    // Find the point furthest from the plane formed by v0, v1, v2
-    let normal = vertices[v1]
-        .sub(&vertices[v0])
-        .cross(&vertices[v2].sub(&vertices[v0]));
-    let normal_mag = normal.magnitude();
-    if normal_mag < epsilon * line_mag {
+    // Find the point furthest from the plane formed by v0, v1, v2.
+    // Using the unit `line_dir` avoids squaring the coordinate extent in the
+    // cross product, preventing underflow/overflow at extreme scales.
+    let e2 = vertices[v2].sub(&vertices[v0]);
+    let normal_raw = line_dir.cross(&e2);
+    let normal_mag = normal_raw.magnitude();
+    if normal_mag < epsilon || !normal_mag.is_finite() {
         return Err(ConvexHullError::DegenerateConfiguration);
     }
-    let normal = normal.scale(1.0 / normal_mag);
+    let normal = Vertex::new(
+        normal_raw.x / normal_mag,
+        normal_raw.y / normal_mag,
+        normal_raw.z / normal_mag,
+    );
 
     let mut pos_dist = 0.0;
     let mut neg_dist = 0.0;
@@ -592,9 +783,18 @@ fn create_initial_hull(simplex: &[usize; 4], vertices: &[Vertex], epsilon: f64) 
 
     // Ensure all normals point outward from the centroid
     let centroid = Vertex {
-        x: (vertices[v0].x + vertices[v1].x + vertices[v2].x + vertices[v3].x) / 4.0,
-        y: (vertices[v0].y + vertices[v1].y + vertices[v2].y + vertices[v3].y) / 4.0,
-        z: (vertices[v0].z + vertices[v1].z + vertices[v2].z + vertices[v3].z) / 4.0,
+        x: 0.25 * vertices[v0].x
+            + 0.25 * vertices[v1].x
+            + 0.25 * vertices[v2].x
+            + 0.25 * vertices[v3].x,
+        y: 0.25 * vertices[v0].y
+            + 0.25 * vertices[v1].y
+            + 0.25 * vertices[v2].y
+            + 0.25 * vertices[v3].y,
+        z: 0.25 * vertices[v0].z
+            + 0.25 * vertices[v1].z
+            + 0.25 * vertices[v2].z
+            + 0.25 * vertices[v3].z,
     };
 
     for face in &mut faces {
@@ -610,123 +810,109 @@ fn create_initial_hull(simplex: &[usize; 4], vertices: &[Vertex], epsilon: f64) 
     faces
 }
 
-/// Find the face with the furthest outside point
-fn find_face_with_furthest_point(
-    hull_faces: &[HullFace],
-    vertices: &[Vertex],
-) -> Option<(usize, usize, f64)> {
-    let mut max_distance = 0.0;
-    let mut result = None;
-
-    for (face_idx, face) in hull_faces.iter().enumerate() {
-        if face.deleted {
-            continue;
-        }
-
-        if let Some((point_idx, distance)) = face.furthest_point(vertices)
-            && distance > max_distance
-        {
-            max_distance = distance;
-            result = Some((face_idx, point_idx, distance));
-        }
-    }
-
-    result
-}
-
 /// Expand `scratch.visible_face_indices` until the visible patch is a single
 /// connected topological disk whose horizon is a simple closed cycle and every
 /// horizon edge forms a valid, outward-oriented, convex cone face to `point_idx`.
 ///
-/// Populates `scratch.new_faces` and returns `true` on success, or returns
-/// `false` if expansion would consume the entire hull (indicating `point_idx`
-/// is degenerate/coplanar and should be discarded without modifying the mesh).
+/// Populates `scratch.new_faces` and `scratch.adj_faces` and returns `true` on
+/// success, or returns `false` if expansion would consume the entire hull
+/// (indicating `point_idx` is degenerate/coplanar and should be discarded without
+/// modifying the mesh).
 #[allow(clippy::too_many_arguments)]
 fn refine_visible_and_build_cone_faces(
     hull_faces: &[HullFace],
+    directed_edge_to_face: &FastMap<(usize, usize), usize>,
     active_face_count: usize,
     seed_face_idx: usize,
     point_idx: usize,
+    stamp: u32,
     vertices: &[Vertex],
     simplex_centroid: &Vertex,
     relative_eps: f64,
     scratch: &mut ScratchBuffers,
 ) -> bool {
     let point = vertices[point_idx];
-    let mut visible_flags = vec![false; hull_faces.len()];
-    for &fi in &scratch.visible_face_indices {
-        visible_flags[fi] = true;
-    }
-    if !visible_flags[seed_face_idx] {
-        visible_flags[seed_face_idx] = true;
+    if scratch.visible_stamp.get(seed_face_idx).copied() != Some(stamp) {
+        if let Some(slot) = scratch.visible_stamp.get_mut(seed_face_idx) {
+            *slot = stamp;
+        }
         scratch.visible_face_indices.push(seed_face_idx);
     }
-
-    let mut horizon_rev: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut adj_faces: Vec<Option<(usize, usize)>> = Vec::new();
-    let mut to_absorb: Vec<usize> = Vec::new();
 
     for _ in 0..active_face_count {
         if scratch.visible_face_indices.len() >= active_face_count {
             return false;
         }
 
-        find_horizon_optimized(
-            hull_faces,
-            &scratch.visible_face_indices,
-            &mut scratch.edge_to_face,
-            &mut scratch.horizon_edges,
-        );
+        // Single-pass O(|visible|) horizon + twin extraction using the persistent
+        // directed half-edge table and generation-stamped visibility array.
+        scratch.horizon_edges.clear();
+        scratch.adj_faces.clear();
+        for &fi in &scratch.visible_face_indices {
+            let [a, b, c] = hull_faces[fi].vertices;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let Some(&twin_fi) = directed_edge_to_face.get(&(v, u)) else {
+                    return false;
+                };
+                if scratch.visible_stamp.get(twin_fi).copied() != Some(stamp) {
+                    let Some(adj_face) = hull_faces.get(twin_fi) else {
+                        return false;
+                    };
+                    if adj_face.deleted {
+                        return false;
+                    }
+                    let [ta, tb, tc] = adj_face.vertices;
+                    let opp = if ta == v && tb == u {
+                        tc
+                    } else if tb == v && tc == u {
+                        ta
+                    } else {
+                        tb
+                    };
+                    scratch.horizon_edges.push(Edge::oriented(u, v));
+                    scratch.adj_faces.push((twin_fi, opp));
+                }
+            }
+        }
         if scratch.horizon_edges.len() < 3 {
             return false;
         }
 
-        // Map each reverse directed horizon edge (v1, v0) -> horizon index so
-        // one linear pass over non-visible active faces finds all twins.
-        horizon_rev.clear();
-        for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
-            horizon_rev.insert((e.v1, e.v0), h_idx);
-        }
-        adj_faces.clear();
-        adj_faces.resize(scratch.horizon_edges.len(), None);
-        for (fi, face) in hull_faces.iter().enumerate() {
-            if face.deleted || visible_flags[fi] {
-                continue;
-            }
-            let [a, b, c] = face.vertices;
-            for (u, v, w) in [(a, b, c), (b, c, a), (c, a, b)] {
-                if let Some(&h_idx) = horizon_rev.get(&(u, v)) {
-                    adj_faces[h_idx] = Some((fi, w));
-                }
-            }
-        }
-
         // Test every horizon edge for convexity, outward orientation, and non-degeneracy.
-        to_absorb.clear();
+        scratch.to_absorb.clear();
         scratch.new_faces.clear();
         for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
-            let Some((adj_fi, opposite_v)) = adj_faces[h_idx] else {
+            let Some(&(adj_fi, opposite_v)) = scratch.adj_faces.get(h_idx) else {
                 return false;
             };
-            let valid_cone = (hull_faces[adj_fi].signed_distance(&point) < 0.0)
+            let valid_cone = hull_faces
+                .get(adj_fi)
+                .is_some_and(|adj| adj.signed_distance(&point) < 0.0)
                 .then(|| HullFace::new(e.v0, e.v1, point_idx, vertices, relative_eps))
                 .flatten()
                 .filter(|cone| {
-                    let to_interior = simplex_centroid.sub(&vertices[e.v0]);
-                    cone.normal.dot(&to_interior) < 0.0
-                        && cone.signed_distance(&vertices[opposite_v]) <= relative_eps
+                    let Some(v0) = vertices.get(e.v0) else {
+                        return false;
+                    };
+                    let Some(opp) = vertices.get(opposite_v) else {
+                        return false;
+                    };
+                    let to_interior = simplex_centroid.sub(v0);
+                    cone.normal.dot(&to_interior) < 0.0 && cone.signed_distance(opp) <= relative_eps
                 });
             if let Some(cone) = valid_cone {
                 scratch.new_faces.push(cone);
             } else {
-                to_absorb.push(adj_fi);
+                scratch.to_absorb.push(adj_fi);
             }
         }
 
-        if !to_absorb.is_empty() {
-            for &fi in &to_absorb {
-                if !visible_flags[fi] {
-                    visible_flags[fi] = true;
+        if !scratch.to_absorb.is_empty() {
+            for &fi in &scratch.to_absorb {
+                if scratch.visible_stamp.get(fi).copied() != Some(stamp) {
+                    if let Some(slot) = scratch.visible_stamp.get_mut(fi) {
+                        *slot = stamp;
+                    }
                     scratch.visible_face_indices.push(fi);
                 }
             }
@@ -734,23 +920,26 @@ fn refine_visible_and_build_cone_faces(
         }
 
         // Check topological manifoldness: horizon must be a single simple closed cycle.
-        let mut out_next: HashMap<usize, Vec<usize>> =
-            HashMap::with_capacity(scratch.horizon_edges.len());
+        scratch.vertex_out_edge.clear();
+        let mut pinch_v = None;
         for (h_idx, e) in scratch.horizon_edges.iter().enumerate() {
-            out_next.entry(e.v0).or_default().push(h_idx);
+            if scratch.vertex_out_edge.insert(e.v0, h_idx).is_some() {
+                pinch_v = Some(e.v0);
+                break;
+            }
         }
 
-        let pinch_v = out_next
-            .iter()
-            .find(|(_, list)| list.len() > 1)
-            .map(|(&v, _)| v);
-
-        if pinch_v.is_none() {
+        if pinch_v.is_none()
+            && let Some(first_edge) = scratch.horizon_edges.first()
+        {
             let mut visited = 0usize;
-            let start_v = scratch.horizon_edges[0].v0;
+            let start_v = first_edge.v0;
             let mut cur_v = start_v;
-            while let Some(next_list) = out_next.get(&cur_v) {
-                cur_v = scratch.horizon_edges[next_list[0]].v1;
+            while let Some(&h_idx) = scratch.vertex_out_edge.get(&cur_v) {
+                let Some(next_edge) = scratch.horizon_edges.get(h_idx) else {
+                    break;
+                };
+                cur_v = next_edge.v1;
                 visited += 1;
                 if cur_v == start_v || visited > scratch.horizon_edges.len() {
                     break;
@@ -768,74 +957,27 @@ fn refine_visible_and_build_cone_faces(
             .iter()
             .enumerate()
             .filter(|(_, e)| pinch_v.is_none_or(|pv| e.v0 == pv || e.v1 == pv))
-            .filter_map(|(h_idx, _)| adj_faces[h_idx].map(|(fi, _)| fi))
-            .filter(|&fi| !visible_flags[fi])
+            .filter_map(|(h_idx, _)| scratch.adj_faces.get(h_idx).map(|&(fi, _)| fi))
+            .filter(|&fi| scratch.visible_stamp.get(fi).copied() != Some(stamp))
             .max_by(|&a, &b| {
-                hull_faces[a]
-                    .signed_distance(&point)
-                    .total_cmp(&hull_faces[b].signed_distance(&point))
+                let da = hull_faces
+                    .get(a)
+                    .map_or(f64::NEG_INFINITY, |f| f.signed_distance(&point));
+                let db = hull_faces
+                    .get(b)
+                    .map_or(f64::NEG_INFINITY, |f| f.signed_distance(&point));
+                da.total_cmp(&db)
             });
         let Some(adj_fi) = best_adj else {
             return false;
         };
-        visible_flags[adj_fi] = true;
+        if let Some(slot) = scratch.visible_stamp.get_mut(adj_fi) {
+            *slot = stamp;
+        }
         scratch.visible_face_indices.push(adj_fi);
     }
 
     false
-}
-
-/// Find horizon edges with optimized HashMap usage
-fn find_horizon_optimized(
-    hull_faces: &[HullFace],
-    visible_faces: &[usize],
-    edge_to_face: &mut HashMap<Edge, usize>,
-    horizon: &mut Vec<Edge>,
-) {
-    edge_to_face.clear();
-    horizon.clear();
-
-    // Collect edges from visible faces
-    for &face_idx in visible_faces {
-        let face = &hull_faces[face_idx];
-        let edges = [
-            (face.vertices[0], face.vertices[1]),
-            (face.vertices[1], face.vertices[2]),
-            (face.vertices[2], face.vertices[0]),
-        ];
-
-        for (v0, v1) in edges {
-            let normalized = Edge::new(v0, v1);
-            match edge_to_face.entry(normalized) {
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(face_idx);
-                }
-                std::collections::hash_map::Entry::Occupied(e) => {
-                    // Edge is shared by two visible faces - not a horizon edge
-                    e.remove();
-                }
-            }
-        }
-    }
-
-    // Remaining edges are horizon edges
-    for (&normalized_edge, &face_idx) in edge_to_face.iter() {
-        let face = &hull_faces[face_idx];
-
-        // Find the actual oriented edge
-        let edges = [
-            (face.vertices[0], face.vertices[1]),
-            (face.vertices[1], face.vertices[2]),
-            (face.vertices[2], face.vertices[0]),
-        ];
-
-        for (v0, v1) in edges {
-            if Edge::new(v0, v1) == normalized_edge {
-                horizon.push(Edge::oriented(v0, v1));
-                break;
-            }
-        }
-    }
 }
 
 /// Remove deleted faces from the vector

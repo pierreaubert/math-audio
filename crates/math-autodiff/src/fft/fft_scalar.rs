@@ -8,8 +8,12 @@ use super::fft_plans::FFT_PLAN_CACHE_F64;
 use super::fft_plans::FftPlans;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use super::misc::copy_real_parts_neon;
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+use super::misc::copy_real_parts_scalar;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use super::misc::store_real_as_complex_neon;
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+use super::misc::store_real_as_complex_scalar;
 use crate::module::Scalar;
 use num_complex::Complex;
 use std::{
@@ -122,9 +126,7 @@ impl FftScalar for f64 {
         }
 
         #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-        for (output, input) in destination.iter_mut().zip(source) {
-            *output = input.re;
-        }
+        copy_real_parts_scalar(source, destination);
     }
 
     fn store_real_as_complex(source: &[Self], destination: &mut [Complex<Self>], scale: Self) {
@@ -138,8 +140,6 @@ impl FftScalar for f64 {
         }
 
         #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-        for (output, &input) in destination.iter_mut().zip(source) {
-            *output = Complex::new(input * scale, 0.0);
-        }
+        store_real_as_complex_scalar(source, destination, scale);
     }
 }

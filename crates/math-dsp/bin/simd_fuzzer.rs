@@ -18,13 +18,19 @@ mod types;
 use fuzz::fuzz_apply_gain;
 use fuzz::fuzz_apply_per_channel_gain;
 use fuzz::fuzz_blend;
+use fuzz::fuzz_chebyshev_basis;
 use fuzz::fuzz_complex_mul;
 use fuzz::fuzz_complex_mul_add;
 use fuzz::fuzz_complex_mul_inplace;
 use fuzz::fuzz_compute_covariance;
 use fuzz::fuzz_deinterleave_stereo;
 use fuzz::fuzz_flush_denormals;
+use fuzz::fuzz_flush_denormals_complex;
+use fuzz::fuzz_hardclip_static;
+use fuzz::fuzz_interleave_stereo;
 use fuzz::fuzz_scale_add;
+use fuzz::fuzz_scale_add_inplace;
+use fuzz::fuzz_softclip_static;
 use fuzz::fuzz_window_mul;
 use fuzz::fuzz_window_mul_inplace;
 use types::Args;
@@ -67,14 +73,20 @@ fn main() {
         ("complex_mul", fuzz_complex_mul),
         ("complex_mul_inplace", fuzz_complex_mul_inplace),
         ("scale_add", fuzz_scale_add),
+        ("scale_add_inplace", fuzz_scale_add_inplace),
         ("blend", fuzz_blend),
         ("window_mul", fuzz_window_mul),
         ("window_mul_inplace", fuzz_window_mul_inplace),
         ("deinterleave_stereo", fuzz_deinterleave_stereo),
+        ("interleave_stereo", fuzz_interleave_stereo),
         ("apply_gain", fuzz_apply_gain),
         ("apply_per_channel_gain", fuzz_apply_per_channel_gain),
         ("compute_covariance", fuzz_compute_covariance),
         ("flush_denormals", fuzz_flush_denormals),
+        ("flush_denormals_complex", fuzz_flush_denormals_complex),
+        ("chebyshev_basis", fuzz_chebyshev_basis),
+        ("softclip_static", fuzz_softclip_static),
+        ("hardclip_static", fuzz_hardclip_static),
     ];
 
     let functions: Vec<_> = if let Some(ref filter) = args.function {
@@ -89,7 +101,7 @@ fn main() {
     if functions.is_empty() {
         eprintln!("No functions matching filter '{}'", args.function.unwrap());
         eprintln!(
-            "Available: complex_mul_add, complex_mul, complex_mul_inplace, scale_add, blend, window_mul, window_mul_inplace, deinterleave_stereo, apply_gain, apply_per_channel_gain, compute_covariance, flush_denormals"
+            "Available: complex_mul_add, complex_mul, complex_mul_inplace, scale_add, scale_add_inplace, blend, window_mul, window_mul_inplace, deinterleave_stereo, interleave_stereo, apply_gain, apply_per_channel_gain, compute_covariance, flush_denormals, flush_denormals_complex, chebyshev_basis, softclip_static, hardclip_static"
         );
         std::process::exit(1);
     }

@@ -1063,3 +1063,38 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn gap04_recursion_rejects_near_singular_1x1_and_3x3_feedback() {
+    // 1x1 near-singular: H_fb = 1 - 1e-14 -> |1 - H_fb| / (1 + |H_fb|) ~ 5e-15 <= 1e-12 -> Err
+    {
+        let ff = Gain::<f64>::new(4, 1, 1).unwrap();
+        let mut fb = Gain::<f64>::new(4, 1, 1).unwrap();
+        fb.param[[0, 0]] = 1.0 - 1e-14;
+        let rec = Recursion::new(Box::new(ff), Box::new(fb)).unwrap();
+        let input = make_spectrum(&[1, 3, 1], 41);
+        assert!(
+            rec.forward(&input).is_err(),
+            "near-singular 1x1 (|1 - H_fb| = 1e-14) must return Err"
+        );
+    }
+
+    // 3x3 near-singular (kappa ~ 4e14 >> 1e12): I - H_fb = [[1, 1, 0], [1, 1 + 1e-14, 0], [0, 0, 1]]
+    {
+        let ff = Gain::<f64>::new(4, 3, 3).unwrap();
+        let mut fb = Gain::<f64>::new(4, 3, 3).unwrap();
+        fb.param.fill(0.0);
+        // M = I - fb => fb = I - M
+        fb.param[[0, 0]] = 0.0;
+        fb.param[[0, 1]] = -1.0;
+        fb.param[[1, 0]] = -1.0;
+        fb.param[[1, 1]] = -1e-14;
+        fb.param[[2, 2]] = 0.0;
+        let rec = Recursion::new(Box::new(ff), Box::new(fb)).unwrap();
+        let input = make_spectrum(&[1, 3, 3], 42);
+        assert!(
+            rec.forward(&input).is_err(),
+            "near-singular 3x3 (kappa > 1e12) must return Err"
+        );
+    }
+}

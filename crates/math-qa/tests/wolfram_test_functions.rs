@@ -72,17 +72,57 @@ fn wolfram_test_functions() {
         assert_eq!(b, m.bounds);
         let b2d = get_function_bounds_2d(name, (-99.0, 99.0));
         let bvec = get_function_bounds_vec(name, (-99.0, 99.0));
+        assert_eq!(
+            bvec, m.bounds,
+            "1-D and N-D bounds must be preserved for {name}"
+        );
         if m.bounds.len() >= 2 {
             assert_eq!(b2d, [m.bounds[0], m.bounds[1]]);
-            assert_eq!(bvec, m.bounds);
         } else {
             assert_eq!(b2d, [(-99.0, 99.0); 2]);
-            assert_eq!(bvec, vec![(-99.0, 99.0); 2]);
         }
         let cb = create_bounds(m.bounds.len(), m.bounds[0].0, m.bounds[0].1);
         assert_eq!(cb.dim(), (2, m.bounds.len()));
     }
     assert!(get_function_bounds("nonexistent_fn").is_none());
+    assert_eq!(
+        get_function_bounds_vec("nonexistent_fn", (-99.0, 99.0)),
+        vec![(-99.0, 99.0); 2]
+    );
+    // Verify 1-D bounds preservation for 1-D benchmark functions.
+    for name in ["forrester_2008", "gramacy_lee_2012", "gramacy_lee_function"] {
+        assert_eq!(
+            get_function_bounds_vec(name, (-99.0, 99.0)).len(),
+            1,
+            "{name} must preserve 1-D bounds"
+        );
+    }
+    // Verify corrected Wave 1 metadata for beale, ackley_n3, and binh_korn_weighted.
+    let beale_meta = &meta["beale"];
+    assert_eq!(beale_meta.bounds, vec![(-4.5, 4.5), (-4.5, 4.5)]);
+    assert!(beale_meta.multimodal);
+    let ackley_n3_meta = &meta["ackley_n3"];
+    assert_eq!(ackley_n3_meta.global_minima.len(), 2);
+    assert_finite_close(
+        ackley_n3(&Array1::from(ackley_n3_meta.global_minima[0].0.clone())),
+        ackley_n3_meta.global_minima[0].1,
+        TOL_REL,
+        "ackley_n3 symmetric min 0",
+    );
+    assert_finite_close(
+        ackley_n3(&Array1::from(ackley_n3_meta.global_minima[1].0.clone())),
+        ackley_n3_meta.global_minima[1].1,
+        TOL_REL,
+        "ackley_n3 symmetric min 1",
+    );
+    let bk_meta = &meta["binh_korn_weighted"];
+    assert_eq!(bk_meta.global_minima[0].0, vec![0.0, 0.0]);
+    assert_close_abs(
+        binh_korn_weighted(&Array1::from(bk_meta.global_minima[0].0.clone())),
+        bk_meta.global_minima[0].1,
+        TOL_ZERO_ABS,
+        "binh_korn_weighted origin min",
+    );
 
     let rd_meta = meta
         .get("rosenbrock_disk_constraint")
@@ -219,7 +259,7 @@ fn wolfram_test_functions() {
         ("xsy3_asym", xin_she_yang_n3(&a(&[-2.5, 3.5])), None),
         ("xsy4_asym2", xin_she_yang_n4(&a(&[-1.8, 2.3, -0.9])), None),
         // --- Remaining 81 unconstrained / multimodal / unimodal functions ---
-        ("ackley_n3_min", ackley_n3(&meta_pt("ackley_n3", 0)), None),
+        ("ackley_n3_min", ackley_n3(&a(&[0.682584, -0.36075])), None),
         ("ackley_n3_p1", ackley_n3(&a(&[1.5, -2.25])), None),
         ("ackley_n3_p2", ackley_n3(&a(&[-3.1, 0.8])), None),
         (

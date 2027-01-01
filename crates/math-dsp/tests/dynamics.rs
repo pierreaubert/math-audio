@@ -9,14 +9,82 @@
 //! - `lookahead` (`LookaheadBuffer`)
 //! - `dc_blocker` (`DcBlocker`)
 
+use math_audio_dsp::adaa::{adaa1_tanh, adaa2_tanh};
 use math_audio_dsp::auto_makeup::MeasuredMakeup;
 use math_audio_dsp::channel_linking::{compute_linked_levels, link_stereo};
 use math_audio_dsp::dc_blocker::DcBlocker;
 use math_audio_dsp::detector::{DetectionMode, LevelDetector};
 use math_audio_dsp::dynamics_core::{DynamicsCore, DynamicsMode, GateState, SidechainFilterMode};
 use math_audio_dsp::envelope::DualRelease;
+use math_audio_dsp::envelope_follower::EnvelopeFollower;
 use math_audio_dsp::lookahead::LookaheadBuffer;
+use math_audio_dsp::smoothing::Smoother;
 use proptest::prelude::*;
+use stats_alloc::{Region, StatsAlloc};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::Mutex;
+
+static MEASURED_ALLOC: StatsAlloc<System> = StatsAlloc::system();
+static ALLOC_LOCK: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static MEASURE_THIS_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+struct ThreadScopedStatsAlloc;
+
+unsafe impl GlobalAlloc for ThreadScopedStatsAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if MEASURE_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
+            unsafe { MEASURED_ALLOC.alloc(layout) }
+        } else {
+            unsafe { System.alloc(layout) }
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if MEASURE_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
+            unsafe { MEASURED_ALLOC.dealloc(ptr, layout) }
+        } else {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if MEASURE_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
+            unsafe { MEASURED_ALLOC.alloc_zeroed(layout) }
+        } else {
+            unsafe { System.alloc_zeroed(layout) }
+        }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if MEASURE_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
+            unsafe { MEASURED_ALLOC.realloc(ptr, layout, new_size) }
+        } else {
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: ThreadScopedStatsAlloc = ThreadScopedStatsAlloc;
+
+struct MeasureGuard;
+
+impl MeasureGuard {
+    fn enter() -> Self {
+        MEASURE_THIS_THREAD.with(|c| c.set(true));
+        Self
+    }
+}
+
+impl Drop for MeasureGuard {
+    fn drop(&mut self) {
+        MEASURE_THIS_THREAD.with(|c| c.set(false));
+    }
+}
 
 const SAMPLE_RATES: [f64; 5] = [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0];
 
@@ -693,4 +761,163 @@ proptest! {
             prop_assert!((got - exp).abs() < 1e-6);
         }
     }
+}
+
+// ============================================================================
+// Spec 003 — GAP-003-03 zero-allocation reset, parameter bounds, and SC-001
+// ============================================================================
+
+#[test]
+fn gap_003_03_dynamics_core_reset_and_hot_path_zero_allocations() {
+    let _lock = ALLOC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _measure = MeasureGuard::enter();
+
+    // 1. DynamicsCore::reset() with active sidechain HPF (2nd and 4th order) and tilt
+    for mode in [
+        SidechainFilterMode::Hpf {
+            freq_hz: 120.0,
+            order_index: 0,
+        },
+        SidechainFilterMode::Hpf {
+            freq_hz: 120.0,
+            order_index: 1,
+        },
+        SidechainFilterMode::Tilt { tilt_db: 3.0 },
+    ] {
+        let mut core = DynamicsCore::new(DynamicsMode::Compress, 2, 48_000.0);
+        core.set_sidechain_filter(mode);
+        core.set_detection_mode(1);
+        core.set_lookahead_ms(5.0);
+        core.set_program_dependent_release(true);
+
+        // Prime state
+        let mut out = [0.0_f32; 2];
+        for _ in 0..64 {
+            for ch in 0..2 {
+                let s = core.apply_sidechain_filter(ch, 0.5);
+                let l = core.detect_level(ch, s);
+                let gr = core.calculate_gain_reduction(20.0 * l.max(1e-6).log10(), -20.0, 4.0, 6.0);
+                let env = core.apply_envelope(ch, gr);
+                core.update_measured_makeup(env);
+            }
+            core.lookahead_process_frame(&[0.5, -0.5], &mut out);
+        }
+
+        // Reset + 10,000 frames of steady-state processing must allocate 0 bytes
+        let region = Region::new(&MEASURED_ALLOC);
+        core.reset();
+        for _ in 0..10_000 {
+            for ch in 0..2 {
+                let s = core.apply_sidechain_filter(ch, 0.25);
+                let l = core.detect_level(ch, s);
+                let gr = core.calculate_gain_reduction(20.0 * l.max(1e-6).log10(), -20.0, 4.0, 6.0);
+                let env = core.apply_envelope(ch, gr);
+                core.update_measured_makeup(env);
+            }
+            core.lookahead_process_frame(&[0.25, -0.25], &mut out);
+        }
+        core.reset();
+        let stats = region.change();
+        assert_eq!(
+            stats.allocations + stats.reallocations,
+            0,
+            "DynamicsCore({mode:?}) allocated during reset/process: {stats:?}"
+        );
+    }
+
+    // 2. Remaining SC-001 real-time processors: 10,000 frames + reset -> 0 allocations
+    let mut adaa1 = adaa1_tanh();
+    let mut adaa2 = adaa2_tanh();
+    let mut det = LevelDetector::new(DetectionMode::Rms { window_ms: 10.0 }, 48_000.0);
+    let mut ef = EnvelopeFollower::new(10.0, 100.0, 48_000.0);
+    let mut dr = DualRelease::new(50.0, 500.0, 48_000.0);
+    let mut sm = Smoother::new(0.0, 10.0, 48_000.0);
+    sm.set_target(1.0);
+    let mut dc = DcBlocker::new_default(2, 48_000.0);
+    let mut la = LookaheadBuffer::from_ms(5.0, 48_000.0, 2);
+    let mut frame_out = [0.0_f32; 2];
+
+    let region = Region::new(&MEASURED_ALLOC);
+    for i in 0..10_000 {
+        let x = ((i as f32) * 0.01).sin();
+        let _ = adaa1.process(x);
+        let _ = adaa2.process(x);
+        let _ = det.process(x);
+        let _ = ef.process(x.abs());
+        let _ = dr.process(6.0);
+        let _ = sm.advance();
+        let _ = dc.process_sample(x, 0);
+        la.process_frame(&[x, -x], &mut frame_out);
+    }
+    adaa1.reset();
+    adaa2.reset();
+    det.reset();
+    ef.reset();
+    dr.reset();
+    sm.reset(0.0);
+    dc.reset();
+    la.reset();
+    let stats = region.change();
+    assert_eq!(
+        stats.allocations + stats.reallocations,
+        0,
+        "SC-001 real-time primitives allocated during steady-state/reset: {stats:?}"
+    );
+}
+
+#[test]
+fn gap_003_03_sidechain_expand_and_capacity_bounds() {
+    let _lock = ALLOC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _measure = MeasureGuard::enter();
+
+    // Sidechain HPF with +Inf, NaN, and >= Nyquist must stay finite and stable
+    let mut core = DynamicsCore::new(DynamicsMode::Expand, 2, 48_000.0);
+    for bad_hz in [
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        24_000.0,
+        100_000.0,
+    ] {
+        core.set_sidechain_hpf(bad_hz, 1);
+        for _ in 0..64 {
+            let y = core.apply_sidechain_filter(0, 0.5);
+            assert!(
+                y.is_finite(),
+                "sidechain HPF with freq_hz={bad_hz} produced non-finite {y}"
+            );
+        }
+    }
+
+    // Expand params with NaN / +Inf / negative values must be sanitized to finite non-negative
+    for (hyst, hold, range) in [
+        (f32::NAN, f32::NAN, f32::NAN),
+        (f32::INFINITY, f32::INFINITY, f32::INFINITY),
+        (-5.0, -10.0, -20.0),
+    ] {
+        core.set_expand_params(hyst, hold, range);
+        assert!(
+            core.range_db().is_finite() && core.range_db() >= 0.0,
+            "set_expand_params({hyst}, {hold}, {range}) left invalid range_db={}",
+            core.range_db()
+        );
+        let atten = core.process_gate_state(0, -60.0, -20.0, 4.0, 0.0);
+        assert!(
+            atten.is_finite() && atten >= 0.0,
+            "gate state with sanitized expand params produced {atten}"
+        );
+    }
+
+    // Extreme finite window_ms / delay_ms must be capped (bounded memory, no OOM/overflow)
+    let region = Region::new(&MEASURED_ALLOC);
+    let mut det = LevelDetector::new(DetectionMode::Rms { window_ms: 1e15 }, 48_000.0);
+    assert!(det.process(0.5).is_finite());
+    let la = LookaheadBuffer::from_ms(1e15, 48_000.0, 2);
+    assert!(la.max_delay() <= (1 << 22));
+    let stats = region.change();
+    assert!(
+        stats.bytes_allocated <= 48 * 1024 * 1024,
+        "extreme LevelDetector/LookaheadBuffer allocated too much memory: {} bytes",
+        stats.bytes_allocated
+    );
 }

@@ -483,13 +483,24 @@ where
                 maxeval: remaining - 1,
                 ..Default::default()
             };
-            let polished = match crate::cobyla::cobyla(&f_free, &model_cons, cfg) {
-                Ok(report) => lift_free_point(&report.x, &free_dims, &config.bounds),
-                Err(_) => random_original(&config.bounds, &mut rng),
-            };
-            let endpoint = vec![polished];
-            evaluate_constrained(f, constraints, &endpoint, &config.bounds, &mut hist);
-            nfev = config.maxeval;
+            match crate::cobyla::cobyla(&f_free, &model_cons, cfg) {
+                Ok(report) => {
+                    nfev += report.nfev;
+                    if nfev < config.maxeval {
+                        let polished = lift_free_point(&report.x, &free_dims, &config.bounds);
+                        let endpoint = vec![polished];
+                        evaluate_constrained(f, constraints, &endpoint, &config.bounds, &mut hist);
+                        nfev += 1;
+                    }
+                }
+                Err(_) => {
+                    if nfev < config.maxeval {
+                        let filler = vec![random_original(&config.bounds, &mut rng)];
+                        evaluate_constrained(f, constraints, &filler, &config.bounds, &mut hist);
+                        nfev += 1;
+                    }
+                }
+            }
             best = best_indices(&hist.ys, &hist.cons);
         } else {
             while nfev < config.maxeval {

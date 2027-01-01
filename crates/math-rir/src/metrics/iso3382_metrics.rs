@@ -110,7 +110,7 @@ fn compute_iso3382_metrics(
     sample_rate: f64,
     decay_ws: &mut DecayWorkspace,
 ) -> Iso3382Metrics {
-    if rir.is_empty() || sample_rate <= 0.0 {
+    if !crate::is_valid_rir(rir, sample_rate) {
         return EMPTY_METRICS;
     }
 
@@ -166,7 +166,7 @@ fn compute_iso3382_metrics(
         ts_num += (i as f64 * dt) * e;
     }
 
-    let (c50_db, c80_db, d50, ts_s) = if e_total > 0.0 {
+    let (c50_db, c80_db, d50, ts_s) = if e_total > 0.0 && e_total.is_finite() {
         let e_late_50 = (e_total - e_50).max(f64::MIN_POSITIVE);
         let e_late_80 = (e_total - e_80).max(f64::MIN_POSITIVE);
         let c50 = 10.0 * (e_50.max(f64::MIN_POSITIVE) / e_late_50).log10();
@@ -203,17 +203,29 @@ pub fn analyze_iso3382_with_workspace(
     sample_rate: f64,
     ctx: &mut BandAnalysisContext,
 ) -> Iso3382Metrics {
+    if !crate::is_valid_rir(rir, sample_rate) {
+        return EMPTY_METRICS;
+    }
     // Pass-through defaults: order == 0 returns the input unchanged.
     let filtered = ctx.bp.process(rir, 0.0, BandWidth::Octave, sample_rate, 0);
     compute_iso3382_metrics(filtered, sample_rate, &mut ctx.decay)
 }
 
-/// Per-band ISO 3382 analysis on a broadband RIR, with one reusable context
-/// per band.
+#[inline]
+fn is_valid_band(fc: f64, width: BandWidth, nyquist: f64) -> bool {
+    if !fc.is_finite() || fc <= 0.0 || !nyquist.is_finite() || nyquist <= 0.0 {
+        return false;
+    }
+    let (f_low, f_high) = width.bandedges(fc);
+    f_low.is_finite() && f_high.is_finite() && f_low > 0.0 && f_high < nyquist
+}
+
+/// Per-band ISO 3382 analysis on a broadband RIR, with reusable per-band
+/// contexts.
 ///
-/// `contexts.len()` must equal `bands.len()`. Each context owns its own
-/// bandpass coefficient cache and decay-curve scratch buffers so that
-/// parallel band processing requires no shared mutable state.
+/// When `contexts.len() >= bands.len()`, each band runs concurrently in its
+/// own context. When `contexts` is shorter than `bands` (or empty), analysis
+/// falls back cleanly to chunked pool execution without panicking.
 pub fn analyze_iso3382_bands_with_contexts(
     rir: &[f32],
     sample_rate: f64,
@@ -222,20 +234,31 @@ pub fn analyze_iso3382_bands_with_contexts(
     order: usize,
     contexts: &mut [BandAnalysisContext],
 ) -> Vec<(f64, Iso3382Metrics)> {
-    assert_eq!(
-        contexts.len(),
-        bands.len(),
-        "contexts and bands must have the same length"
-    );
+    if bands.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return Vec::new();
+    }
+    if contexts.len() < bands.len() {
+        return crate::bands::analyze_iso3382_bands_with_pool(
+            rir,
+            sample_rate,
+            bands,
+            width,
+            order,
+            contexts,
+        );
+    }
 
     let nyquist = sample_rate * 0.5;
-    contexts
+    let rir_valid = crate::is_valid_rir(rir, sample_rate);
+    contexts[..bands.len()]
         .par_iter_mut()
         .zip(bands.par_iter())
         .filter_map(|(ctx, &fc)| {
-            let (f_low, f_high) = width.bandedges(fc);
-            if f_low <= 0.0 || f_high >= nyquist {
+            if !is_valid_band(fc, width, nyquist) {
                 return None;
+            }
+            if !rir_valid {
+                return Some((fc, EMPTY_METRICS));
             }
             let filtered = ctx.bp.process(rir, fc, width, sample_rate, order);
             Some((
@@ -512,8 +535,8 @@ pub fn compute_adaptive_t20_td(
     sample_rate: f64,
     config: &AdaptiveRtConfig,
 ) -> AdaptiveRtEstimate {
-    if rir.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return empty_adaptive_estimate("empty RIR or invalid sample rate");
+    if !crate::is_valid_rir(rir, sample_rate) {
+        return empty_adaptive_estimate("empty RIR, non-finite sample, or invalid sample rate");
     }
     let cfg = SsirConfig::new(sample_rate);
     let start = find_direct_sound_toa(rir, &cfg).unwrap_or(0);
@@ -528,38 +551,61 @@ pub fn compute_adaptive_t20_td(
 /// Compute distance-adapted `T20` (`T_d`) across the specified octave-band
 /// center frequencies using a shared `T_hat` estimated from 500 Hz and 1 kHz
 /// (or `config.t_hat_override_s`).
+///
+/// Bands are dispatched across a worker-bounded [`BandAnalysisContext`] pool
+/// matching [`crate::bands::analyze_iso3382_bands`], preserving deterministic
+/// input band order while dropping non-finite or above-Nyquist centers.
 pub fn compute_adaptive_t20_td_octaves(
     rir: &[f32],
     sample_rate: f64,
     bands: &[f64],
     config: &AdaptiveRtConfig,
 ) -> Vec<(f64, AdaptiveRtEstimate)> {
-    if rir.is_empty() || !sample_rate.is_finite() || sample_rate <= 0.0 || bands.is_empty() {
+    if !crate::is_valid_rir(rir, sample_rate) || bands.is_empty() {
         return Vec::new();
     }
+    let nyquist = sample_rate * 0.5;
+    let valid_bands: Vec<f64> = bands
+        .iter()
+        .copied()
+        .filter(|&fc| is_valid_band(fc, BandWidth::Octave, nyquist))
+        .collect();
+    if valid_bands.is_empty() {
+        return Vec::new();
+    }
+
     let cfg = SsirConfig::new(sample_rate);
     let bb_start = find_direct_sound_toa(rir, &cfg).unwrap_or(0);
-    let mut ws = DecayWorkspace::new();
-    let bb_curve = DecayCurve::from_rir_with_workspace(rir, sample_rate, bb_start, None, &mut ws);
+    let pool_size = rayon::current_num_threads().clamp(1, valid_bands.len());
+    let mut contexts: Vec<BandAnalysisContext> =
+        (0..pool_size).map(|_| BandAnalysisContext::new()).collect();
+    let bb_curve = DecayCurve::from_rir_with_workspace(
+        rir,
+        sample_rate,
+        bb_start,
+        None,
+        &mut contexts[0].decay,
+    );
     let Some(t_hat_s) = estimate_t_hat(rir, sample_rate, &bb_curve, config) else {
         return Vec::new();
     };
 
-    let nyquist = sample_rate * 0.5;
-    let mut bp = BandpassWorkspace::new();
-    let mut out = Vec::with_capacity(bands.len());
-    for &fc in bands {
-        let (f_lo, f_hi) = BandWidth::Octave.bandedges(fc);
-        if f_lo <= 0.0 || f_hi >= nyquist {
-            continue;
-        }
-        let filtered = bp.process(rir, fc, BandWidth::Octave, sample_rate, 3);
-        let start = find_direct_sound_toa(filtered, &cfg).unwrap_or(0);
-        let curve = ws.compute(filtered, sample_rate, start, None);
-        out.push((
-            fc,
-            compute_adaptive_t20_td_from_curve(curve, t_hat_s, config),
-        ));
+    let mut out = Vec::with_capacity(valid_bands.len());
+    for batch in valid_bands.chunks(contexts.len()) {
+        let batch_results: Vec<(f64, AdaptiveRtEstimate)> = contexts[..batch.len()]
+            .par_iter_mut()
+            .zip(batch.par_iter())
+            .map(|(ctx, &fc)| {
+                let filtered = ctx.bp.process(rir, fc, BandWidth::Octave, sample_rate, 3);
+                let start = find_direct_sound_toa(filtered, &cfg).unwrap_or(0);
+                let curve = ctx.decay.compute(filtered, sample_rate, start, None);
+                (
+                    fc,
+                    compute_adaptive_t20_td_from_curve(curve, t_hat_s, config),
+                )
+            })
+            .collect();
+        out.extend(batch_results);
     }
     out
 }

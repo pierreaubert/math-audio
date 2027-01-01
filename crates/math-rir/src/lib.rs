@@ -96,3 +96,13 @@ mod misc;
 mod tests;
 
 pub use analyze::*;
+
+/// Validate that a room impulse response buffer and its sample rate are usable
+/// for finite numerical analysis.
+#[inline]
+pub(crate) fn is_valid_rir(rir: &[f32], sample_rate: f64) -> bool {
+    !rir.is_empty()
+        && sample_rate.is_finite()
+        && sample_rate > 0.0
+        && rir.iter().all(|s| s.is_finite())
+}

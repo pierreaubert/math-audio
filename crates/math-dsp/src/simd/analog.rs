@@ -21,7 +21,19 @@ pub fn chebyshev_basis_simd(input: &[f32], output: &mut [f32], order: usize) {
     }
 
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") {
+    if super::has_avx2_fma() {
+        let simd_len = length / 8 * 8;
+        // SAFETY: the runtime feature check establishes the AVX2+FMA precondition.
+        unsafe { chebyshev_recurrence_avx2_fma(input, output, simd_len, order) };
+        scalar_recurrence(
+            &input[simd_len..length],
+            &mut output[simd_len..length],
+            order,
+        );
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if super::has_avx2() {
         let simd_len = length / 8 * 8;
         // SAFETY: the runtime feature check establishes the AVX2 precondition.
         unsafe { chebyshev_recurrence_avx2(input, output, simd_len, order) };
@@ -34,7 +46,7 @@ pub fn chebyshev_basis_simd(input: &[f32], output: &mut [f32], order: usize) {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        scalar_recurrence(input, output, order);
+        scalar_recurrence(&input[..length], &mut output[..length], order);
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -218,6 +230,33 @@ fn scalar_recurrence(input: &[f32], output: &mut [f32], order: usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn chebyshev_recurrence_avx2_fma(
+    input: &[f32],
+    output: &mut [f32],
+    simd_len: usize,
+    order: usize,
+) {
+    use std::arch::x86_64::*;
+    let two = _mm256_set1_ps(2.0);
+    let one = _mm256_set1_ps(1.0);
+    for index in (0..simd_len).step_by(8) {
+        unsafe {
+            let z = _mm256_loadu_ps(input.as_ptr().add(index));
+            let two_z = _mm256_mul_ps(two, z);
+            let mut previous = one;
+            let mut current = z;
+            for _ in 2..=order {
+                let next = _mm256_fmsub_ps(two_z, current, previous);
+                previous = current;
+                current = next;
+            }
+            _mm256_storeu_ps(output.as_mut_ptr().add(index), current);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn chebyshev_recurrence_avx2(
     input: &[f32],
@@ -226,16 +265,16 @@ unsafe fn chebyshev_recurrence_avx2(
     order: usize,
 ) {
     use std::arch::x86_64::*;
+    let two = _mm256_set1_ps(2.0);
+    let one = _mm256_set1_ps(1.0);
     for index in (0..simd_len).step_by(8) {
         unsafe {
             let z = _mm256_loadu_ps(input.as_ptr().add(index));
-            let mut previous = _mm256_set1_ps(1.0);
+            let two_z = _mm256_mul_ps(two, z);
+            let mut previous = one;
             let mut current = z;
             for _ in 2..=order {
-                let next = _mm256_sub_ps(
-                    _mm256_mul_ps(_mm256_mul_ps(_mm256_set1_ps(2.0), z), current),
-                    previous,
-                );
+                let next = _mm256_sub_ps(_mm256_mul_ps(two_z, current), previous);
                 previous = current;
                 current = next;
             }
@@ -253,13 +292,16 @@ unsafe fn chebyshev_recurrence_neon(
     order: usize,
 ) {
     use std::arch::aarch64::*;
+    let two = vdupq_n_f32(2.0);
+    let one = vdupq_n_f32(1.0);
     for index in (0..simd_len).step_by(4) {
         unsafe {
             let z = vld1q_f32(input.as_ptr().add(index));
-            let mut previous = vdupq_n_f32(1.0);
+            let two_z = vmulq_f32(two, z);
+            let mut previous = one;
             let mut current = z;
             for _ in 2..=order {
-                let next = vsubq_f32(vmulq_f32(vmulq_f32(vdupq_n_f32(2.0), z), current), previous);
+                let next = vsubq_f32(vmulq_f32(two_z, current), previous);
                 previous = current;
                 current = next;
             }

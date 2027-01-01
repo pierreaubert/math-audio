@@ -1,4 +1,6 @@
-use crate::traits::{FilterFloat, lit};
+use crate::traits::{
+    FilterFloat, lit, sanitize_q, sanitize_rate_and_freq, sanitize_sample, to_f64_exact,
+};
 use num_complex::Complex;
 use std::f64::consts::PI;
 
@@ -60,7 +62,9 @@ impl<T: FilterFloat> KautzSection<T> {
     /// The pole radius is `exp(-π · pole_freq / (q · srate))`.
     /// `gain` sets the initial weight of this section (typically 0.0 before optimization).
     pub fn new(pole_freq: T, q: T, gain: T, srate: T) -> Self {
-        let q_clamped = if q < lit::<T>(0.1) { lit::<T>(0.1) } else { q };
+        let (srate, pole_freq) = sanitize_rate_and_freq(srate, pole_freq);
+        let q_clamped = sanitize_q(q, lit::<T>(0.1));
+        let gain = if gain.is_finite() { gain } else { T::zero() };
         let theta = lit::<T>(2.0) * T::PI() * pole_freq / srate;
         let radius = (-T::PI() * pole_freq / (q_clamped * srate)).exp();
         // Clamp radius to (0, 0.9999) for stability
@@ -104,6 +108,7 @@ impl<T: FilterFloat> KautzSection<T> {
     /// numerical stability at high Q.
     #[inline(always)]
     pub fn process_section(&mut self, x: T) -> (T, T) {
+        let x = sanitize_sample(x);
         let a1 = self.a1_coeff;
         let a2 = self.a2_coeff; // = r²
 
@@ -127,8 +132,8 @@ impl<T: FilterFloat> KautzSection<T> {
     /// `A(e^jω) = (a2 + a1·e^{-jω} + e^{-2jω}) / (1 + a1·e^{-jω} + a2·e^{-2jω})`
     pub fn allpass_response(&self, freq: f64, srate: f64) -> Complex<f64> {
         let omega = 2.0 * PI * freq / srate;
-        let a1 = self.a1_coeff.to_f64().unwrap();
-        let a2 = self.a2_coeff.to_f64().unwrap();
+        let a1 = to_f64_exact(self.a1_coeff);
+        let a2 = to_f64_exact(self.a2_coeff);
         let z_inv = Complex::from_polar(1.0, -omega);
         let z_inv2 = z_inv * z_inv;
         let num = Complex::new(a2, 0.0) + z_inv * a1 + z_inv2;
@@ -140,10 +145,10 @@ impl<T: FilterFloat> KautzSection<T> {
     /// given that the accumulated allpass chain from all preceding sections is `chain`.
     pub fn basis_response(&self, freq: f64, srate: f64, chain: Complex<f64>) -> Complex<f64> {
         let omega = 2.0 * PI * freq / srate;
-        let r = self.pole_radius.to_f64().unwrap();
+        let r = to_f64_exact(self.pole_radius);
         let r2 = r * r;
-        let a1 = self.a1_coeff.to_f64().unwrap();
-        let a2 = self.a2_coeff.to_f64().unwrap();
+        let a1 = to_f64_exact(self.a1_coeff);
+        let a2 = to_f64_exact(self.a2_coeff);
         let z_inv = Complex::from_polar(1.0, -omega);
         let z_inv2 = z_inv * z_inv;
 

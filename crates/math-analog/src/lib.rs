@@ -192,6 +192,7 @@ impl AnalogProcessor for AnalogModel {
         samples: &mut [f32],
         frames: usize,
     ) -> Result<(), AnalogError> {
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         match self {
             Self::Harmonics(model) => model.process_interleaved(samples, frames),
             Self::Static(model) => model.process_interleaved(samples, frames),

@@ -1,5 +1,6 @@
 use super::check::check_complex;
 use super::check::check_f32;
+use super::max::max_abs_diff_complex;
 use super::max::max_abs_diff_f32;
 use super::rand_mod::rand_complex_vec;
 use super::rand_mod::rand_f32_vec;
@@ -14,7 +15,12 @@ use super::scalar::scalar_complex_mul_inplace;
 use super::scalar::scalar_compute_covariance;
 use super::scalar::scalar_deinterleave_stereo;
 use super::scalar::scalar_flush_denormals;
+use super::scalar::scalar_flush_denormals_complex;
+use super::scalar::scalar_hardclip;
+use super::scalar::scalar_interleave_stereo;
 use super::scalar::scalar_scale_add;
+use super::scalar::scalar_scale_inplace;
+use super::scalar::scalar_softclip;
 use super::scalar::scalar_window_mul;
 use super::scalar::scalar_window_mul_inplace;
 use math_audio_dsp::simd;
@@ -284,7 +290,7 @@ pub(super) fn fuzz_apply_gain(rng: &mut StdRng, iterations: usize) -> usize {
 pub(super) fn fuzz_apply_per_channel_gain(rng: &mut StdRng, iterations: usize) -> usize {
     let failures = AtomicUsize::new(0);
     for iter in 0..iterations {
-        let channels = [1, 2, 6, 8][rng.random_range(0..4)];
+        let channels = [1, 2, 4, 6, 8][rng.random_range(0..5)];
         let num_frames = rand_size(rng);
         let size = num_frames * channels;
         let range = rand_value_range(rng);
@@ -361,16 +367,17 @@ pub(super) fn fuzz_flush_denormals(rng: &mut StdRng, iterations: usize) -> usize
     for iter in 0..iterations {
         let size = rand_size(rng);
 
-        // Generate mix of normal, denormal, and zero values
+        // Generate mix of normal, true subnormal, and zero values
         let data: Vec<f32> = (0..size)
             .map(|_| {
-                let kind = rng.random_range(0..5);
+                let kind = rng.random_range(0..6);
                 match kind {
                     0 => 0.0,
-                    1 => rng.random_range(-1.0..1.0),      // normal
-                    2 => rng.random_range(1e-35..1e-31),   // denormal-ish
-                    3 => rng.random_range(-1e-31..-1e-35), // negative denormal
-                    _ => rng.random_range(-100.0..100.0),  // large normal
+                    1 => rng.random_range(-1.0..1.0), // normal
+                    2 => rng.random_range(1e-40..f32::MIN_POSITIVE), // positive subnormal
+                    3 => -rng.random_range(1e-40..f32::MIN_POSITIVE), // negative subnormal
+                    4 => rng.random_range(f32::MIN_POSITIVE..1e-35), // tiny normal
+                    _ => rng.random_range(-100.0..100.0), // large normal
                 }
             })
             .collect();
@@ -386,6 +393,161 @@ pub(super) fn fuzz_flush_denormals(rng: &mut StdRng, iterations: usize) -> usize
         if diff > 0.0 {
             failures.fetch_add(1, Ordering::Relaxed);
             eprintln!("FAIL flush_denormals iter={iter} size={size}: diff={diff:.2e}");
+        }
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_flush_denormals_complex(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let size = rand_size(rng);
+        let mut pick = || {
+            let kind = rng.random_range(0..6);
+            match kind {
+                0 => 0.0_f32,
+                1 => rng.random_range(-1.0..1.0),
+                2 => rng.random_range(1e-40..f32::MIN_POSITIVE),
+                3 => -rng.random_range(1e-40..f32::MIN_POSITIVE),
+                4 => rng.random_range(f32::MIN_POSITIVE..1e-35),
+                _ => rng.random_range(-100.0..100.0),
+            }
+        };
+        let data: Vec<Complex<f32>> = (0..size).map(|_| Complex::new(pick(), pick())).collect();
+        let mut simd_dst = data.clone();
+        let mut scalar_dst = data;
+
+        simd::flush_denormals_complex_inplace(&mut simd_dst);
+        scalar_flush_denormals_complex(&mut scalar_dst);
+
+        let diff = max_abs_diff_complex(&simd_dst, &scalar_dst);
+        if diff > 0.0 {
+            failures.fetch_add(1, Ordering::Relaxed);
+            eprintln!("FAIL flush_denormals_complex iter={iter} size={size}: diff={diff:.2e}");
+        }
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_scale_add_inplace(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let size = rand_size(rng);
+        let range = rand_value_range(rng);
+        let data = rand_f32_vec(rng, size, range);
+        let scale: f32 = rng.random_range(-10.0..10.0);
+
+        let mut simd_dst = data.clone();
+        let mut scalar_dst = data;
+
+        simd::scale_add_simd_inplace(&mut simd_dst, scale);
+        scalar_scale_inplace(&mut scalar_dst, scale);
+
+        check_f32(
+            "scale_add_inplace",
+            iter,
+            size,
+            range * scale.abs(),
+            &simd_dst,
+            &scalar_dst,
+            &failures,
+        );
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_interleave_stereo(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let num_frames = rand_size(rng);
+        let range = rand_value_range(rng);
+        let left = rand_f32_vec(rng, num_frames, range);
+        let right = rand_f32_vec(rng, num_frames, range);
+
+        let mut simd_out = vec![0.0_f32; num_frames * 2];
+        let mut scalar_out = vec![0.0_f32; num_frames * 2];
+
+        simd::interleave_stereo(&left, &right, &mut simd_out);
+        scalar_interleave_stereo(&left, &right, &mut scalar_out);
+
+        let diff = max_abs_diff_f32(&simd_out, &scalar_out);
+        if diff > 0.0 {
+            failures.fetch_add(1, Ordering::Relaxed);
+            eprintln!("FAIL interleave_stereo iter={iter} frames={num_frames}: diff={diff:.2e}");
+        }
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_chebyshev_basis(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let size = rand_size(rng);
+        let order = rng.random_range(0..=10);
+        let input = rand_f32_vec(rng, size, 1.0);
+
+        let mut simd_out = vec![0.0_f32; size];
+        let mut scalar_out = vec![0.0_f32; size];
+
+        simd::chebyshev_basis_simd(&input, &mut simd_out, order);
+        simd::chebyshev_basis_scalar(&input, &mut scalar_out, order);
+
+        check_f32(
+            "chebyshev_basis",
+            iter,
+            size,
+            1.0,
+            &simd_out,
+            &scalar_out,
+            &failures,
+        );
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_softclip_static(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let size = rand_size(rng);
+        let range = rand_value_range(rng);
+        let input = rand_f32_vec(rng, size, range);
+
+        let mut simd_out = vec![0.0_f32; size];
+        let mut scalar_out = vec![0.0_f32; size];
+
+        simd::softclip_static_simd(&input, &mut simd_out);
+        scalar_softclip(&input, &mut scalar_out);
+
+        check_f32(
+            "softclip_static",
+            iter,
+            size,
+            1.0,
+            &simd_out,
+            &scalar_out,
+            &failures,
+        );
+    }
+    failures.load(Ordering::Relaxed)
+}
+
+pub(super) fn fuzz_hardclip_static(rng: &mut StdRng, iterations: usize) -> usize {
+    let failures = AtomicUsize::new(0);
+    for iter in 0..iterations {
+        let size = rand_size(rng);
+        let range = rand_value_range(rng);
+        let input = rand_f32_vec(rng, size, range);
+
+        let mut simd_out = vec![0.0_f32; size];
+        let mut scalar_out = vec![0.0_f32; size];
+
+        simd::hardclip_static_simd(&input, &mut simd_out);
+        scalar_hardclip(&input, &mut scalar_out);
+
+        let diff = max_abs_diff_f32(&simd_out, &scalar_out);
+        if diff > 0.0 {
+            failures.fetch_add(1, Ordering::Relaxed);
+            eprintln!("FAIL hardclip_static iter={iter} size={size}: diff={diff:.2e}");
         }
     }
     failures.load(Ordering::Relaxed)

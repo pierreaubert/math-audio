@@ -47,7 +47,7 @@ fn retained_histories_map_to_the_same_implicit_future_after_retuning() {
                 for n in 0..257 {
                     f.process(0.1 * (n as f64 * 0.13).sin());
                 }
-                let history = [f.ap_x1_s, f.ap_x2_s, f.s_y1, f.s_y2];
+                let history = f.reconstructed_history();
                 f.update_params(kind, freq, 96000.0, 0.7, -6.0, l);
                 assert_eq!(history, [f.ap_x1_s, f.ap_x2_s, f.s_y1, f.s_y2]);
                 let mut reference = f.clone();

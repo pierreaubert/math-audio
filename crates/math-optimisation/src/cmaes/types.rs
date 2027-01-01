@@ -109,28 +109,14 @@ pub fn cma_es<F>(f: &F, mut config: CmaEsConfig) -> Result<CmaEsReport>
 where
     F: Fn(&Array1<f64>) -> f64 + Sync,
 {
+    crate::bounds_validation::validate_bounds_pairs(&config.bounds)?;
     let n = config.bounds.len();
-    if n == 0 {
-        return Err(DEError::BoundsMismatch {
-            lower_len: 0,
-            upper_len: 0,
-        });
+    if let Some(ref x0) = config.x0 {
+        crate::bounds_validation::validate_x0(x0, n)?;
     }
-    for (i, (lo, hi)) in config.bounds.iter().enumerate() {
-        if lo > hi {
-            return Err(DEError::InvalidBounds {
-                index: i,
-                lower: *lo,
-                upper: *hi,
-            });
-        }
-    }
-    if let Some(ref x0) = config.x0
-        && x0.len() != n
-    {
-        return Err(DEError::X0DimensionMismatch {
-            expected: n,
-            got: x0.len(),
+    if config.maxeval == 0 {
+        return Err(DEError::InvalidConfig {
+            message: "maxeval must be greater than zero".into(),
         });
     }
     if config.max_restarts > 0
@@ -157,9 +143,6 @@ where
     let mut b = DMatrix::<f64>::identity(n, n);
     let mut d = DVector::<f64>::from_element(n, 1.0);
     let mut invsqrt_c = DMatrix::<f64>::identity(n, n);
-    // Scratch buffer reused for the eigendecomposition so `covariance` is
-    // never cloned per generation (only `copy_from` into existing storage).
-    let mut eig_work = DMatrix::<f64>::zeros(n, n);
     // Lazy eigendecomposition schedule: the O(n^3) factorisation is refreshed
     // every `eig_gap` generations and the cached (B, D, C^{-1/2}) factors are
     // reused in between. Small problems refresh every generation.
@@ -414,9 +397,8 @@ where
                     invsqrt_c[(j, j)] = 1.0 / dj.max(1e-30);
                 }
             } else {
-                eig_work.copy_from(&covariance);
-                let eig =
-                    SymmetricEigen::new(std::mem::replace(&mut eig_work, DMatrix::zeros(n, n)));
+                b.copy_from(&covariance);
+                let eig = SymmetricEigen::new(b);
                 b = eig.eigenvectors;
                 d = eig.eigenvalues.map(|v| v.max(1e-30).sqrt());
 
@@ -501,7 +483,8 @@ where
                 merits.resize(coeffs.lambda, 0.0);
                 order = (0..coeffs.lambda).collect();
                 mean = if config.restart_from_best {
-                    normalise_point(&best_x, &config.bounds)
+                    let anchor = if found_feasible { &best_x } else { &min_viol_x };
+                    normalise_point(anchor, &config.bounds)
                 } else {
                     DVector::<f64>::from_iterator(n, (0..n).map(|_| rng.random::<f64>()))
                 };

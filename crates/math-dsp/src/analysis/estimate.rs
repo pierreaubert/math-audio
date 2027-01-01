@@ -1,8 +1,8 @@
 use super::compute::compute_schroeder_decay;
 use super::misc::next_power_of_two;
 use super::misc::trim_impulse_to_noise_floor;
-use super::plan::plan_fft_forward;
-use super::plan::plan_fft_inverse;
+use super::plan::plan_real_fft_forward;
+use super::plan::plan_real_fft_inverse;
 use super::types::LagEstimate;
 use super::types::Rt60Fit;
 use super::types::Rt60FitMethod;
@@ -59,37 +59,55 @@ pub fn estimate_lag_with_confidence(
 
     // Correlation must use the original samples. Applying a window changes the
     // matched signal and can erase events at the buffer boundaries.
-    // Normalize inputs by their max_abs in f64 before f32 FFT so extreme
+    // Normalize inputs by their max_abs in f64 before f32 real FFT so extreme
     // scales (1e-30..1e30) cannot overflow or underflow during correlation.
-    let mut ref_fft = vec![Complex::new(0.0_f32, 0.0_f32); fft_size];
-    let mut rec_fft = vec![Complex::new(0.0_f32, 0.0_f32); fft_size];
-    for (dst, &sample) in ref_fft.iter_mut().zip(reference) {
-        dst.re = (f64::from(sample) / ref_scale) as f32;
-    }
-    for (dst, &sample) in rec_fft.iter_mut().zip(recorded) {
-        dst.re = (f64::from(sample) / rec_scale) as f32;
-    }
-    let fft = plan_fft_forward(fft_size);
-    fft.process(&mut ref_fft);
-    fft.process(&mut rec_fft);
+    let r2c = plan_real_fft_forward(fft_size);
+    let c2r = plan_real_fft_inverse(fft_size);
+    let bins = fft_size / 2 + 1;
+    let mut real_buf = vec![0.0_f32; fft_size];
+    let mut scratch =
+        vec![Complex::new(0.0_f32, 0.0_f32); r2c.get_scratch_len().max(c2r.get_scratch_len())];
+    let mut ref_spec = vec![Complex::new(0.0_f32, 0.0_f32); bins];
+    let mut rec_spec = vec![Complex::new(0.0_f32, 0.0_f32); bins];
 
-    // Cross-correlation in frequency domain: conj(X) * Y
-    let mut cross_corr_fft: Vec<Complex<f32>> = ref_fft
-        .iter()
-        .zip(rec_fft.iter())
-        .map(|(x, y)| x.conj() * y)
-        .collect();
+    for (dst, &sample) in real_buf.iter_mut().zip(reference) {
+        *dst = (f64::from(sample) / ref_scale) as f32;
+    }
+    r2c.process_with_scratch(&mut real_buf, &mut ref_spec, &mut scratch)
+        .map_err(|e| format!("Real FFT forward failed: {e:?}"))?;
 
-    // IFFT to get cross-correlation in time domain
-    let ifft = plan_fft_inverse(fft_size);
-    ifft.process(&mut cross_corr_fft);
-    // rustfft's inverse transform is intentionally unnormalised. Without
+    real_buf.fill(0.0);
+    for (dst, &sample) in real_buf.iter_mut().zip(recorded) {
+        *dst = (f64::from(sample) / rec_scale) as f32;
+    }
+    r2c.process_with_scratch(&mut real_buf, &mut rec_spec, &mut scratch)
+        .map_err(|e| format!("Real FFT forward failed: {e:?}"))?;
+
+    // Cross-correlation in frequency domain: conj(X) * Y (in-place into rec_spec).
+    for (x, y) in ref_spec.iter().zip(rec_spec.iter_mut()) {
+        *y = x.conj() * *y;
+    }
+    // Enforce exact real symmetry on DC and even Nyquist endpoints before C2R.
+    if let Some(dc) = rec_spec.first_mut() {
+        dc.im = 0.0;
+    }
+    if fft_size.is_multiple_of(2)
+        && let Some(nyq) = rec_spec.get_mut(fft_size / 2)
+    {
+        nyq.im = 0.0;
+    }
+
+    // Real IFFT into reused `real_buf` to obtain time-domain cross-correlation.
+    c2r.process_with_scratch(&mut rec_spec, &mut real_buf, &mut scratch)
+        .map_err(|e| format!("Real FFT inverse failed: {e:?}"))?;
+    // realfft's inverse transform is intentionally unnormalised. Without
     // this scale factor every normalized correlation is multiplied by N and
     // then clamped to one, making the confidence diagnostics meaningless.
     let inverse_scale = 1.0 / fft_size as f32;
-    for value in &mut cross_corr_fft {
+    for value in &mut real_buf {
         *value *= inverse_scale;
     }
+    let cross_corr = real_buf;
 
     let reference_energy: f64 = reference
         .iter()
@@ -167,7 +185,7 @@ pub fn estimate_lag_with_confidence(
         } else {
             (fft_size as isize + lag) as usize
         };
-        let correlation = cross_corr_fft[fft_index].re.abs();
+        let correlation = cross_corr[fft_index].abs();
         let normalized =
             (f64::from(correlation) / (ref_energy * rec_energy).sqrt()).clamp(0.0, 1.0) as f32;
         candidates.push((lag, normalized, length, correlation));
@@ -286,19 +304,23 @@ pub fn estimate_noise_floor_db_from_silence(silence: &[f32], _sample_rate: u32) 
     let fft_size = n.next_power_of_two();
     let spectrum_size = fft_size / 2 + 1;
 
-    // Hann-window the silence before FFT.
-    let mut buf: Vec<Complex<f32>> = silence
-        .iter()
-        .enumerate()
-        .map(|(k, &s)| {
-            let w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * k as f32 / (n as f32 - 1.0)).cos());
-            Complex::new(s * w, 0.0)
-        })
-        .collect();
-    buf.resize(fft_size, Complex::new(0.0, 0.0));
+    // Hann-window the silence before real FFT.
+    let mut real_buf = vec![0.0_f32; fft_size];
+    let denom = (n - 1) as f32;
+    for (k, &s) in silence.iter().enumerate() {
+        let w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * k as f32 / denom).cos());
+        real_buf[k] = s * w;
+    }
 
-    let fft = plan_fft_forward(fft_size);
-    fft.process(&mut buf);
+    let r2c = plan_real_fft_forward(fft_size);
+    let mut spectrum = vec![Complex::new(0.0_f32, 0.0_f32); spectrum_size];
+    let mut scratch = vec![Complex::new(0.0_f32, 0.0_f32); r2c.get_scratch_len()];
+    if r2c
+        .process_with_scratch(&mut real_buf, &mut spectrum, &mut scratch)
+        .is_err()
+    {
+        return Vec::new();
+    }
 
     // Windowed amplitude normalisation for a real sinusoid on a bin
     // centre. The FFT of `sin(2π·m·k/N)` has magnitude `N/2` at bin
@@ -308,8 +330,8 @@ pub fn estimate_noise_floor_db_from_silence(silence: &[f32], _sample_rate: u32) 
     // `20·log10(mag)` match the tone's dBFS). DC and Nyquist are
     // one-sided bins with no negative-frequency image to fold in, so
     // they use `2/N` instead.
-    buf.into_iter()
-        .take(spectrum_size)
+    spectrum
+        .into_iter()
         .enumerate()
         .map(|(bin, c)| {
             let one_sided = bin == 0 || (fft_size.is_multiple_of(2) && bin == fft_size / 2);

@@ -366,11 +366,10 @@ fn bounds_helpers_and_metadata_cover_all_126_functions() {
         let bvec = get_function_bounds_vec(name, default_bounds);
         if m.bounds.len() >= 2 {
             assert_eq!(b2d, [m.bounds[0], m.bounds[1]]);
-            assert_eq!(bvec, m.bounds);
         } else {
             assert_eq!(b2d, [default_bounds; 2]);
-            assert_eq!(bvec, vec![default_bounds; 2]);
         }
+        assert_eq!(bvec, m.bounds);
     }
 
     assert!(get_function_bounds("__unknown_test_function__").is_none());

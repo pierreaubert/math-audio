@@ -115,6 +115,8 @@ fn ac_plate_load() -> f32 {
 const PLATE_LUT_MIN_GRID_V: f64 = -16.0;
 const PLATE_LUT_MAX_GRID_V: f64 = 16.0;
 const PLATE_LUT_INTERVALS: usize = 512;
+const PLATE_EXT_LUT_MAX_GRID_V: f64 = 2_048.0;
+const PLATE_EXT_LUT_INTERVALS: usize = 256;
 
 /// Exact f64 Koren 12AX7A plate-load-line solver and analytic derivative
 /// `d(plate_ac) / d(grid_ac)` via the Implicit Function Theorem.
@@ -195,6 +197,24 @@ static PLATE_CURVE_TABLE: LazyLock<HermiteAdaaTable> = LazyLock::new(|| {
         PLATE_LUT_INTERVALS,
         |g| solve_plate_f64_with_deriv(g).0,
         |g| solve_plate_f64_with_deriv(g).1,
+    )
+});
+
+/// Log-warped positive-drive Hermite extension table covering `(16, 2048] V`
+/// in `u = ln(grid_ac + 1)` so `+24..+36 dB` drive on full sanitized rails
+/// stays 100% in O(1) LUT evaluation with zero Newton fallbacks.
+static PLATE_CURVE_HIGH_TABLE: LazyLock<HermiteAdaaTable> = LazyLock::new(|| {
+    let u_min = (PLATE_LUT_MAX_GRID_V + 1.0).ln();
+    let u_max = (PLATE_EXT_LUT_MAX_GRID_V + 1.0).ln();
+    HermiteAdaaTable::build(
+        u_min,
+        u_max,
+        PLATE_EXT_LUT_INTERVALS,
+        |u| solve_plate_f64_with_deriv(u.exp() - 1.0).0,
+        |u| {
+            let eu = u.exp();
+            solve_plate_f64_with_deriv(eu - 1.0).1 * eu
+        },
     )
 });
 
@@ -303,6 +323,13 @@ impl TriodeStageModel {
             })
     }
 
+    /// Total samples that fell out of the O(1) LUT into the iterative Newton solver.
+    pub fn newton_fallbacks(&self) -> u64 {
+        self.channels.iter().fold(0_u64, |acc, channel| {
+            acc.saturating_add(channel.newton_fallbacks)
+        })
+    }
+
     pub fn set_drive_db(&mut self, value: f32) -> Result<(), AnalogError> {
         validate_finite_range("drive_db", value, -60.0, 36.0)?;
         self.drive_db.set_target(value);
@@ -340,8 +367,10 @@ impl TriodeStageModel {
             .validate(MAX_DEFECT_DELAY_SAMPLES)
             .map_err(|message| AnalogError::InvalidDefectConfig(message.to_string()))?;
         self.defects = defects;
-        if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+        if self.spec.is_some() {
+            for channel in &mut self.channels {
+                channel.defects.set_config(defects);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -392,6 +421,7 @@ impl AnalogProcessor for TriodeStageModel {
         self.amount.reconfigure(spec.sample_rate);
         self.mix.reconfigure(spec.sample_rate);
         let _ = Self::plate_curve_table();
+        let _ = &*PLATE_CURVE_HIGH_TABLE;
         self.gain_magnitude = Self::measure_gain_magnitude();
         self.channels = channels;
         self.spec = Some(spec);
@@ -416,6 +446,7 @@ impl AnalogProcessor for TriodeStageModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {
             self.process_frame(frame, spec.channels);
         }
@@ -435,6 +466,7 @@ struct TriodeChannelState {
     defects: DefectState,
     dc_blocker: DcBlocker,
     solves: u64,
+    newton_fallbacks: u64,
     fallbacks: u64,
 }
 
@@ -460,6 +492,7 @@ impl TriodeChannelState {
             defects: DefectState::new(defects, sample_rate, MAX_DEFECT_DELAY_SAMPLES),
             dc_blocker: DcBlocker::new(sample_rate),
             solves: 0,
+            newton_fallbacks: 0,
             fallbacks: 0,
         }
     }
@@ -473,13 +506,26 @@ impl TriodeChannelState {
     /// one expensive Koren evaluation; tolerances and the iteration cap remain.
     fn solve_plate(&mut self, grid_ac: f32) -> f32 {
         self.solves = self.solves.saturating_add(1);
-        // Fast path: O(1) cubic Hermite lookup table built in f64 (< 0.05 mV error
-        // vs 5 mV Newton tolerance, deterministic constant time, zero fallbacks).
+        // Fast path: O(1) cubic Hermite lookup tables built in f64 (< 0.05 mV error
+        // vs 5 mV Newton tolerance, deterministic constant time, zero fallbacks)
+        // plus exact closed-form cutoff rail below -16 V grid_ac.
         let grid_f64 = f64::from(grid_ac);
-        if (PLATE_LUT_MIN_GRID_V..=PLATE_LUT_MAX_GRID_V).contains(&grid_f64) {
-            self.plate_ac = flush_denormal(PLATE_CURVE_TABLE.eval(grid_f64) as f32);
-            return self.plate_ac;
+        if grid_f64.is_finite() {
+            if grid_f64 < PLATE_LUT_MIN_GRID_V {
+                self.plate_ac = flush_denormal(QUIESCENT_PLATE_A * ac_plate_load());
+                return self.plate_ac;
+            }
+            if grid_f64 <= PLATE_LUT_MAX_GRID_V {
+                self.plate_ac = flush_denormal(PLATE_CURVE_TABLE.eval(grid_f64) as f32);
+                return self.plate_ac;
+            }
+            if grid_f64 <= PLATE_EXT_LUT_MAX_GRID_V {
+                let u = (grid_f64 + 1.0).ln();
+                self.plate_ac = flush_denormal(PLATE_CURVE_HIGH_TABLE.eval(u) as f32);
+                return self.plate_ac;
+            }
         }
+        self.newton_fallbacks = self.newton_fallbacks.saturating_add(1);
         let plate_load = ac_plate_load();
         let mut lower = -QUIESCENT_PLATE_V;
         let mut upper = SUPPLY_V - QUIESCENT_PLATE_V;
@@ -558,6 +604,7 @@ impl TriodeChannelState {
         self.defects.reset();
         self.dc_blocker.reset();
         self.solves = 0;
+        self.newton_fallbacks = 0;
         self.fallbacks = 0;
     }
 }
@@ -578,8 +625,13 @@ mod tests {
         const KP: f64 = 699.73;
         const KVB: f64 = 300.0;
         let argument = KP * (1.0 / MU + grid_v / (KVB + plate_v * plate_v).sqrt());
-        // f64 handles the full exp range of this grid directly.
-        let e1 = (plate_v / KP) * (1.0 + argument.exp()).ln();
+        // Stable softplus avoids f64 exp() overflow above grid_v ~ 18 V.
+        let softplus = if argument > 35.0 {
+            argument
+        } else {
+            argument.exp().ln_1p()
+        };
+        let e1 = (plate_v / KP) * softplus;
         if e1 <= 0.0 {
             0.0
         } else {
@@ -775,7 +827,26 @@ mod tests {
     fn solve_plate_tracks_reference_across_rail_to_rail_grid_jumps() {
         let mut channel = TriodeChannelState::new(48000.0, DefectConfig::default());
         let load = f64::from(ac_plate_load());
-        for grid in [-16.0_f32, 16.0, -0.01, 6.0, -8.0, 0.0, 12.0, -3.0, 0.01] {
+        for grid in [
+            -1024.0_f32,
+            -100.0,
+            -20.0,
+            -16.0,
+            16.0,
+            -0.01,
+            6.0,
+            -8.0,
+            0.0,
+            12.0,
+            -3.0,
+            0.01,
+            16.5,
+            32.0,
+            64.0,
+            256.0,
+            1024.0,
+            2048.0,
+        ] {
             let mut low = -f64::from(QUIESCENT_PLATE_V);
             let mut high = f64::from(SUPPLY_V - QUIESCENT_PLATE_V);
             for _ in 0..80 {
@@ -799,6 +870,7 @@ mod tests {
                 "grid={grid}: plate={actual}, independent root={expected}"
             );
         }
+        assert_eq!(channel.newton_fallbacks, 0);
     }
 
     #[test]

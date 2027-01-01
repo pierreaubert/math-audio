@@ -77,6 +77,16 @@ pub fn position_errors(
 
 /// Estimate the condition number using singular values.
 pub fn condition_number(matrix: &TransferMatrixBin) -> f64 {
+    if matrix.num_ears == 0
+        || matrix.num_speakers == 0
+        || matrix.values.is_empty()
+        || matrix
+            .values
+            .iter()
+            .any(|v| !v.re.is_finite() || !v.im.is_finite())
+    {
+        return f64::INFINITY;
+    }
     let svd = matrix.as_matrix().svd(false, false);
     if svd.singular_values.is_empty() {
         return f64::INFINITY;

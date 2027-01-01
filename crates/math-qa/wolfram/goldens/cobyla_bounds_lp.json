@@ -1,1 +1,1 @@
-{"schema_version":1,"case":"math-qa.cobyla-bounds-lp.v1","case1_x":1.000000000000000,"case1_fun":0.4900000000000000,"case2_x":1.414213562373095,"case2_y":1.414213562373095,"case2_fun":-2.828427124746190}
+{"case":"math-qa.cobyla-bounds-lp.v1","case1_fun":0.49,"case1_x":1.0,"case2_fun":-2.82842712474619,"case2_x":1.414213562373095,"case2_y":1.414213562373095,"schema_version":1}

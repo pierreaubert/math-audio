@@ -64,7 +64,7 @@ math-dsp  (depends on math-iir-fir)
 
 math-delaunay  (independent)
 
-math-rir  (independent)
+math-rir  (depends on math-iir-fir)
 
 math-autodiff  (depends on math-iir-fir, math-dsp)
 

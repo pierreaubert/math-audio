@@ -138,82 +138,107 @@ pub(super) fn compute_welch_spectrum_into(
             continue;
         }
 
+        let Some(sig_slice) = signal.get(start..end) else {
+            continue;
+        };
         if window_len == fft_size {
-            // Fast path: window and scale the signal directly into the real FFT buffer.
+            // Fast path: window and scale the signal directly into the real FFT buffer via SIMD.
             // The coherent-gain scaling is fused into the window so the per-bin
             // post-FFT scaling can be removed.
-            for i in 0..fft_size {
-                real_buffer[i] = signal[start + i] * scaled_window[i];
-            }
+            crate::simd::window_mul_simd(real_buffer, sig_slice, scaled_window);
 
             fft.process_with_scratch(real_buffer, spectrum, scratch)
                 .map_err(|e| format!("Real FFT failed: {e:?}"))?;
 
             // Accumulate squared magnitude directly via norm_sqr() to avoid the
             // per-bin sqrt() that `norm()` performs inside the window loop.
-            for i in 0..num_bins {
-                magnitude_sum[i] += spectrum[i].norm_sqr();
-                phase_real_sum[i] += spectrum[i].re;
-                phase_imag_sum[i] += spectrum[i].im;
+            for (((mag_sum, pr_sum), pi_sum), spec) in magnitude_sum
+                .iter_mut()
+                .zip(phase_real_sum.iter_mut())
+                .zip(phase_imag_sum.iter_mut())
+                .zip(spectrum.iter())
+                .take(num_bins)
+            {
+                *mag_sum += spec.norm_sqr();
+                *pr_sum += spec.re;
+                *pi_sum += spec.im;
             }
         } else {
             // Final partial window: only the overlapping region contributes.
-            let coherent_sum: f32 = hann_window[..window_len].iter().sum();
+            let Some(win_slice) = hann_window.get(..window_len) else {
+                continue;
+            };
+            let coherent_sum: f32 = win_slice.iter().sum();
             if coherent_sum <= 1e-10 {
                 continue;
             }
             let scale_rest = 2.0 / coherent_sum;
-            for i in 0..window_len {
-                real_buffer[i] = signal[start + i] * hann_window[i] * scale_rest;
+            if let Some(buf_head) = real_buffer.get_mut(..window_len) {
+                crate::simd::window_mul_simd(buf_head, sig_slice, win_slice);
+                crate::simd::scale_add_simd_inplace(buf_head, scale_rest);
             }
-            real_buffer[window_len..fft_size].fill(0.0);
+            if let Some(buf_tail) = real_buffer.get_mut(window_len..fft_size) {
+                buf_tail.fill(0.0);
+            }
 
             fft.process_with_scratch(real_buffer, spectrum, scratch)
                 .map_err(|e| format!("Real FFT failed: {e:?}"))?;
 
             // Accumulate squared magnitude directly via norm_sqr().
-            for i in 0..num_bins {
-                magnitude_sum[i] += spectrum[i].norm_sqr();
-                phase_real_sum[i] += spectrum[i].re;
-                phase_imag_sum[i] += spectrum[i].im;
+            for (((mag_sum, pr_sum), pi_sum), spec) in magnitude_sum
+                .iter_mut()
+                .zip(phase_real_sum.iter_mut())
+                .zip(phase_imag_sum.iter_mut())
+                .zip(spectrum.iter())
+                .take(num_bins)
+            {
+                *mag_sum += spec.norm_sqr();
+                *pr_sum += spec.re;
+                *pi_sum += spec.im;
             }
         }
         processed_windows += 1;
     }
 
-    let processed_windows = processed_windows.max(1);
+    let processed_windows = processed_windows.max(1) as f32;
+    let freq_step = sample_rate as f32 / fft_size as f32;
 
-    for i in 0..num_bins {
+    for (i, (((((&mag_acc, &pr_acc), &pi_acc), mag_out), phase_out), freq_out)) in magnitude_sum
+        .iter()
+        .zip(phase_real_sum.iter())
+        .zip(phase_imag_sum.iter())
+        .zip(mags_db_out.iter_mut())
+        .zip(phases_deg_out.iter_mut())
+        .zip(freqs_out.iter_mut())
+        .take(num_bins)
+        .enumerate()
+    {
         // The 2x one-sided folding is fused into `scaled_window` (and the
         // partial-window scale factor) for every bin, but DC has no negative
         // frequency image to fold in — divide its accumulated power by 4
         // (2x in amplitude) to match the single-FFT path's 1/coherent_sum.
-        let mag_sq = if i == 0 {
-            magnitude_sum[i] * 0.25
-        } else {
-            magnitude_sum[i]
-        };
-        let mag = (mag_sq / processed_windows as f32).sqrt();
-        mags_db_out[i] = if mag > 1e-10 {
+        let mag_sq = if i == 0 { mag_acc * 0.25 } else { mag_acc };
+        let mag = (mag_sq / processed_windows).sqrt();
+        *mag_out = if mag > 1e-10 {
             20.0 * mag.log10()
         } else {
             -200.0
         };
 
-        let re = phase_real_sum[i] / processed_windows as f32;
-        let im = phase_imag_sum[i] / processed_windows as f32;
+        let re = pr_acc / processed_windows;
+        let im = pi_acc / processed_windows;
         // A phase angle is only meaningful when the windows agree. Compare
         // the mean phasor magnitude with the RMS magnitude; cancellation from
         // an unaligned/non-stationary signal otherwise produces an arbitrary
         // angle that looks deceptively precise.
         let phase_coherence = (re * re + im * im).sqrt() / mag.max(1e-10);
-        phases_deg_out[i] = if phase_coherence >= 0.1 {
+        *phase_out = if phase_coherence >= 0.1 {
             im.atan2(re) * 180.0 / PI
         } else {
             0.0
         };
 
-        freqs_out[i] = i as f32 * sample_rate as f32 / fft_size as f32;
+        *freq_out = i as f32 * freq_step;
     }
 
     Ok(())

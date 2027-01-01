@@ -31,7 +31,9 @@ pub(super) const SHUFFLE_SWAP_RE_IM: i32 = 0b10110001; // Swaps: [re, im] -> [im
 /// Used for crossfading between old and new filter outputs in STFT plugins.
 #[inline]
 pub fn blend_simd(dst: &mut [f32], prev: &[f32], alpha: f32) {
-    assert_eq!(dst.len(), prev.len(), "prev length must match dst length");
+    let len = dst.len().min(prev.len());
+    let dst = &mut dst[..len];
+    let prev = &prev[..len];
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2_fma() {
@@ -39,8 +41,6 @@ pub fn blend_simd(dst: &mut [f32], prev: &[f32], alpha: f32) {
         unsafe { blend_avx2_fma(dst, prev, alpha) };
         return;
     }
-
-    let len = dst.len();
 
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
@@ -112,18 +112,18 @@ unsafe fn blend_avx2_fma(dst: &mut [f32], prev: &[f32], alpha: f32) {
 ///
 /// Input: [L0, R0, L1, R1, L2, R2, ...]
 /// Output: left = [L0, L1, L2, ...], right = [R0, R1, R2, ...]
+///
+/// Processes `left.len().min(right.len()).min(input.len() / 2)` complete stereo frames
+/// without panicking on mismatched slice lengths.
 #[inline]
 pub fn deinterleave_stereo(input: &[f32], left: &mut [f32], right: &mut [f32]) {
-    assert_eq!(
-        left.len(),
-        right.len(),
-        "left and right channel lengths must match"
-    );
-    assert_eq!(
-        input.len(),
-        left.len().checked_mul(2).expect("stereo length overflow"),
-        "input length must equal 2 * channel length"
-    );
+    let frames = left.len().min(right.len()).min(input.len() / 2);
+    if frames == 0 {
+        return;
+    }
+    let input = &input[..frames * 2];
+    let left = &mut left[..frames];
+    let right = &mut right[..frames];
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
@@ -132,10 +132,38 @@ pub fn deinterleave_stereo(input: &[f32], left: &mut [f32], right: &mut [f32]) {
         return;
     }
 
-    // Scalar fallback (compiler will auto-vectorize for NEON)
-    for (i, chunk) in input.as_chunks::<2>().0.iter().enumerate() {
-        left[i] = chunk[0];
-        right[i] = chunk[1];
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: NEON is baseline on supported aarch64 targets and slice lengths match `frames`.
+        unsafe { deinterleave_stereo_neon(input, left, right) };
+    }
+
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        for (i, chunk) in input.as_chunks::<2>().0.iter().enumerate() {
+            left[i] = chunk[0];
+            right[i] = chunk[1];
+        }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+unsafe fn deinterleave_stereo_neon(input: &[f32], left: &mut [f32], right: &mut [f32]) {
+    use std::arch::aarch64::*;
+
+    let len = left.len();
+    let simd_len = (len / 4) * 4;
+    for i in (0..simd_len).step_by(4) {
+        unsafe {
+            let pair = vld2q_f32(input.as_ptr().add(i * 2));
+            vst1q_f32(left.as_mut_ptr().add(i), pair.0);
+            vst1q_f32(right.as_mut_ptr().add(i), pair.1);
+        }
+    }
+    for i in simd_len..len {
+        left[i] = input[i * 2];
+        right[i] = input[i * 2 + 1];
     }
 }
 
@@ -191,22 +219,50 @@ unsafe fn deinterleave_stereo_avx2(input: &[f32], left: &mut [f32], right: &mut 
 ///
 /// Input: left = [L0, L1, L2, ...], right = [R0, R1, R2, ...]
 /// Output: [L0, R0, L1, R1, L2, R2, ...]
+///
+/// Processes `left.len().min(right.len()).min(output.len() / 2)` complete stereo frames
+/// without panicking on mismatched slice lengths.
 #[inline]
 #[allow(dead_code)]
 pub fn interleave_stereo(left: &[f32], right: &[f32], output: &mut [f32]) {
-    assert_eq!(
-        left.len(),
-        right.len(),
-        "left and right channel lengths must match"
-    );
-    assert_eq!(
-        output.len(),
-        left.len().checked_mul(2).expect("stereo length overflow"),
-        "output length must equal 2 * channel length"
-    );
+    let frames = left.len().min(right.len()).min(output.len() / 2);
+    if frames == 0 {
+        return;
+    }
+    let left = &left[..frames];
+    let right = &right[..frames];
+    let output = &mut output[..frames * 2];
 
-    // Scalar version - compiler auto-vectorizes well
-    for i in 0..left.len() {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: NEON is baseline on supported aarch64 targets and slice lengths match `frames`.
+        unsafe { interleave_stereo_neon(left, right, output) };
+    }
+
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        for i in 0..frames {
+            output[i * 2] = left[i];
+            output[i * 2 + 1] = right[i];
+        }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+unsafe fn interleave_stereo_neon(left: &[f32], right: &[f32], output: &mut [f32]) {
+    use std::arch::aarch64::*;
+
+    let len = left.len();
+    let simd_len = (len / 4) * 4;
+    for i in (0..simd_len).step_by(4) {
+        unsafe {
+            let l = vld1q_f32(left.as_ptr().add(i));
+            let r = vld1q_f32(right.as_ptr().add(i));
+            vst2q_f32(output.as_mut_ptr().add(i * 2), float32x4x2_t(l, r));
+        }
+    }
+    for i in simd_len..len {
         output[i * 2] = left[i];
         output[i * 2 + 1] = right[i];
     }
@@ -267,29 +323,92 @@ pub fn enable_ftz_daz() -> bool {
 /// - cov_yy: sum of right channel energy
 /// - cov_xy: complex cross-correlation
 ///
-/// An empty range (`start == end`) returns zeros.
+/// Clamps `end` to `left.len().min(right.len())` and returns zeros when `start >= end`.
 pub fn compute_covariance_simd(
     left: &[Complex<f32>],
     right: &[Complex<f32>],
     start: usize,
     end: usize,
 ) -> (f32, f32, Complex<f32>) {
-    assert_eq!(left.len(), right.len());
-    assert!(end <= left.len());
-    assert!(start <= end);
+    let max_len = left.len().min(right.len());
+    let end = end.min(max_len);
+    if start >= end {
+        return (0.0, 0.0, Complex::new(0.0, 0.0));
+    }
 
     #[cfg(target_arch = "x86_64")]
     if super::has_avx2() {
-        // SAFETY: the runtime probe establishes AVX2 support. The asserts
-        // above establish the slice and range bounds used by the kernel.
+        // SAFETY: the runtime probe establishes AVX2 support and `start < end <= max_len`.
         return unsafe { compute_covariance_avx2(left, right, start, end) };
     }
 
-    let mut cov_xx = 0.0_f32;
-    let mut cov_yy = 0.0_f32;
-    let mut cov_xy = Complex::new(0.0, 0.0);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: NEON is baseline on supported aarch64 targets and `start < end <= max_len`.
+        unsafe { compute_covariance_neon(left, right, start, end) }
+    }
 
-    for i in start..end {
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        let mut cov_xx = 0.0_f32;
+        let mut cov_yy = 0.0_f32;
+        let mut cov_xy = Complex::new(0.0, 0.0);
+
+        for i in start..end {
+            let l = left[i];
+            let r = right[i];
+            cov_xx += l.norm_sqr();
+            cov_yy += r.norm_sqr();
+            cov_xy += l * r.conj();
+        }
+
+        (cov_xx, cov_yy, cov_xy)
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+unsafe fn compute_covariance_neon(
+    left: &[Complex<f32>],
+    right: &[Complex<f32>],
+    start: usize,
+    end: usize,
+) -> (f32, f32, Complex<f32>) {
+    use std::arch::aarch64::*;
+
+    let count = end - start;
+    let simd_len = (count / 4) * 4;
+    let simd_end = start + simd_len;
+
+    let mut sum_xx = vdupq_n_f32(0.0);
+    let mut sum_yy = vdupq_n_f32(0.0);
+    let mut sum_xy_re = vdupq_n_f32(0.0);
+    let mut sum_xy_im = vdupq_n_f32(0.0);
+
+    for i in (start..simd_end).step_by(4) {
+        unsafe {
+            // Load 4 complex numbers deinterleaved into (.0 = re[0..4], .1 = im[0..4])
+            let l = vld2q_f32(left.as_ptr().add(i) as *const f32);
+            let r = vld2q_f32(right.as_ptr().add(i) as *const f32);
+
+            sum_xx = vfmaq_f32(sum_xx, l.0, l.0);
+            sum_xx = vfmaq_f32(sum_xx, l.1, l.1);
+            sum_yy = vfmaq_f32(sum_yy, r.0, r.0);
+            sum_yy = vfmaq_f32(sum_yy, r.1, r.1);
+
+            // l * conj(r) = (l.re * r.re + l.im * r.im) + i * (l.im * r.re - l.re * r.im)
+            sum_xy_re = vfmaq_f32(sum_xy_re, l.0, r.0);
+            sum_xy_re = vfmaq_f32(sum_xy_re, l.1, r.1);
+            sum_xy_im = vfmaq_f32(sum_xy_im, l.1, r.0);
+            sum_xy_im = vfmsq_f32(sum_xy_im, l.0, r.1);
+        }
+    }
+
+    let mut cov_xx = vaddvq_f32(sum_xx);
+    let mut cov_yy = vaddvq_f32(sum_yy);
+    let mut cov_xy = Complex::new(vaddvq_f32(sum_xy_re), vaddvq_f32(sum_xy_im));
+
+    for i in simd_end..end {
         let l = left[i];
         let r = right[i];
         cov_xx += l.norm_sqr();

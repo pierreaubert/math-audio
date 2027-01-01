@@ -1,13 +1,35 @@
-/// Clip a sample to prevent overflow in PCM conversion
+/// Upper cap on frame counts returned by [`frames_for`] (~268M frames).
+/// Prevents allocation overflow on extreme finite durations while preserving
+/// exact integer frame counts well beyond `2^24`.
+pub(super) const MAX_SIGNAL_FRAMES: usize = 1 << 28;
+
+/// Clip a sample to prevent overflow in PCM conversion.
+///
+/// Maps `NaN` to `0.0` and clamps finite or infinite values to `[-0.999_999, 0.999_999]`.
 #[inline]
 pub fn clip(x: f32) -> f32 {
-    x.clamp(-0.999_999, 0.999_999)
+    if x.is_nan() {
+        0.0
+    } else {
+        x.clamp(-0.999_999, 0.999_999)
+    }
 }
 
-/// Calculate number of frames for given duration and sample rate
+/// Calculate number of frames for given duration and sample rate in double precision.
+///
+/// Returns `0` for non-finite or non-positive durations or `sample_rate == 0`,
+/// and saturates extreme durations at `MAX_SIGNAL_FRAMES`.
 #[inline]
 pub fn frames_for(duration: f32, sample_rate: u32) -> usize {
-    (duration * sample_rate as f32).round() as usize
+    if !duration.is_finite() || duration <= 0.0 || sample_rate == 0 {
+        return 0;
+    }
+    let frames = (f64::from(duration) * f64::from(sample_rate)).round();
+    if !frames.is_finite() || frames <= 0.0 {
+        0
+    } else {
+        frames.min(MAX_SIGNAL_FRAMES as f64) as usize
+    }
 }
 
 pub(super) fn mls_taps(order: u8) -> Option<&'static [u8]> {

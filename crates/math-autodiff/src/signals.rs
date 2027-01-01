@@ -16,6 +16,7 @@ use ndarray::Array3;
 use num_complex::Complex;
 use rand::RngExt;
 
+use crate::error::AutodiffError;
 use crate::module::{Scalar, fconst};
 use crate::tensor::DiffTensor;
 
@@ -48,6 +49,73 @@ pub enum SignalType {
         /// Impulse density in impulses per second.
         density: f64,
     },
+}
+
+/// Fallible version of [`signal_gallery`] returning an error instead of
+/// panicking on invalid dimensions or non-finite parameters.
+///
+/// # Errors
+///
+/// Returns an error if dimensions or signal parameters are invalid or non-finite.
+pub fn try_signal_gallery<T: Scalar>(
+    signal_type: SignalType,
+    n_samples: usize,
+    n_channels: usize,
+    fs: f64,
+) -> Result<DiffTensor<T>, AutodiffError> {
+    if n_samples == 0 {
+        return Err(AutodiffError::Message(
+            "signal_gallery: n_samples must be greater than 0".to_string(),
+        ));
+    }
+    if n_channels == 0 {
+        return Err(AutodiffError::Message(
+            "signal_gallery: n_channels must be greater than 0".to_string(),
+        ));
+    }
+    if !(fs > 0.0 && fs.is_finite()) {
+        return Err(AutodiffError::Message(
+            "signal_gallery: fs must be positive and finite".to_string(),
+        ));
+    }
+    match signal_type {
+        SignalType::Impulse | SignalType::WhiteNoise => {}
+        SignalType::Sine { freq_hz } => {
+            if !freq_hz.is_finite() {
+                return Err(AutodiffError::Message(
+                    "signal_gallery: sine frequency must be finite".to_string(),
+                ));
+            }
+        }
+        SignalType::Sweep { f0_hz, f1_hz } => {
+            if !(f0_hz.is_finite() && f1_hz.is_finite()) {
+                return Err(AutodiffError::Message(
+                    "signal_gallery: sweep frequencies must be finite".to_string(),
+                ));
+            }
+        }
+        SignalType::ExpDecay { rate } => {
+            if !(rate >= 0.0 && rate.is_finite()) {
+                return Err(AutodiffError::Message(
+                    "signal_gallery: decay rate must be non-negative and finite".to_string(),
+                ));
+            }
+        }
+        SignalType::VelvetNoise { density } => {
+            if !(density > 0.0 && density.is_finite()) {
+                return Err(AutodiffError::Message(
+                    "signal_gallery: velvet noise density must be positive and finite".to_string(),
+                ));
+            }
+            if density > fs {
+                return Err(AutodiffError::Message(
+                    "signal_gallery: velvet noise density must not exceed the sample rate"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(signal_gallery(signal_type, n_samples, n_channels, fs))
 }
 
 /// Generate a real-valued signal of shape `(1, n_samples, n_channels)`.

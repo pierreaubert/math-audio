@@ -141,48 +141,57 @@ pub struct ReflectionTable {
 ///
 /// Zero-phase Butterworth HP(1 kHz) ∘ LP(8 kHz), order 4 per side.
 /// Band edges are clamped to `[1 Hz, 0.99 · Nyquist]` so the helper works
-/// at any roomeq sample rate. Returns the input unchanged when the band
-/// is degenerate (sample rate too low) or the input is empty.
+/// at any roomeq sample rate. Returns an empty vector when `rir` is empty,
+/// and a zeroed vector of length `rir.len()` when `sample_rate` is invalid,
+/// `rir` contains non-finite samples, or the band lies above Nyquist.
 pub fn reflection_bandpass(rir: &[f32], sample_rate: f64) -> Vec<f32> {
-    if rir.is_empty() || sample_rate <= 0.0 {
-        return rir.to_vec();
-    }
-    let nyquist = sample_rate * 0.5;
-    let f_low = REFLECTION_BAND_LO_HZ.max(1.0);
-    let f_high = REFLECTION_BAND_HI_HZ.min(nyquist * 0.99);
-    if f_high <= f_low {
-        return rir.to_vec();
-    }
-    let mut coeffs = math_audio_iir_fir::filtfilt::peq_to_coefficients(
-        &math_audio_iir_fir::peq_butterworth_highpass(REFLECTION_FILTER_ORDER, f_low, sample_rate),
-    );
-    coeffs.extend(math_audio_iir_fir::filtfilt::peq_to_coefficients(
-        &math_audio_iir_fir::peq_butterworth_lowpass(REFLECTION_FILTER_ORDER, f_high, sample_rate),
-    ));
-    let input: Vec<f64> = rir.iter().map(|&s| f64::from(s)).collect();
-    math_audio_iir_fir::filtfilt::filtfilt(&input, &coeffs)
-        .into_iter()
-        .map(|v| v as f32)
-        .collect()
+    let mut ws = BandpassWorkspace::new();
+    ws.process_edges(
+        rir,
+        REFLECTION_BAND_LO_HZ,
+        REFLECTION_BAND_HI_HZ,
+        sample_rate,
+        REFLECTION_FILTER_ORDER,
+    )
+    .to_vec()
 }
 
 /// Pick band-limited early reflections from an IR.
 ///
 /// `config` controls threshold, minimum separation, and window (see the
-/// module docs for conventions). Empty input (or no detectable direct
-/// sound) yields an empty table with `direct_sample = 0`.
-#[allow(clippy::cast_precision_loss)]
+/// module docs for conventions). Empty or non-finite input (or no detectable
+/// direct sound) yields an empty table with `direct_sample = 0`.
 pub fn early_reflection_table(
     rir: &[f32],
     sample_rate: f64,
     config: &ReflectionTableConfig,
+) -> ReflectionTable {
+    let mut ws = BandpassWorkspace::new();
+    early_reflection_table_with_workspace(rir, sample_rate, config, &mut ws)
+}
+
+/// Reusable workspace variant: mirrors [`early_reflection_table`] while
+/// reusing the bandpass coefficient cache, `filtfilt` buffers, and envelope
+/// scratch storage across calls.
+#[allow(clippy::cast_precision_loss)]
+pub fn early_reflection_table_with_workspace(
+    rir: &[f32],
+    sample_rate: f64,
+    config: &ReflectionTableConfig,
+    ws: &mut BandpassWorkspace,
 ) -> ReflectionTable {
     let empty = ReflectionTable {
         direct_sample: 0,
         direct_peak: 0.0,
         reflections: Vec::new(),
     };
-    if rir.is_empty() || sample_rate <= 0.0 || config.window_ms <= 0.0 {
+    if !crate::is_valid_rir(rir, sample_rate)
+        || !config.window_ms.is_finite()
+        || config.window_ms <= 0.0
+        || !config.threshold_db.is_finite()
+        || !config.min_separation_ms.is_finite()
+        || config.min_separation_ms < 0.0
+    {
         return empty;
     }
 
@@ -192,7 +201,13 @@ pub fn early_reflection_table(
         None => return empty,
     };
 
-    let filtered = reflection_bandpass(rir, sample_rate);
+    let (filtered, env_buf, candidates, accepted) = ws.process_edges_with_scratch(
+        rir,
+        REFLECTION_BAND_LO_HZ,
+        REFLECTION_BAND_HI_HZ,
+        sample_rate,
+        REFLECTION_FILTER_ORDER,
+    );
     if filtered.len() != rir.len() {
         return empty;
     }
@@ -200,68 +215,123 @@ pub fn early_reflection_table(
     // Direct reference: max |bandpassed| within ±1 ms of the broadband TOA.
     let search = (DIRECT_SEARCH_MS * sample_rate / 1000.0).round() as usize;
     let lo = toa.saturating_sub(search);
-    let hi = (toa + search + 1).min(filtered.len());
+    let hi = toa
+        .saturating_add(search)
+        .saturating_add(1)
+        .min(filtered.len());
     let mut direct_sample = toa;
     let mut direct_peak = 0.0f32;
-    for (i, &s) in filtered[lo..hi].iter().enumerate() {
-        let a = s.abs();
-        if a > direct_peak {
-            direct_peak = a;
-            direct_sample = lo + i;
+    if let Some(window) = filtered.get(lo..hi) {
+        for (i, &s) in window.iter().enumerate() {
+            let a = s.abs();
+            if a > direct_peak {
+                direct_peak = a;
+                direct_sample = lo + i;
+            }
         }
     }
-    if direct_peak <= 0.0 {
+    if direct_peak <= 0.0 || !direct_peak.is_finite() {
         return empty;
     }
 
     let min_sep = ((config.min_separation_ms * sample_rate / 1000.0).round() as usize).max(1);
     let exclusion = (DIRECT_EXCLUSION_MS * sample_rate / 1000.0).round() as usize;
-    let win_end = (direct_sample as f64 + config.window_ms * sample_rate / 1000.0).round() as usize;
-    let win_end = win_end.min(filtered.len().saturating_sub(1));
-    let win_start = (direct_sample + exclusion).min(filtered.len());
+    let win_samples = config.window_ms * sample_rate / 1000.0;
+    let max_idx = filtered.len().saturating_sub(1);
+    let win_end = if win_samples.is_finite() && win_samples >= 0.0 {
+        let end_f = (direct_sample as f64 + win_samples).round();
+        if !end_f.is_finite() || end_f >= max_idx as f64 {
+            max_idx
+        } else {
+            end_f as usize
+        }
+    } else {
+        max_idx
+    };
+    let win_start = direct_sample.saturating_add(exclusion).min(filtered.len());
 
     // Envelope/peak pick: a centred moving average of |bandpassed| over
-    // ENVELOPE_SMOOTH_MS smooths carrier sidelobes (which peak-picking
-    // |signal| directly would report as reflections — and which a moving
-    // maximum would turn into a staircase of fake step-edge peaks), then
-    // each envelope peak is refined to the nearest |bandpassed| maximum.
+    // ENVELOPE_SMOOTH_MS computed with an O(window) sliding boxcar accumulator
+    // over only the needed [e0..e1] span so warm calls allocate nothing.
     let env_w = ((ENVELOPE_SMOOTH_MS * sample_rate / 1000.0).round() as usize).max(1);
     let env_half = env_w / 2;
-    let rect: Vec<f64> = filtered.iter().map(|s| f64::from(s.abs())).collect();
-    // Prefix sums for the O(n) boxcar.
-    let mut prefix = vec![0.0f64; rect.len() + 1];
-    for (i, &v) in rect.iter().enumerate() {
-        prefix[i + 1] = prefix[i] + v;
+    let e0 = lo
+        .min(win_start.saturating_sub(1))
+        .min(direct_sample.saturating_sub(search.saturating_add(env_half)));
+    let e1 = hi
+        .max(win_end.saturating_add(env_half.max(1)))
+        .min(filtered.len());
+    let env_len = e1.saturating_sub(e0);
+    if env_len == 0 {
+        return empty;
     }
-    let boxcar = |i: usize| -> f64 {
-        let a = i.saturating_sub(env_half);
-        let b = (i + env_half + 1).min(rect.len());
-        (prefix[b] - prefix[a]) / (b - a).max(1) as f64
-    };
-    let mut envelope = vec![0.0f64; filtered.len()];
-    // The envelope must cover the direct burst too: the candidate threshold
-    // is defined against the direct envelope peak (see module docs).
-    let e0 = direct_sample.saturating_sub(search + env_half);
-    let e1 = (win_end + env_half).min(filtered.len());
-    for (i, slot) in envelope.iter_mut().enumerate().take(e1).skip(e0) {
-        *slot = boxcar(i);
+
+    env_buf.resize(env_len, 0.0);
+    let mut win_a = e0.saturating_sub(env_half);
+    let mut win_b = e0
+        .saturating_add(env_half)
+        .saturating_add(1)
+        .min(filtered.len());
+    let mut box_sum: f64 = filtered
+        .get(win_a..win_b)
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| f64::from(s.abs()))
+        .sum();
+    if let Some(first) = env_buf.first_mut() {
+        *first = box_sum / (win_b - win_a).max(1) as f64;
     }
-    let direct_env_peak = envelope[lo..hi].iter().copied().fold(0.0f64, f64::max);
+    for (k, slot) in env_buf.iter_mut().enumerate().take(env_len).skip(1) {
+        let idx = e0 + k;
+        let next_a = idx.saturating_sub(env_half);
+        let next_b = idx
+            .saturating_add(env_half)
+            .saturating_add(1)
+            .min(filtered.len());
+        while win_a < next_a {
+            if let Some(&s) = filtered.get(win_a) {
+                box_sum -= f64::from(s.abs());
+            }
+            win_a += 1;
+        }
+        while win_b < next_b {
+            if let Some(&s) = filtered.get(win_b) {
+                box_sum += f64::from(s.abs());
+            }
+            win_b += 1;
+        }
+        if box_sum < 0.0 {
+            box_sum = 0.0;
+        }
+        *slot = box_sum / (win_b - win_a).max(1) as f64;
+    }
+
+    let direct_env_peak = env_buf
+        .get((lo - e0)..(hi - e0))
+        .unwrap_or(&[])
+        .iter()
+        .copied()
+        .fold(0.0f64, f64::max);
     if direct_env_peak <= 0.0 || !direct_env_peak.is_finite() {
         return empty;
     }
     let threshold_lin = 10.0f64.powf(-config.threshold_db / 20.0) * direct_env_peak;
+
     // Local maxima of the envelope (plateau → first index) above threshold.
-    let mut candidates: Vec<(usize, f64)> = Vec::new();
+    candidates.clear();
     if win_end > win_start + 1 {
         for i in win_start..win_end {
-            let a = envelope[i];
+            let a = env_buf.get(i - e0).copied().unwrap_or(0.0);
             if a < threshold_lin {
                 continue;
             }
-            let left = if i > 0 { envelope[i - 1] } else { 0.0 };
-            let right = if i + 1 < envelope.len() {
-                envelope[i + 1]
+            let left = if i > 0 {
+                env_buf.get(i - 1 - e0).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let right = if i + 1 < filtered.len() {
+                env_buf.get(i + 1 - e0).copied().unwrap_or(0.0)
             } else {
                 0.0
             };
@@ -270,31 +340,22 @@ pub fn early_reflection_table(
             }
         }
     }
+
     // Prominence gate: drop envelope ripple crests (a candidate must rise
     // ENVELOPE_PROMINENCE_DB above the valley in the min-separation window
     // to its left). Loudest first, greedy minimum-separation acceptance.
-    // Each candidate is refined to the |bandpassed| maximum first (clamped
-    // so refinement never reaches back into the direct exclusion); the
-    // separation gate applies to the refined positions.
+    let valley_w = ((PROMINENCE_VALLEY_MS * sample_rate / 1000.0).round() as usize).max(1);
     candidates.retain(|&(idx, amp)| {
-        // Topographic prominence: expand left to higher ground (at most
-        // PROMINENCE_VALLEY_MS); the valley is the minimum over that
-        // interval. Ripple crests meet higher ground at the previous
-        // crest, so their valley is the adjacent trough (~0 dB
-        // prominence); real reflections expand past the tail minimum.
-        let valley_w = ((PROMINENCE_VALLEY_MS * sample_rate / 1000.0).round() as usize).max(1);
         let v0 = idx.saturating_sub(valley_w).max(win_start);
         let mut j = idx;
-        while j > v0 && envelope[j - 1] <= amp {
+        while j > v0 && env_buf.get(j - 1 - e0).copied().is_some_and(|v| v <= amp) {
             j -= 1;
         }
         if j >= idx {
-            // Candidate at the exclusion edge with no room to establish
-            // prominence against the direct lobe.
             return false;
         }
         let mut valley = f64::INFINITY;
-        for &v in &envelope[j..idx] {
+        for &v in env_buf.get((j - e0)..(idx - e0)).unwrap_or(&[]) {
             if v < valley {
                 valley = v;
             }
@@ -303,22 +364,26 @@ pub fn early_reflection_table(
             return false;
         }
         if valley <= 0.0 {
-            // Silent valley: unbounded prominence.
             return true;
         }
         20.0 * (amp / valley).log10() >= ENVELOPE_PROMINENCE_DB
     });
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut accepted: Vec<(usize, f32)> = Vec::new();
-    for (idx, _) in candidates {
+
+    accepted.clear();
+    for &(idx, _) in candidates.iter() {
         let a = idx.saturating_sub(env_half).max(win_start);
         let b = (idx + env_half + 1).min(filtered.len());
-        if a >= b {
+        let Some(slice) = filtered.get(a..b) else {
             continue;
-        }
+        };
+        let Some(&first) = slice.first() else {
+            continue;
+        };
         let mut best = a;
-        let mut best_a = rect[a];
-        for (k, &v) in rect[a..b].iter().enumerate() {
+        let mut best_a = f64::from(first.abs());
+        for (k, &s) in slice.iter().enumerate() {
+            let v = f64::from(s.abs());
             if v > best_a {
                 best_a = v;
                 best = a + k;
@@ -330,53 +395,43 @@ pub fn early_reflection_table(
     }
     accepted.sort_by_key(|&(idx, _)| idx);
 
-    let direct_f = f64::from(direct_peak);
-    let reflections = accepted
-        .into_iter()
-        .map(|(idx, amp)| {
-            let dt_s = idx.saturating_sub(direct_sample) as f64 / sample_rate;
-            let g = f64::from(amp) / direct_f;
-            let path = REPORT_SOUND_SPEED_M_S * dt_s;
-            let first_dip = if dt_s > 0.0 {
-                1.0 / (2.0 * dt_s)
-            } else {
-                f64::INFINITY
-            };
-            let denom = (1.0 - g).abs();
-            let ripple = if denom > 0.0 {
-                20.0 * ((1.0 + g) / denom).log10()
-            } else {
-                f64::INFINITY
-            };
-            EarlyReflection {
-                delay_ms: dt_s * 1000.0,
-                gain_db: 20.0 * g.log10(),
-                path_difference_m: path,
-                first_dip_hz: first_dip,
-                comb_ripple_db: ripple,
-            }
-        })
-        .collect();
+    let reflections = if accepted.is_empty() {
+        Vec::new()
+    } else {
+        let direct_f = f64::from(direct_peak);
+        accepted
+            .iter()
+            .map(|&(idx, amp)| {
+                let dt_s = idx.saturating_sub(direct_sample) as f64 / sample_rate;
+                let g = f64::from(amp) / direct_f;
+                let path = REPORT_SOUND_SPEED_M_S * dt_s;
+                let first_dip = if dt_s > 0.0 {
+                    1.0 / (2.0 * dt_s)
+                } else {
+                    f64::INFINITY
+                };
+                let denom = (1.0 - g).abs();
+                let ripple = if denom > 0.0 {
+                    20.0 * ((1.0 + g) / denom).log10()
+                } else {
+                    f64::INFINITY
+                };
+                EarlyReflection {
+                    delay_ms: dt_s * 1000.0,
+                    gain_db: 20.0 * g.log10(),
+                    path_difference_m: path,
+                    first_dip_hz: first_dip,
+                    comb_ripple_db: ripple,
+                }
+            })
+            .collect()
+    };
 
     ReflectionTable {
         direct_sample,
         direct_peak,
         reflections,
     }
-}
-
-/// Reusable workspace variant: mirrors [`early_reflection_table`] but keeps
-/// the bandpass coefficient cache across calls.
-pub fn early_reflection_table_with_workspace(
-    rir: &[f32],
-    sample_rate: f64,
-    config: &ReflectionTableConfig,
-    _ws: &mut BandpassWorkspace,
-) -> ReflectionTable {
-    // The wide 1–8 kHz bandpass uses its own coefficient set (not the
-    // per-centre cache), so this currently delegates; the workspace
-    // parameter keeps the batched call-site shape stable.
-    early_reflection_table(rir, sample_rate, config)
 }
 
 #[cfg(test)]
@@ -499,12 +554,15 @@ mod tests {
     }
 
     #[test]
-    fn degenerate_band_returns_input_unchanged() {
-        // Sample rate too low for the 1–8 kHz band: passthrough.
+    fn degenerate_band_returns_zeroed_output() {
+        // Sample rate too low for the 1–8 kHz band or invalid rate: zeroed output
+        // rather than leaking unfiltered broadband audio.
         let input = vec![0.25f32, -0.5, 0.75];
-        assert_eq!(reflection_bandpass(&input, 1000.0), input);
+        let zeros = vec![0.0f32; input.len()];
+        assert_eq!(reflection_bandpass(&input, 1000.0), zeros);
         assert_eq!(reflection_bandpass(&[], 48000.0), Vec::<f32>::new());
-        assert_eq!(reflection_bandpass(&input, 0.0), input);
+        assert_eq!(reflection_bandpass(&input, 0.0), zeros);
+        assert_eq!(reflection_bandpass(&input, f64::NAN), zeros);
     }
 
     #[test]

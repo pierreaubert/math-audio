@@ -192,11 +192,17 @@ pub fn compute_album_gain_pooled(tracks: &[(f64, Vec<f64>)]) -> Option<(f64, f64
     let mut sum: f64 = 0.0;
     let mut count: u64 = 0;
     for (peak, blocks) in tracks {
+        if peak.is_nan() {
+            return None;
+        }
         if peak.is_finite() {
             album_peak = album_peak.max(*peak);
         }
         for &e in blocks {
-            if e.is_finite() && e > abs_gate_energy {
+            if !e.is_finite() {
+                return None;
+            }
+            if e > abs_gate_energy {
                 sum += e;
                 count += 1;
             }

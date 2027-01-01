@@ -14,7 +14,7 @@
 // - No allocations in process methods
 // - All buffers pre-allocated in new()
 
-use crate::traits::FilterFloat;
+use crate::traits::{FilterFloat, lit, sanitize_sample};
 use crate::{Fir, WindowType};
 
 /// Default number of taps for generated linear-phase crossover filters.
@@ -31,10 +31,12 @@ pub const DEFAULT_FIR_CROSSOVER_TAPS: usize = 1025;
 pub struct FirCrossover<T: FilterFloat = f64> {
     /// FIR lowpass coefficients
     coefficients: Vec<T>,
-    /// Per-channel delay lines for FIR convolution
+    /// Per-channel symmetric FIR lowpass filters (folded + SIMD accelerated)
+    lowpass_filters: Vec<Fir<T>>,
+    /// Per-channel input delay lines of length `(n_taps - 1) / 2` for phase-aligned subtraction
     delay_lines: Vec<Vec<T>>,
-    /// Per-channel write positions
-    write_positions: Vec<usize>,
+    /// Per-channel ring positions in `delay_lines`
+    delay_positions: Vec<usize>,
     /// Number of taps
     n_taps: usize,
     channels: usize,
@@ -56,23 +58,19 @@ impl<T: FilterFloat> FirCrossover<T> {
         };
 
         // Design lowpass FIR using Kaiser window (beta=8 for good sidelobe rejection)
-        let fir = Fir::<T>::lowpass(
-            n_taps,
-            freq,
-            sample_rate,
-            WindowType::Kaiser,
-            T::from_f64(8.0).unwrap(),
-        );
+        let template = Fir::<T>::lowpass(n_taps, freq, sample_rate, WindowType::Kaiser, lit(8.0));
 
-        let coefficients: Vec<T> = fir.coeffs().to_vec();
-
-        let delay_lines = vec![vec![T::zero(); n_taps]; channels];
-        let write_positions = vec![0; channels];
+        let coefficients: Vec<T> = template.coeffs().to_vec();
+        let lowpass_filters = vec![template; channels];
+        let delay = (n_taps - 1) / 2;
+        let delay_lines = vec![vec![T::zero(); delay]; channels];
+        let delay_positions = vec![0; channels];
 
         Self {
             coefficients,
+            lowpass_filters,
             delay_lines,
-            write_positions,
+            delay_positions,
             n_taps,
             channels,
         }
@@ -84,36 +82,20 @@ impl<T: FilterFloat> FirCrossover<T> {
     /// guaranteeing perfect reconstruction.
     #[inline]
     pub fn process_sample(&mut self, sample: T, channel: usize) -> (T, T) {
-        let dl = &mut self.delay_lines[channel];
-        let wp = &mut self.write_positions[channel];
-
-        // Write new sample into delay line
-        dl[*wp] = sample;
-
-        // Compute lowpass output via convolution
-        let mut low = T::zero();
-        let mut read_pos = *wp;
-        for &coeff in &self.coefficients {
-            low += dl[read_pos] * coeff;
-            if read_pos == 0 {
-                read_pos = self.n_taps - 1;
-            } else {
-                read_pos -= 1;
-            }
-        }
-
-        // Advance write position
-        *wp = (*wp + 1) % self.n_taps;
-
-        // Highpass = delayed_input - lowpass
-        // The delay is (n_taps - 1) / 2 samples (center of symmetric FIR)
+        let x = sanitize_sample(sample);
+        let low = self.lowpass_filters[channel].process(x);
         let delay = (self.n_taps - 1) / 2;
-        let delayed_pos = if *wp > delay {
-            *wp - delay - 1
+        let delayed_input = if delay == 0 {
+            x
         } else {
-            self.n_taps + *wp - delay - 1
+            let dl = &mut self.delay_lines[channel];
+            let pos = &mut self.delay_positions[channel];
+            let old = dl[*pos];
+            dl[*pos] = x;
+            let next = *pos + 1;
+            *pos = if next == delay { 0 } else { next };
+            old
         };
-        let delayed_input = dl[delayed_pos];
         let high = delayed_input - low;
 
         (low, high)
@@ -156,10 +138,13 @@ impl<T: FilterFloat> FirCrossover<T> {
 
     /// Reset all filter state.
     pub fn reset(&mut self) {
+        for lp in &mut self.lowpass_filters {
+            lp.reset();
+        }
         for dl in &mut self.delay_lines {
             dl.fill(T::zero());
         }
-        self.write_positions.fill(0);
+        self.delay_positions.fill(0);
     }
 }
 
@@ -264,8 +249,7 @@ impl<T: FilterFloat> MultibandFirCrossover<T> {
 
         // Cascade: split remainder at each subsequent frequency (zero-allocation)
         for i in 1..self.crossovers.len() {
-            self.scratch_high2[..self.channels]
-                .copy_from_slice(&self.scratch_high[..self.channels]);
+            std::mem::swap(&mut self.scratch_high, &mut self.scratch_high2);
             self.crossovers[i].process_frame(
                 &self.scratch_high2,
                 &mut self.scratch_low,

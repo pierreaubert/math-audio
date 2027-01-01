@@ -19,10 +19,12 @@
 /// Formula: `output[ch] = per_channel[ch] * (1 - link) + max_of_all * link`
 #[inline]
 pub fn compute_linked_levels(per_channel_db: &[f32], link: f32, output: &mut [f32]) {
-    debug_assert_eq!(per_channel_db.len(), output.len());
-    if per_channel_db.is_empty() {
+    let n = per_channel_db.len().min(output.len());
+    if n == 0 {
         return;
     }
+    let src = &per_channel_db[..n];
+    let dst = &mut output[..n];
 
     let link = if link.is_nan() {
         0.0
@@ -31,22 +33,19 @@ pub fn compute_linked_levels(per_channel_db: &[f32], link: f32, output: &mut [f3
     };
 
     if link <= 0.0 {
-        output.copy_from_slice(per_channel_db);
+        dst.copy_from_slice(src);
         return;
     }
 
-    let max_level = per_channel_db
-        .iter()
-        .copied()
-        .fold(f32::NEG_INFINITY, f32::max);
+    let max_level = src.iter().copied().fold(f32::NEG_INFINITY, f32::max);
 
     if link >= 1.0 {
-        output.fill(max_level);
+        dst.fill(max_level);
         return;
     }
 
     let independent_weight = 1.0 - link;
-    for (out, &level) in output.iter_mut().zip(per_channel_db.iter()) {
+    for (out, &level) in dst.iter_mut().zip(src.iter()) {
         *out = level * independent_weight + max_level * link;
     }
 }

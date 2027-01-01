@@ -18,28 +18,23 @@ pub(super) fn recombination_weights(mu: usize) -> Vec<f64> {
 
 pub(super) fn normalise_point(x: &Array1<f64>, bounds: &[(f64, f64)]) -> DVector<f64> {
     let mut y = DVector::<f64>::zeros(bounds.len());
-    for (i, (lo, hi)) in bounds.iter().enumerate() {
-        let span = hi - lo;
-        y[i] = if span > 0.0 {
-            ((x[i].clamp(*lo, *hi) - lo) / span).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
+    for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        y[i] = crate::bounds_validation::normalise_bounded(x[i], lo, hi);
     }
     y
 }
 
 pub(super) fn denormalise(y: &DVector<f64>, bounds: &[(f64, f64)]) -> Array1<f64> {
     let mut x = Vec::with_capacity(bounds.len());
-    for (i, (lo, hi)) in bounds.iter().enumerate() {
-        x.push(lo + y[i].clamp(0.0, 1.0) * (hi - lo));
+    for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        x.push(crate::bounds_validation::lerp_bounded(lo, hi, y[i]));
     }
     Array1::from(x)
 }
 
 pub(super) fn denormalise_into(y: &DVector<f64>, bounds: &[(f64, f64)], out: &mut Array1<f64>) {
-    for (i, (lo, hi)) in bounds.iter().enumerate() {
-        out[i] = lo + y[i].clamp(0.0, 1.0) * (hi - lo);
+    for (i, &(lo, hi)) in bounds.iter().enumerate() {
+        out[i] = crate::bounds_validation::lerp_bounded(lo, hi, y[i]);
     }
 }
 

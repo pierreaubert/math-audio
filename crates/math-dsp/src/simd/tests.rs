@@ -1573,97 +1573,109 @@ fn test_simd_complex_mul_inplace_empty() {
 }
 
 #[test]
-#[should_panic(expected = "src length must match dst length")]
-fn test_complex_mul_add_simd_mismatched_src_len_panics() {
+fn test_complex_mul_add_simd_mismatched_src_len_clamps_safely() {
     use rustfft::num_complex::Complex;
-    // src is shorter than dst: must panic instead of reading out of bounds
-    // through raw SIMD pointers.
+    // src is shorter than dst: must clamp to common prefix without panicking or reading OOB.
     let mut dst = vec![Complex::new(0.0, 0.0); 8];
     let src = vec![Complex::new(1.0, 0.0); 4];
     let hrtf = vec![Complex::new(1.0, 0.0); 8];
     complex_mul_add_simd(&mut dst, &src, &hrtf);
+    assert!(dst[..4].iter().all(|&c| c == Complex::new(1.0, 0.0)));
+    assert!(dst[4..].iter().all(|&c| c == Complex::new(0.0, 0.0)));
 }
 
 #[test]
-#[should_panic(expected = "hrtf length must match dst length")]
-fn test_complex_mul_add_simd_mismatched_hrtf_len_panics() {
+fn test_complex_mul_add_simd_mismatched_hrtf_len_clamps_safely() {
     use rustfft::num_complex::Complex;
     let mut dst = vec![Complex::new(0.0, 0.0); 8];
     let src = vec![Complex::new(1.0, 0.0); 8];
     let hrtf = vec![Complex::new(1.0, 0.0); 4];
     complex_mul_add_simd(&mut dst, &src, &hrtf);
+    assert!(dst[..4].iter().all(|&c| c == Complex::new(1.0, 0.0)));
+    assert!(dst[4..].iter().all(|&c| c == Complex::new(0.0, 0.0)));
 }
 
 #[test]
-#[should_panic(expected = "src length must match dst length")]
-fn test_complex_mul_simd_mismatched_src_len_panics() {
+fn test_complex_mul_simd_mismatched_src_len_clamps_safely() {
     use rustfft::num_complex::Complex;
     let mut dst = vec![Complex::new(0.0, 0.0); 8];
     let src = vec![Complex::new(1.0, 0.0); 4];
     let hrtf = vec![Complex::new(1.0, 0.0); 8];
     complex_mul_simd(&mut dst, &src, &hrtf);
+    assert!(dst[..4].iter().all(|&c| c == Complex::new(1.0, 0.0)));
+    assert!(dst[4..].iter().all(|&c| c == Complex::new(0.0, 0.0)));
 }
 
 #[test]
-#[should_panic(expected = "hrtf length must match dst length")]
-fn test_complex_mul_simd_mismatched_hrtf_len_panics() {
+fn test_complex_mul_simd_mismatched_hrtf_len_clamps_safely() {
     use rustfft::num_complex::Complex;
     let mut dst = vec![Complex::new(0.0, 0.0); 8];
     let src = vec![Complex::new(1.0, 0.0); 8];
     let hrtf = vec![Complex::new(1.0, 0.0); 4];
     complex_mul_simd(&mut dst, &src, &hrtf);
+    assert!(dst[..4].iter().all(|&c| c == Complex::new(1.0, 0.0)));
+    assert!(dst[4..].iter().all(|&c| c == Complex::new(0.0, 0.0)));
 }
 
 #[test]
-#[should_panic(expected = "hrtf length must match dst length")]
-fn test_complex_mul_inplace_simd_mismatched_hrtf_len_panics() {
+fn test_complex_mul_inplace_simd_mismatched_hrtf_len_clamps_safely() {
     use rustfft::num_complex::Complex;
-    let mut dst = vec![Complex::new(1.0, 0.0); 8];
-    let hrtf = vec![Complex::new(1.0, 0.0); 4];
+    let mut dst = vec![Complex::new(2.0, 0.0); 8];
+    let hrtf = vec![Complex::new(3.0, 0.0); 4];
     complex_mul_inplace_simd(&mut dst, &hrtf);
+    assert!(dst[..4].iter().all(|&c| c == Complex::new(6.0, 0.0)));
+    assert!(dst[4..].iter().all(|&c| c == Complex::new(2.0, 0.0)));
 }
 
 #[test]
-#[should_panic(expected = "prev length must match dst length")]
-fn test_blend_simd_mismatched_len_panics() {
+fn test_blend_simd_mismatched_len_clamps_safely() {
     let mut dst = vec![0.0_f32; 8];
     let prev = vec![1.0_f32; 4];
     blend_simd(&mut dst, &prev, 0.5);
+    assert_eq!(&dst[..4], &[0.5; 4]);
+    assert_eq!(&dst[4..], &[0.0; 4]);
 }
 
 #[test]
-#[should_panic(expected = "left and right channel lengths must match")]
-fn test_deinterleave_stereo_mismatched_channels_panics() {
-    let input = vec![0.0_f32; 16];
-    let mut left = vec![0.0_f32; 8];
-    let mut right = vec![0.0_f32; 4];
+fn test_deinterleave_stereo_mismatched_channels_clamps_safely() {
+    let input: Vec<f32> = (0..16).map(|i| i as f32).collect();
+    let mut left = vec![-1.0_f32; 8];
+    let mut right = vec![-1.0_f32; 4];
     deinterleave_stereo(&input, &mut left, &mut right);
+    assert_eq!(&left[..4], &[0.0, 2.0, 4.0, 6.0]);
+    assert_eq!(&left[4..], &[-1.0; 4]);
+    assert_eq!(&right[..4], &[1.0, 3.0, 5.0, 7.0]);
 }
 
 #[test]
-#[should_panic(expected = "input length must equal 2 * channel length")]
-fn test_deinterleave_stereo_short_input_panics() {
-    let input = vec![0.0_f32; 8];
-    let mut left = vec![0.0_f32; 8];
-    let mut right = vec![0.0_f32; 8];
+fn test_deinterleave_stereo_short_input_clamps_safely() {
+    let input: Vec<f32> = (0..8).map(|i| i as f32).collect();
+    let mut left = vec![-1.0_f32; 8];
+    let mut right = vec![-1.0_f32; 8];
     deinterleave_stereo(&input, &mut left, &mut right);
+    assert_eq!(&left[..4], &[0.0, 2.0, 4.0, 6.0]);
+    assert_eq!(&left[4..], &[-1.0; 4]);
+    assert_eq!(&right[..4], &[1.0, 3.0, 5.0, 7.0]);
+    assert_eq!(&right[4..], &[-1.0; 4]);
 }
 
 #[test]
-#[should_panic(expected = "src length must match dst length")]
-fn test_scale_add_simd_mismatched_len_panics() {
+fn test_scale_add_simd_mismatched_len_clamps_safely() {
     let mut dst = vec![0.0_f32; 8];
     let src = vec![1.0_f32; 4];
     scale_add_simd(&mut dst, &src, 1.0);
+    assert_eq!(&dst[..4], &[1.0; 4]);
+    assert_eq!(&dst[4..], &[0.0; 4]);
 }
 
 #[test]
-#[should_panic(expected = "window length must match dst length")]
-fn test_window_mul_simd_mismatched_window_panics() {
-    let mut dst = vec![0.0_f32; 8];
-    let src = vec![1.0_f32; 8];
-    let window = vec![1.0_f32; 4];
+fn test_window_mul_simd_mismatched_window_clamps_safely() {
+    let mut dst = vec![9.0_f32; 8];
+    let src = vec![2.0_f32; 8];
+    let window = vec![0.5_f32; 4];
     window_mul_simd(&mut dst, &src, &window);
+    assert_eq!(&dst[..4], &[1.0; 4]);
+    assert_eq!(&dst[4..], &[9.0; 4]);
 }
 
 #[test]
@@ -1696,4 +1708,198 @@ fn test_hardclip_static_simd_propagates_nan() {
     assert!(output[3].is_nan());
     assert!(output[8].is_nan());
     input.clear();
+}
+
+// ============================================================================
+// Spec 003 — GAP-003-05 unaligned tails & parity, GAP-003-06 mismatch non-panic
+// ============================================================================
+
+#[test]
+fn gap_003_05_unaligned_tail_parity_all_kernels() {
+    use rustfft::num_complex::Complex;
+
+    let lengths = [0usize, 1, 3, 7, 15, 17, 31, 33, 63, 65, 127, 129, 255, 257];
+
+    for &len in &lengths {
+        let input: Vec<f32> = (0..len)
+            .map(|i| (((i as f32) * 0.37).sin()) * 0.95)
+            .collect();
+
+        // 1. chebyshev_basis_simd vs chebyshev_basis_scalar across orders 0..=8
+        for order in 0..=8 {
+            let mut out_simd = vec![0.0_f32; len];
+            let mut out_scalar = vec![0.0_f32; len];
+            super::analog::chebyshev_basis_simd(&input, &mut out_simd, order);
+            super::analog::chebyshev_basis_scalar(&input, &mut out_scalar, order);
+            for i in 0..len {
+                assert!(
+                    (out_simd[i] - out_scalar[i]).abs() < 1e-5,
+                    "chebyshev len={len} order={order} idx={i}: {} vs {}",
+                    out_simd[i],
+                    out_scalar[i]
+                );
+            }
+        }
+
+        // 2. softclip_static_simd & hardclip_static_simd
+        let wide: Vec<f32> = (0..len)
+            .map(|i| (i as f32 - len as f32 * 0.5) * 0.25)
+            .collect();
+        let mut soft_out = vec![0.0_f32; len];
+        let mut hard_out = vec![0.0_f32; len];
+        super::analog::softclip_static_simd(&wide, &mut soft_out);
+        super::analog::hardclip_static_simd(&wide, &mut hard_out);
+        for i in 0..len {
+            let exp_soft = wide[i] / (1.0 + wide[i].abs());
+            let exp_hard = wide[i].clamp(-1.0, 1.0);
+            assert!((soft_out[i] - exp_soft).abs() < 1e-6);
+            assert_eq!(hard_out[i], exp_hard);
+        }
+
+        // 3. scale_add_simd_inplace
+        let mut scaled = input.clone();
+        scale_add_simd_inplace(&mut scaled, -1.75);
+        for i in 0..len {
+            assert!((scaled[i] - input[i] * -1.75).abs() < 1e-6);
+        }
+
+        // 4. interleave_stereo + deinterleave_stereo round-trip
+        let left: Vec<f32> = (0..len).map(|i| i as f32 * 0.1 + 1.0).collect();
+        let right: Vec<f32> = (0..len).map(|i| -(i as f32) * 0.2 - 0.5).collect();
+        let mut interleaved = vec![0.0_f32; len * 2];
+        interleave_stereo(&left, &right, &mut interleaved);
+        for i in 0..len {
+            assert_eq!(interleaved[i * 2], left[i]);
+            assert_eq!(interleaved[i * 2 + 1], right[i]);
+        }
+        let mut out_l = vec![0.0_f32; len];
+        let mut out_r = vec![0.0_f32; len];
+        deinterleave_stereo(&interleaved, &mut out_l, &mut out_r);
+        assert_eq!(out_l, left);
+        assert_eq!(out_r, right);
+
+        // 5. compute_covariance_simd against scalar reference
+        let c_left: Vec<Complex<f32>> = (0..len)
+            .map(|i| Complex::new(((i as f32) * 0.13).sin(), ((i as f32) * 0.29).cos()))
+            .collect();
+        let c_right: Vec<Complex<f32>> = (0..len)
+            .map(|i| Complex::new(((i as f32) * 0.19).cos(), ((i as f32) * 0.41).sin()))
+            .collect();
+        let (xx, yy, xy) = compute_covariance_simd(&c_left, &c_right, 0, len);
+        let mut exp_xx = 0.0_f32;
+        let mut exp_yy = 0.0_f32;
+        let mut exp_xy = Complex::new(0.0, 0.0);
+        for i in 0..len {
+            exp_xx += c_left[i].norm_sqr();
+            exp_yy += c_right[i].norm_sqr();
+            exp_xy += c_left[i] * c_right[i].conj();
+        }
+        let tol = (len as f32 * 1e-4).max(1e-5);
+        assert!(
+            (xx - exp_xx).abs() <= tol,
+            "cov_xx len={len}: {xx} vs {exp_xx}"
+        );
+        assert!(
+            (yy - exp_yy).abs() <= tol,
+            "cov_yy len={len}: {yy} vs {exp_yy}"
+        );
+        assert!((xy.re - exp_xy.re).abs() <= tol, "cov_xy.re len={len}");
+        assert!((xy.im - exp_xy.im).abs() <= tol, "cov_xy.im len={len}");
+
+        // 6. apply_per_channel_gain_simd for 1, 2, 4, 8 channels (including partial trailing frame)
+        for &channels in &[1usize, 2, 4, 8] {
+            let gains: Vec<f32> = (0..channels).map(|c| 0.5 + 0.25 * c as f32).collect();
+            let mut buf_simd = input.clone();
+            let mut buf_scalar = input.clone();
+            apply_per_channel_gain_simd(&mut buf_simd, channels, &gains);
+            for (idx, val) in buf_scalar.iter_mut().enumerate() {
+                *val *= gains[idx % channels];
+            }
+            for i in 0..len {
+                assert!(
+                    (buf_simd[i] - buf_scalar[i]).abs() < 1e-6,
+                    "per_channel_gain ch={channels} len={len} idx={i}: {} vs {}",
+                    buf_simd[i],
+                    buf_scalar[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gap_003_06_mismatched_slices_never_panic() {
+    use crate::channel_linking::compute_linked_levels;
+    use crate::dc_blocker::DcBlocker;
+    use crate::lookahead::LookaheadBuffer;
+    use rustfft::num_complex::Complex;
+
+    // 1. All 9 SIMD kernels with mismatched lengths must clamp safely without panicking
+    let mut dst_f32 = vec![1.0_f32; 9];
+    let src_f32 = vec![2.0_f32; 5];
+    let win_f32 = vec![0.5_f32; 3];
+    scale_add_simd(&mut dst_f32, &src_f32, 3.0);
+    assert_eq!(&dst_f32[..5], &[7.0; 5]);
+    assert_eq!(&dst_f32[5..], &[1.0; 4]);
+
+    let mut dst_w = vec![9.0_f32; 9];
+    window_mul_simd(&mut dst_w, &src_f32, &win_f32);
+    assert_eq!(&dst_w[..3], &[1.0; 3]);
+    assert_eq!(&dst_w[3..], &[9.0; 6]);
+
+    let mut dst_b = vec![2.0_f32; 9];
+    blend_simd(&mut dst_b, &src_f32, 0.5);
+    assert_eq!(&dst_b[..5], &[2.0; 5]);
+
+    let interleaved = vec![1.0, 2.0, 3.0, 4.0, 5.0]; // odd length = 2 full stereo frames
+    let mut l_short = vec![0.0_f32; 1];
+    let mut r_long = vec![0.0_f32; 4];
+    deinterleave_stereo(&interleaved, &mut l_short, &mut r_long);
+    assert_eq!(l_short[0], 1.0);
+    assert_eq!(r_long[0], 2.0);
+
+    let mut inter_out = vec![0.0_f32; 3]; // only 1 full stereo pair fits
+    interleave_stereo(&[10.0, 20.0], &[30.0, 40.0, 50.0], &mut inter_out);
+    assert_eq!(inter_out[0], 10.0);
+    assert_eq!(inter_out[1], 30.0);
+
+    let c_short = vec![Complex::new(1.0_f32, 0.0); 3];
+    let c_long = vec![Complex::new(2.0_f32, 0.0); 7];
+    let (xx, yy, xy) = compute_covariance_simd(&c_short, &c_long, 0, 10);
+    assert!((xx - 3.0).abs() < 1e-5);
+    assert!((yy - 12.0).abs() < 1e-5);
+    assert!((xy.re - 6.0).abs() < 1e-5);
+    // Inverted range start > end returns zeros
+    assert_eq!(
+        compute_covariance_simd(&c_short, &c_long, 5, 2),
+        (0.0, 0.0, Complex::new(0.0, 0.0))
+    );
+
+    let mut c_dst = vec![Complex::new(1.0_f32, 0.0); 7];
+    complex_mul_add_simd(&mut c_dst, &c_short, &c_long);
+    assert_eq!(c_dst[0], Complex::new(3.0, 0.0));
+    assert_eq!(c_dst[6], Complex::new(1.0, 0.0));
+
+    complex_mul_simd(&mut c_dst, &c_short, &c_long);
+    assert_eq!(c_dst[0], Complex::new(2.0, 0.0));
+
+    complex_mul_inplace_simd(&mut c_dst, &c_short);
+    assert_eq!(c_dst[0], Complex::new(2.0, 0.0));
+
+    // 2. channel_linking, LookaheadBuffer, DcBlocker mismatched slices
+    let mut linked_out = vec![0.0_f32; 2];
+    compute_linked_levels(&[-10.0, -20.0, -30.0, -40.0], 0.0, &mut linked_out);
+    assert_eq!(linked_out, vec![-10.0, -20.0]);
+    compute_linked_levels(&[-10.0], 0.5, &mut linked_out);
+
+    let mut la = LookaheadBuffer::new(4, 2);
+    let mut short_out = [0.0_f32; 1];
+    la.process_frame(&[1.0], &mut short_out);
+    la.process_frame(&[1.0, 2.0, 3.0], &mut short_out);
+
+    let mut dc = DcBlocker::new_default(2, 48_000.0);
+    let mut short_buf = vec![1.0_f32; 5]; // only 2 complete stereo frames, caller asks for 10
+    dc.process_block_interleaved(&mut short_buf, 2, 10);
+    dc.process_block_interleaved(&mut short_buf, 4, 10); // more channels than blocker
+    dc.process_block_interleaved(&mut short_buf, 0, 10); // zero channels
 }

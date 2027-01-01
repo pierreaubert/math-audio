@@ -44,6 +44,8 @@ def is_test_path(path: str) -> bool:
         or name.endswith("_test.rs")
         or name.endswith("_tests.rs")
         or "/test_" in p
+        or ("/scenarios/" in f"/{p}" and p.endswith(".scn"))
+        or ("/suites/" in f"/{p}" and p.endswith(".toml"))
     )
 
 

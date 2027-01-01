@@ -741,3 +741,238 @@ fn diode_extreme_germanium_and_harmonics_small_ad2_stay_accurate() {
     harm.process_interleaved(&mut h_buf, 2).unwrap();
     assert_all_finite(&h_buf, "harmonics adaa2 small transition");
 }
+
+// ============================================================================
+// T001: Non-finite sample recovery & infinite/negative component bounds
+//       (GAP-ANA-01, GAP-ANA-02)
+// ============================================================================
+
+#[test]
+fn dk_circuit_recovers_from_non_finite_samples_closures_and_infinite_params() {
+    use math_audio_analog::dk::DkCircuit;
+
+    let i_sat = 2.52e-9_f64;
+    let eta_vt = 1.752 * 0.02585_f64;
+    let diode_law = |v: &[f64; 1]| {
+        let arg = (v[0] / eta_vt).clamp(-40.0, 40.0);
+        (
+            [2.0 * i_sat * arg.sinh()],
+            [[2.0 * i_sat / eta_vt * arg.cosh()]],
+        )
+    };
+
+    // 1. Non-finite sample injection must never permanently poison state.
+    let mut dk = DkCircuit::<1, 1>::rc_shunt_nonlinear(2_200.0, 47e-9, 48_000.0);
+    for _ in 0..8 {
+        let y = dk.process_sample(0.8, diode_law);
+        assert!(y.is_finite());
+    }
+    for &spike in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let y_spike = dk.process_sample(spike, diode_law);
+        assert!(
+            y_spike.is_finite(),
+            "DkCircuit produced non-finite output on {spike}: {y_spike}"
+        );
+        assert!(
+            dk.state().iter().all(|s| s.is_finite()),
+            "DkCircuit state poisoned by {spike}: {:?}",
+            dk.state()
+        );
+        for k in 0..8 {
+            let y_rec = dk.process_sample(0.5, diode_law);
+            assert!(
+                y_rec.is_finite(),
+                "DkCircuit failed to recover at sample {k} after {spike}: {y_rec}"
+            );
+        }
+    }
+
+    // 2. Nonlinear closure returning NaN must not fake-converge or poison state.
+    let y_nan_law = dk.process_sample(0.5, |_| ([f64::NAN], [[f64::NAN]]));
+    assert!(
+        y_nan_law.is_finite(),
+        "DkCircuit produced non-finite output on NaN closure: {y_nan_law}"
+    );
+    assert!(
+        dk.state().iter().all(|s| s.is_finite()),
+        "DkCircuit state poisoned by NaN closure: {:?}",
+        dk.state()
+    );
+    let y_after = dk.process_sample(0.5, diode_law);
+    assert!(
+        y_after.is_finite(),
+        "DkCircuit did not recover after NaN closure"
+    );
+
+    // 3. Infinite / negative / NaN component parameters in rc_shunt_nonlinear.
+    for &(r, c, fs) in &[
+        (f64::INFINITY, 47e-9, 48_000.0),
+        (2_200.0, f64::INFINITY, 48_000.0),
+        (2_200.0, 47e-9, f64::INFINITY),
+        (f64::NAN, f64::NAN, f64::NAN),
+        (-100.0, -1e-9, -48_000.0),
+        (0.0, 0.0, 0.0),
+    ] {
+        let mut ckt = DkCircuit::<1, 1>::rc_shunt_nonlinear(r, c, fs);
+        assert!(
+            ckt.a[0][0].is_finite()
+                && ckt.b[0].is_finite()
+                && ckt.c[0][0].is_finite()
+                && ckt.d[0][0].is_finite()
+                && ckt.e[0].is_finite()
+                && ckt.k[0][0].is_finite()
+                && ckt.l[0].is_finite()
+                && ckt.m.is_finite()
+                && ckt.n_out[0].is_finite(),
+            "rc_shunt_nonlinear({r}, {c}, {fs}) produced non-finite matrix: {ckt:?}"
+        );
+        let y = ckt.process_sample(0.5, diode_law);
+        assert!(
+            y.is_finite(),
+            "rc_shunt_nonlinear({r}, {c}, {fs}) output={y}"
+        );
+    }
+}
+
+#[test]
+fn wdf_stateful_adaa_oversamplers_and_aligner_recover_from_non_finite_and_bounds() {
+    use math_audio_analog::hermite_lut::DryDelayAligner;
+    use math_audio_analog::oversample::{HalfBand2x, Oversampler4x};
+    use math_audio_analog::stateful_adaa::StatefulAdaaDiodeClipper;
+    use math_audio_analog::wdf::{
+        WdfCapacitor, WdfDiodeClipper, WdfInductor, WdfParallel, WdfPort,
+        WdfResistiveVoltageSource, WdfResistor,
+    };
+
+    // 1. WDF port parameter bounds against +Inf / NaN / negative values.
+    for &bad in &[f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -10.0, 0.0] {
+        let r = WdfResistor::new(bad);
+        assert!(r.port_resistance().is_finite() && r.port_resistance() > 0.0);
+        let mut r2 = WdfResistor::new(1_000.0);
+        r2.set_resistance(bad);
+        assert!(r2.port_resistance().is_finite() && r2.port_resistance() > 0.0);
+
+        let c = WdfCapacitor::new(bad, bad);
+        assert!(c.port_resistance().is_finite() && c.port_resistance() > 0.0);
+        let mut c2 = WdfCapacitor::new(47e-9, 48_000.0);
+        c2.set_capacitance(bad, bad);
+        assert!(c2.port_resistance().is_finite() && c2.port_resistance() > 0.0);
+
+        let l = WdfInductor::new(bad, bad);
+        assert!(l.port_resistance().is_finite() && l.port_resistance() > 0.0);
+        let mut l2 = WdfInductor::new(1e-3, 48_000.0);
+        l2.set_inductance(bad, bad);
+        assert!(l2.port_resistance().is_finite() && l2.port_resistance() > 0.0);
+
+        let mut src = WdfResistiveVoltageSource::new(bad);
+        src.set_voltage(bad);
+        assert!(src.port_resistance().is_finite() && src.port_resistance() > 0.0);
+        assert!(src.reflected().is_finite());
+
+        let par = WdfParallel::new(WdfResistor::new(bad), WdfCapacitor::new(bad, bad));
+        assert!(par.port_resistance().is_finite() && par.port_resistance() > 0.0);
+
+        let mut wdf_bad = WdfDiodeClipper::new(bad, bad, bad, bad, bad);
+        assert!(wdf_bad.process_sample(0.5).is_finite());
+
+        let mut adaa_bad = StatefulAdaaDiodeClipper::new(bad, bad, bad, bad, bad);
+        assert!(adaa_bad.process_sample(0.5).is_finite());
+    }
+
+    // 2. WdfDiodeClipper non-finite sample recovery.
+    let mut wdf = WdfDiodeClipper::new(2_200.0, 47e-9, 2.52e-9, 0.045, 48_000.0);
+    for _ in 0..8 {
+        assert!(wdf.process_sample(0.8).is_finite());
+    }
+    for &spike in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(
+            wdf.process_sample(spike).is_finite(),
+            "WdfDiodeClipper non-finite on {spike}"
+        );
+        for k in 0..8 {
+            assert!(
+                wdf.process_sample(0.5).is_finite(),
+                "WdfDiodeClipper failed recovery at {k} after {spike}"
+            );
+        }
+    }
+
+    // 3. StatefulAdaaDiodeClipper non-finite sample recovery (with and without HF comp).
+    for hf_comp in [false, true] {
+        let mut adaa = StatefulAdaaDiodeClipper::new(2_200.0, 47e-9, 2.52e-9, 0.045, 48_000.0)
+            .with_hf_compensation(hf_comp);
+        for _ in 0..8 {
+            assert!(adaa.process_sample(0.8).is_finite());
+        }
+        for &spike in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                adaa.process_sample(spike).is_finite(),
+                "StatefulAdaaDiodeClipper(hf={hf_comp}) non-finite on {spike}"
+            );
+            for k in 0..8 {
+                assert!(
+                    adaa.process_sample(0.5).is_finite(),
+                    "StatefulAdaaDiodeClipper(hf={hf_comp}) failed recovery at {k} after {spike}"
+                );
+            }
+        }
+    }
+
+    // 4. HalfBand2x and Oversampler4x non-finite input and closure recovery.
+    let mut os2 = HalfBand2x::new();
+    let mut os4 = Oversampler4x::new();
+    for &spike in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let up = os2.upsample(spike);
+        assert!(
+            up[0].is_finite() && up[1].is_finite(),
+            "HalfBand2x::upsample({spike})"
+        );
+        assert!(
+            os2.downsample([spike, 0.5]).is_finite(),
+            "HalfBand2x::downsample({spike})"
+        );
+        assert!(os2.process_sample(spike, |v| v.tanh()).is_finite());
+        assert!(
+            os2.process_sample(0.5, |_| spike).is_finite(),
+            "HalfBand2x closure={spike}"
+        );
+        assert!(os4.process_sample(spike, |v| v.tanh()).is_finite());
+        assert!(
+            os4.process_sample(0.5, |_| spike).is_finite(),
+            "Oversampler4x closure={spike}"
+        );
+        for k in 0..8 {
+            assert!(
+                os2.process_sample(0.5, |v| v.tanh()).is_finite(),
+                "HalfBand2x recovery {k}"
+            );
+            assert!(
+                os4.process_sample(0.5, |v| v.tanh()).is_finite(),
+                "Oversampler4x recovery {k}"
+            );
+        }
+    }
+
+    // 5. DryDelayAligner non-finite input recovery (especially HalfSample recursive allpass).
+    for mut aligner in [
+        DryDelayAligner::none(),
+        DryDelayAligner::half_sample(),
+        DryDelayAligner::one_sample(),
+    ] {
+        for _ in 0..4 {
+            assert!(aligner.process(0.5).is_finite());
+        }
+        for &spike in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                aligner.process(spike).is_finite(),
+                "DryDelayAligner({aligner:?}) non-finite on {spike}"
+            );
+            for k in 0..8 {
+                assert!(
+                    aligner.process(0.5).is_finite(),
+                    "DryDelayAligner({aligner:?}) failed recovery at {k} after {spike}"
+                );
+            }
+        }
+    }
+}

@@ -154,8 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let param = &mut params[0];
         let mut view = param
             .view_mut()
-            .into_shape_with_order((N_SECTIONS, 2, OUT_CH, IN_CH))
-            .expect("biquad param shape");
+            .into_shape_with_order((N_SECTIONS, 2, OUT_CH, IN_CH))?;
         for section in 0..N_SECTIONS {
             for out in 0..OUT_CH {
                 for inp in 0..IN_CH {

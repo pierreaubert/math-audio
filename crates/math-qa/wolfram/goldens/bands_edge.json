@@ -1,1 +1,1 @@
-{"schema_version":1,"case":"math-qa.bands-edge.v1","sample_rate_hz":4.8e4,"center_hz":2.5e2,"peak":7.587506426292344e-3,"total_energy":4.821273477128567e-3,"edge_energy_ratio":0.505970440594392}
+{"case":"math-qa.bands-edge.v1","center_hz":250.0,"edge_energy_ratio":0.505970440594392,"peak":0.007587506426292344,"sample_rate_hz":48000.0,"schema_version":1,"total_energy":0.004821273477128567}

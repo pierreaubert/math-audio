@@ -29,8 +29,11 @@
 /// applied to the complex spectrum to extract tonal or transient components.
 pub struct TonalTransientSeparator {
     num_bins: usize,
-    /// Ring buffer of spectral magnitude frames for time-median
-    time_history: Vec<Vec<f32>>,
+    /// Flat bin-major ring buffer `[bin * time_kernel_size + slot]` of sanitized
+    /// non-negative magnitude frames for cache-local time-median selection.
+    time_history: Vec<f32>,
+    /// Single-pass sanitized copy of the current input frame for frequency-median selection.
+    sanitized_frame: Vec<f32>,
     time_kernel_size: usize,
     time_write_pos: usize,
     time_filled: usize,
@@ -38,7 +41,7 @@ pub struct TonalTransientSeparator {
     freq_kernel_size: usize,
     /// Scratch buffer for median computation (avoid per-frame allocation)
     median_scratch: Vec<f32>,
-    /// Wiener mask exponent (default 2.0)
+    /// Wiener mask exponent (default 2.0, clamped to `[0.1, 64.0]`)
     mask_power: f32,
 }
 
@@ -63,7 +66,8 @@ impl TonalTransientSeparator {
 
         Self {
             num_bins,
-            time_history: vec![vec![0.0; num_bins]; time_kernel],
+            time_history: vec![0.0; num_bins.saturating_mul(time_kernel)],
+            sanitized_frame: vec![0.0; num_bins],
             time_kernel_size: time_kernel,
             time_write_pos: 0,
             time_filled: 0,
@@ -73,10 +77,14 @@ impl TonalTransientSeparator {
         }
     }
 
-    /// Set the Wiener mask exponent (default 2.0).
+    /// Set the Wiener mask exponent (default 2.0), clamped to finite `[0.1, 64.0]`.
     /// Higher values produce harder (more binary) masks.
     pub fn set_mask_power(&mut self, power: f32) {
-        self.mask_power = power.max(0.1);
+        self.mask_power = if power.is_nan() {
+            0.1
+        } else {
+            power.clamp(0.1, 64.0)
+        };
     }
 
     /// Process one STFT frame's magnitude spectrum.
@@ -98,24 +106,38 @@ impl TonalTransientSeparator {
         assert_eq!(mask_tonal.len(), self.num_bins);
         assert_eq!(mask_transient.len(), self.num_bins);
 
-        // Store sanitized non-negative finite frame in ring buffer
-        for (slot, &m) in self.time_history[self.time_write_pos]
-            .iter_mut()
-            .zip(magnitudes.iter())
+        // Single-pass frame sanitization into both sanitized_frame and bin-major history.
+        let k_time = self.time_kernel_size;
+        let write_slot = self.time_write_pos;
+        for ((&m, san), hist_bin) in magnitudes
+            .iter()
+            .zip(self.sanitized_frame.iter_mut())
+            .zip(self.time_history.chunks_exact_mut(k_time))
         {
-            *slot = if m.is_finite() { m.max(0.0) } else { 0.0 };
+            let val = if m.is_finite() { m.max(0.0) } else { 0.0 };
+            *san = val;
+            if let Some(slot) = hist_bin.get_mut(write_slot) {
+                *slot = val;
+            }
         }
-        self.time_write_pos = (self.time_write_pos + 1) % self.time_kernel_size;
-        self.time_filled = self.time_filled.min(self.time_kernel_size - 1) + 1;
+        self.time_write_pos += 1;
+        if self.time_write_pos == k_time {
+            self.time_write_pos = 0;
+        }
+        self.time_filled = self.time_filled.min(k_time - 1) + 1;
 
         let p = self.mask_power;
 
-        for bin in 0..self.num_bins {
+        for (bin, (mt, mr)) in mask_tonal
+            .iter_mut()
+            .zip(mask_transient.iter_mut())
+            .enumerate()
+        {
             // --- Time-median at this bin (tonal estimate) ---
             let tonal_est = self.compute_time_median(bin);
 
             // --- Frequency-median at this bin (transient estimate) ---
-            let transient_est = self.compute_freq_median(magnitudes, bin);
+            let transient_est = self.compute_freq_median(bin);
 
             // --- Scale-invariant Wiener soft masks ---
             // Normalize by max(T, P) before exponentiating so neither large
@@ -131,54 +153,59 @@ impl TonalTransientSeparator {
                     (t_norm.powf(p), r_norm.powf(p))
                 };
                 let denom = tonal_pow + trans_pow;
-                mask_tonal[bin] = tonal_pow / denom;
-                mask_transient[bin] = trans_pow / denom;
+                *mt = tonal_pow / denom;
+                *mr = trans_pow / denom;
             } else {
                 // Both are near zero — default to pass-through
-                mask_tonal[bin] = 0.5;
-                mask_transient[bin] = 0.5;
+                *mt = 0.5;
+                *mr = 0.5;
             }
         }
     }
 
     /// Compute median across time frames for a specific bin.
+    ///
+    /// Because the median is order-invariant and slots fill `0..time_filled`
+    /// contiguously before wrapping, `&self.time_history[base..base + n]`
+    /// always holds the exact multiset of active history values for `bin`.
+    #[inline]
     fn compute_time_median(&mut self, bin: usize) -> f32 {
         let n = self.time_filled;
-        let scratch = &mut self.median_scratch[..n];
-
-        // Collect values from ring buffer
-        for (i, slot) in scratch.iter_mut().enumerate() {
-            let frame_idx = if self.time_write_pos >= n {
-                self.time_write_pos - n + i
-            } else {
-                (self.time_kernel_size + self.time_write_pos - n + i) % self.time_kernel_size
-            };
-            *slot = self.time_history[frame_idx][bin];
+        let base = bin * self.time_kernel_size;
+        if let (Some(scratch), Some(src)) = (
+            self.median_scratch.get_mut(..n),
+            self.time_history.get(base..base + n),
+        ) {
+            scratch.copy_from_slice(src);
+            fast_median(scratch)
+        } else {
+            0.0
         }
-
-        fast_median(scratch)
     }
 
-    /// Compute median across frequency bins for the current frame.
-    fn compute_freq_median(&mut self, magnitudes: &[f32], center_bin: usize) -> f32 {
+    /// Compute median across frequency bins for the current (already-sanitized) frame.
+    #[inline]
+    fn compute_freq_median(&mut self, center_bin: usize) -> f32 {
         let half = self.freq_kernel_size / 2;
         let start = center_bin.saturating_sub(half);
         let end = (center_bin + half + 1).min(self.num_bins);
         let n = end - start;
 
-        let scratch = &mut self.median_scratch[..n];
-        for (slot, &m) in scratch.iter_mut().zip(&magnitudes[start..end]) {
-            *slot = if m.is_finite() { m.max(0.0) } else { 0.0 };
+        if let (Some(scratch), Some(src)) = (
+            self.median_scratch.get_mut(..n),
+            self.sanitized_frame.get(start..end),
+        ) {
+            scratch.copy_from_slice(src);
+            fast_median(scratch)
+        } else {
+            0.0
         }
-
-        fast_median(scratch)
     }
 
     /// Reset all state.
     pub fn reset(&mut self) {
-        for frame in &mut self.time_history {
-            frame.fill(0.0);
-        }
+        self.time_history.fill(0.0);
+        self.sanitized_frame.fill(0.0);
         self.time_write_pos = 0;
         self.time_filled = 0;
     }

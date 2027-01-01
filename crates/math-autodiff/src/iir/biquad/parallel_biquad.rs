@@ -3,15 +3,16 @@ use super::misc::{hash_state, n_params_for};
 use super::parallel::{parallel_biquad_param_grad_view_mut, parallel_biquad_param_view};
 use super::types::ParallelBiquadCoeffCache;
 use crate::error::AutodiffError;
-use crate::iir::response::BasisCache;
 use crate::iir::response::{
-    SosFrequencyBasis, sos_coefficient_vjp_with_basis, sos_frequency_response_parallel,
+    BasisCache, SosFrequencyBasis, SosVjpScratch, complex_div, sos_coefficient_vjp_with_basis_into,
 };
-use crate::module::{DiffModule, fconst, to_f64, validate_spectral_gradient_shape};
+use crate::module::{DiffModule, ensure_buffer, fconst, to_f64, validate_spectral_gradient_shape};
 use crate::tensor::DiffTensor;
+use crate::transfer::{TransferModule, ZContour};
 use math_audio_iir_fir::BiquadFilterType;
-use ndarray::{Array3, Array4, ArrayD, Axis, IxDyn};
+use ndarray::{Array2, Array3, Array4, ArrayD, Axis, IxDyn};
 use num_complex::Complex;
+use std::cell::RefCell;
 
 /// Differentiable RBJ/matched biquad with a diagonal (per-channel) frequency response.
 #[derive(Debug, Clone)]
@@ -32,10 +33,12 @@ pub struct ParallelBiquad<T = f64> {
     pub alias_decay_db: T,
     pub(super) coeff_cache: Option<ParallelBiquadCoeffCache>,
     pub(super) param_hash: u64,
+    pub(super) forward_h: RefCell<Array2<Complex<f64>>>,
     pub(super) work_h: Array3<Complex<f64>>,
     pub(super) work_b_response: Array4<Complex<f64>>,
     pub(super) work_a_response: Array4<Complex<f64>>,
     pub(super) work_dl_dh: Array3<Complex<f64>>,
+    pub(super) vjp_scratch: SosVjpScratch<f64>,
 }
 
 impl<T: BasisCache> ParallelBiquad<T> {
@@ -113,10 +116,12 @@ impl<T: BasisCache> ParallelBiquad<T> {
             alias_decay_db,
             coeff_cache: None,
             param_hash: 0,
+            forward_h: RefCell::new(Array2::zeros((0, 0))),
             work_h: Array3::zeros((0, 0, 0)),
             work_b_response: Array4::zeros((0, 0, 0, 0)),
             work_a_response: Array4::zeros((0, 0, 0, 0)),
             work_dl_dh: Array3::zeros((0, 0, 0)),
+            vjp_scratch: SosVjpScratch::new(),
         })
     }
 
@@ -145,6 +150,11 @@ impl<T: BasisCache> ParallelBiquad<T> {
                 "{context}: alias_decay_db must be finite"
             )));
         }
+        if !self.param.iter().all(|v| v.is_finite()) {
+            return Err(AutodiffError::Message(format!(
+                "{context}: parameter tensor must contain only finite values"
+            )));
+        }
         Ok(())
     }
 
@@ -154,9 +164,7 @@ impl<T: BasisCache> ParallelBiquad<T> {
         [1.0, gamma, gamma * gamma]
     }
 
-    pub(super) fn ensure_coeffs_cached(
-        &mut self,
-    ) -> Result<&ParallelBiquadCoeffCache, AutodiffError> {
+    pub(super) fn ensure_coeffs_cached(&mut self) -> Result<(), AutodiffError> {
         let hash = hash_state(self.fs, self.filter_type, &self.param);
         if self.coeff_cache.is_none() || self.param_hash != hash {
             let (b, a, db_dparam, da_dparam) = self.build_coeffs_and_grads()?;
@@ -180,16 +188,33 @@ impl<T: BasisCache> ParallelBiquad<T> {
                 da_dparam,
             });
         }
-        Ok(self.coeff_cache.as_ref().expect("cache just populated"))
+        Ok(())
     }
 
-    /// Map raw parameters to normalized `(b, a)` coefficients in `f64`.
-    fn build_coeffs(&self) -> Result<(Array3<Complex<f64>>, Array3<Complex<f64>>), AutodiffError> {
+    fn eval_transfer_f64_into(
+        &self,
+        nfft: usize,
+        gamma: &[f64; 3],
+        h_acc: &mut Array2<Complex<f64>>,
+    ) -> Result<(usize, usize), AutodiffError> {
         let expected_params = n_params_for(self.filter_type);
         let param = parallel_biquad_param_view(&self.param, self.n_sections, expected_params)?;
         let (n_sections, n_params, n_channels) = param.dim();
-        let mut b = Array3::zeros((n_sections, 3, n_channels));
-        let mut a = Array3::zeros((n_sections, 3, n_channels));
+        let n_bins = nfft / 2 + 1;
+        let basis = SosFrequencyBasis::<f64>::new(nfft, gamma);
+        if h_acc.dim() == (n_bins, n_channels) {
+            h_acc.fill(Complex::new(1.0_f64, 0.0_f64));
+        } else {
+            *h_acc = Array2::from_elem((n_bins, n_channels), Complex::new(1.0_f64, 0.0_f64));
+        }
+        let basis_slice = basis.response.as_slice().ok_or_else(|| {
+            AutodiffError::Message("ParallelBiquad: SOS basis not contiguous".to_string())
+        })?;
+        let h_slice = h_acc.as_slice_mut().ok_or_else(|| {
+            AutodiffError::Message(
+                "ParallelBiquad: transfer accumulator not contiguous".to_string(),
+            )
+        })?;
         let fs_f64 = to_f64(self.fs);
 
         for section in 0..n_sections {
@@ -198,14 +223,23 @@ impl<T: BasisCache> ParallelBiquad<T> {
                 for p in 0..n_params {
                     raw[p] = to_f64(param[[section, p, ch]]);
                 }
-                let (b_sec, a_sec) = eval_section_coeffs_f64(self.filter_type, fs_f64, &raw);
-                for tap in 0..3 {
-                    b[[section, tap, ch]] = Complex::new(b_sec[tap], 0.0);
-                    a[[section, tap, ch]] = Complex::new(a_sec[tap], 0.0);
+                let (b, a) = eval_section_coeffs_f64(self.filter_type, fs_f64, &raw);
+                for bin in 0..n_bins {
+                    let z1 = basis_slice[n_bins + bin];
+                    let z2 = basis_slice[2 * n_bins + bin];
+                    let numerator = Complex::new(
+                        b[0] + b[1] * z1.re + b[2] * z2.re,
+                        b[1] * z1.im + b[2] * z2.im,
+                    );
+                    let denominator = Complex::new(
+                        a[0] + a[1] * z1.re + a[2] * z2.re,
+                        a[1] * z1.im + a[2] * z2.im,
+                    );
+                    h_slice[bin * n_channels + ch] *= complex_div(numerator, denominator);
                 }
             }
         }
-        Ok((b, a))
+        Ok((n_bins, n_channels))
     }
 
     /// Map raw parameters to normalized coefficients and parameter gradients in `f64`.
@@ -254,6 +288,16 @@ impl<T: BasisCache> ParallelBiquad<T> {
 
 impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
     fn forward(&self, input: &DiffTensor<T>) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut out = DiffTensor::zeros(IxDyn(&[0]));
+        self.forward_into(input, &mut out)?;
+        Ok(out)
+    }
+
+    fn forward_into(
+        &self,
+        input: &DiffTensor<T>,
+        out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         self.validate_scalars("ParallelBiquad::forward")?;
         let input_shape = input.data.shape();
         if input_shape.len() < 3 {
@@ -281,10 +325,13 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
             )));
         }
 
-        let (b, a) = self.build_coeffs()?;
-        let h = sos_frequency_response_parallel(&b, &a, self.nfft, Some(&self.gamma_f64()))?;
+        let gamma = self.gamma_f64();
+        let mut h = self.forward_h.borrow_mut();
+        self.eval_transfer_f64_into(self.nfft, &gamma, &mut h)?;
 
-        let mut output = ArrayD::zeros(IxDyn(input_shape));
+        ensure_buffer(out, input_shape);
+        let output = &mut out.data;
+
         if input_shape.len() == 3
             && let Some(h_data) = h.as_slice()
             && let Some(input_data) = input.data.as_slice()
@@ -297,12 +344,12 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
                     let h_val = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
                     for batch_index in 0..batch {
                         let frame = batch_index * n_bins + bin;
-                        output_data[frame * n_channels + ch] +=
+                        output_data[frame * n_channels + ch] =
                             input_data[frame * n_channels + ch] * h_val;
                     }
                 }
             }
-            return Ok(DiffTensor::from_array(output));
+            return Ok(());
         }
         for ch in 0..n_channels {
             for bin in 0..n_bins {
@@ -313,21 +360,86 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
                 let mut output_axis2 = output.index_axis_mut(Axis(2), ch);
                 let mut output_bin = output_axis2.index_axis_mut(Axis(1), bin);
                 for (destination, &source) in output_bin.iter_mut().zip(input_bin.iter()) {
-                    *destination += source * h_val;
+                    *destination = source * h_val;
                 }
             }
         }
 
-        Ok(DiffTensor::from_array(output))
+        Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn backward(
         &mut self,
         input: &DiffTensor<T>,
         output: &DiffTensor<T>,
         grad_output: &DiffTensor<T>,
     ) -> Result<DiffTensor<T>, AutodiffError> {
+        let mut grad_input = DiffTensor::zeros(IxDyn(&[0]));
+        self.backward_into(input, output, grad_output, &mut grad_input)?;
+        Ok(grad_input)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_into(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+        grad_input_out: &mut DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
+        self.backward_params_only(input, output, grad_output)?;
+
+        let input_shape = input.data.shape();
+        let grad_shape = grad_output.data.shape();
+        let n_bins = input_shape[1];
+        let n_channels = input_shape[2];
+
+        ensure_buffer(grad_input_out, input_shape);
+        let grad_input = &mut grad_input_out.data;
+
+        if input_shape.len() == 3
+            && grad_shape.len() == 3
+            && let Some(h_data) = self.work_h.as_slice()
+            && let Some(grad_data) = grad_output.data.as_slice()
+            && let Some(grad_input_data) = grad_input.as_slice_mut()
+        {
+            let batch = input_shape[0];
+            for ch in 0..n_channels {
+                for bin in 0..n_bins {
+                    let hc = h_data[bin * n_channels + ch].conj();
+                    let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
+                    for batch_index in 0..batch {
+                        let frame = batch_index * n_bins + bin;
+                        grad_input_data[frame * n_channels + ch] =
+                            grad_data[frame * n_channels + ch] * h_conj;
+                    }
+                }
+            }
+        } else {
+            for ch in 0..n_channels {
+                for bin in 0..n_bins {
+                    let hc = self.work_h[[bin, ch, 0]].conj();
+                    let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
+                    let grad_axis2 = grad_output.data.index_axis(Axis(2), ch);
+                    let grad_bin = grad_axis2.index_axis(Axis(1), bin);
+                    let mut input_axis2 = grad_input.index_axis_mut(Axis(2), ch);
+                    let mut input_bin = input_axis2.index_axis_mut(Axis(1), bin);
+                    for (destination, &gradient) in input_bin.iter_mut().zip(grad_bin.iter()) {
+                        *destination = gradient * h_conj;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn backward_params_only(
+        &mut self,
+        input: &DiffTensor<T>,
+        output: &DiffTensor<T>,
+        grad_output: &DiffTensor<T>,
+    ) -> Result<(), AutodiffError> {
         self.validate_scalars("ParallelBiquad::backward")?;
         let input_shape = input.data.shape();
         let grad_shape = grad_output.data.shape();
@@ -351,12 +463,12 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
             let view = parallel_biquad_param_view(&self.param, self.n_sections, expected_params)?;
             view.dim()
         };
-        let param_shape_vec = self.param.shape().to_vec();
-        if self.param_grad.shape() != param_shape_vec.as_slice() {
+        let expected_param_shape = [n_sections, n_params, n_channels_stored];
+        if self.param_grad.shape() != expected_param_shape {
             return Err(AutodiffError::Message(format!(
                 "ParallelBiquad::backward: param_grad shape {:?} does not match param shape {:?}",
                 self.param_grad.shape(),
-                param_shape_vec
+                expected_param_shape
             )));
         }
         validate_spectral_gradient_shape(
@@ -447,7 +559,7 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
                 }
             }
 
-            let (response_db, response_da) = sos_coefficient_vjp_with_basis(
+            sos_coefficient_vjp_with_basis_into(
                 b,
                 a,
                 &basis,
@@ -455,19 +567,22 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
                 &mut self.work_h,
                 &mut self.work_b_response,
                 &mut self.work_a_response,
+                &mut self.vjp_scratch,
             )?;
 
             {
-                let mut param_grad =
-                    parallel_biquad_param_grad_view_mut(&mut self.param_grad, &param_shape_vec)?;
+                let mut param_grad = parallel_biquad_param_grad_view_mut(
+                    &mut self.param_grad,
+                    &expected_param_shape,
+                )?;
                 for section in 0..n_sections {
                     for ch in 0..n_channels {
                         for param_idx in 0..n_params {
                             let mut accum = 0.0_f64;
                             for tap in 0..3 {
-                                accum += response_db[[section, tap, ch, 0]]
+                                accum += self.vjp_scratch.db[[section, tap, ch, 0]]
                                     * db_dparam[[section, tap, param_idx, ch]]
-                                    + response_da[[section, tap, ch, 0]]
+                                    + self.vjp_scratch.da[[section, tap, ch, 0]]
                                         * da_dparam[[section, tap, param_idx, ch]];
                             }
                             param_grad[[section, param_idx, ch]] += fconst::<T>(accum);
@@ -476,42 +591,7 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
                 }
             }
 
-            let mut grad_input = ArrayD::zeros(IxDyn(input_shape));
-            if input_shape.len() == 3
-                && grad_shape.len() == 3
-                && let Some(h_data) = self.work_h.as_slice()
-                && let Some(grad_data) = grad_output.data.as_slice()
-                && let Some(grad_input_data) = grad_input.as_slice_mut()
-            {
-                let batch = input_shape[0];
-                for ch in 0..n_channels {
-                    for bin in 0..n_bins {
-                        let hc = h_data[bin * n_channels + ch].conj();
-                        let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
-                        for batch_index in 0..batch {
-                            let frame = batch_index * n_bins + bin;
-                            grad_input_data[frame * n_channels + ch] +=
-                                grad_data[frame * n_channels + ch] * h_conj;
-                        }
-                    }
-                }
-            } else {
-                for ch in 0..n_channels {
-                    for bin in 0..n_bins {
-                        let hc = self.work_h[[bin, ch, 0]].conj();
-                        let h_conj = Complex::new(fconst::<T>(hc.re), fconst::<T>(hc.im));
-                        let grad_axis2 = grad_output.data.index_axis(Axis(2), ch);
-                        let grad_bin = grad_axis2.index_axis(Axis(1), bin);
-                        let mut input_axis2 = grad_input.index_axis_mut(Axis(2), ch);
-                        let mut input_bin = input_axis2.index_axis_mut(Axis(1), bin);
-                        for (destination, &gradient) in input_bin.iter_mut().zip(grad_bin.iter()) {
-                            *destination += gradient * h_conj;
-                        }
-                    }
-                }
-            }
-
-            Ok(DiffTensor::from_array(grad_input))
+            Ok(())
         })();
         self.coeff_cache = Some(cache);
         result
@@ -543,5 +623,57 @@ impl<T: BasisCache> DiffModule<T> for ParallelBiquad<T> {
 
     fn zero_grad(&mut self) {
         self.param_grad.fill(T::zero());
+    }
+
+    fn fold_parameters(&self, visitor: &mut dyn FnMut(&ArrayD<T>)) {
+        visitor(&self.param);
+    }
+
+    fn transfer_response_into(&self, out: &mut Array3<Complex<T>>) -> Result<bool, AutodiffError> {
+        self.validate_scalars("ParallelBiquad::transfer_response_into")?;
+        let gamma = self.gamma_f64();
+        let mut h = self.forward_h.borrow_mut();
+        let (n_bins, n_ch) = self.eval_transfer_f64_into(self.nfft, &gamma, &mut h)?;
+        if out.dim() == (n_bins, n_ch, n_ch) {
+            out.fill(Complex::new(T::zero(), T::zero()));
+        } else {
+            *out = Array3::zeros((n_bins, n_ch, n_ch));
+        }
+        for bin in 0..n_bins {
+            for ch in 0..n_ch {
+                let hv = h[[bin, ch]];
+                out[[bin, ch, ch]] = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl<T: BasisCache> TransferModule<T> for ParallelBiquad<T> {
+    fn input_channels(&self) -> usize {
+        self.param.shape().get(2).copied().unwrap_or(0)
+    }
+
+    fn output_channels(&self) -> usize {
+        self.param.shape().get(2).copied().unwrap_or(0)
+    }
+
+    fn transfer_response(
+        &self,
+        contour: &ZContour<T>,
+    ) -> Result<Array3<Complex<T>>, AutodiffError> {
+        self.validate_scalars("ParallelBiquad::transfer_response")?;
+        let g = to_f64(contour.gamma);
+        let gamma = [1.0, g, g * g];
+        let mut h = self.forward_h.borrow_mut();
+        let (n_bins, n_ch) = self.eval_transfer_f64_into(contour.nfft, &gamma, &mut h)?;
+        let mut out = Array3::zeros((n_bins, n_ch, n_ch));
+        for bin in 0..n_bins {
+            for ch in 0..n_ch {
+                let hv = h[[bin, ch]];
+                out[[bin, ch, ch]] = Complex::new(fconst::<T>(hv.re), fconst::<T>(hv.im));
+            }
+        }
+        Ok(out)
     }
 }

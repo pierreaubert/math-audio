@@ -6,6 +6,9 @@ use ndarray::Array1;
 /// Global minimum: f(x) = 0 at x = (1, 1, ..., 1)
 /// Bounds: x_i in [-10.24, 10.24]
 pub fn whitley(x: &Array1<f64>) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
     let n = x.len();
     let mut sum = 0.0;
 

@@ -319,6 +319,8 @@ pub fn analyze_stipa_direct(
         sample_rate_hz,
     ));
     let mut workspace = BandpassWorkspace::new();
+    let mut env_filter = filtfilt::FiltfiltWorkspace::<f64>::new();
+    let mut squared = Vec::with_capacity(trim_end - trim_start);
     let mut modulation_transfer = [[0.0; 2]; 7];
     for (band, &center) in STI_OCTAVE_CENTERS_HZ.iter().enumerate() {
         let modulations = STIPA_MODULATION_FREQUENCIES_HZ[band];
@@ -343,8 +345,8 @@ pub fn analyze_stipa_direct(
         {
             return Err(StipaDirectError::MissingBandEnergy);
         }
-        let envelope = intensity_envelope(trimmed, &lowpass);
-        let Some(received) = band_depths(&envelope, modulations, sample_rate_hz) else {
+        let envelope = intensity_envelope(trimmed, &lowpass, &mut squared, &mut env_filter);
+        let Some(received) = band_depths(envelope, modulations, sample_rate_hz) else {
             return Err(StipaDirectError::MissingBandEnergy);
         };
         modulation_transfer[band] = match &normalized_reference {
@@ -371,8 +373,9 @@ pub fn analyze_stipa_direct(
                 {
                     return Err(StipaDirectError::DegenerateReferenceModulation);
                 }
-                let envelope = intensity_envelope(ref_trimmed, &lowpass);
-                let Some(sent) = band_depths(&envelope, modulations, sample_rate_hz) else {
+                let envelope =
+                    intensity_envelope(ref_trimmed, &lowpass, &mut squared, &mut env_filter);
+                let Some(sent) = band_depths(envelope, modulations, sample_rate_hz) else {
                     return Err(StipaDirectError::DegenerateReferenceModulation);
                 };
                 let mut cell = [0.0; 2];
@@ -454,19 +457,22 @@ fn trim_window(len: usize, trim_s: f64, sample_rate_hz: f64) -> Option<(usize, u
     Some((trim_samples, trim_samples + remaining))
 }
 
-/// Intensity envelope of one trimmed octave band.
+/// Intensity envelope of one trimmed octave band, reusing `squared` and `filter`.
 ///
 /// Squares the band (intensity) and removes carrier ripple with the shared
 /// zero-phase lowpass, leaving the slow modulation plus the band's DC.
-fn intensity_envelope(band: &[f32], lowpass: &[BiquadCoefficients<f64>]) -> Vec<f64> {
-    let squared: Vec<f64> = band
-        .iter()
-        .map(|&sample| {
-            let value = f64::from(sample);
-            value * value
-        })
-        .collect();
-    filtfilt::filtfilt(&squared, lowpass)
+fn intensity_envelope<'a>(
+    band: &[f32],
+    lowpass: &[BiquadCoefficients<f64>],
+    squared: &mut Vec<f64>,
+    filter: &'a mut filtfilt::FiltfiltWorkspace<f64>,
+) -> &'a [f64] {
+    squared.clear();
+    squared.extend(band.iter().map(|&sample| {
+        let value = f64::from(sample);
+        value * value
+    }));
+    filter.process(squared, lowpass)
 }
 
 /// Least-squares `a·cos + b·sin + c` fit at one modulation frequency.
@@ -886,8 +892,11 @@ mod tests {
                             (carrier * am) as f32
                         })
                         .collect();
-                    let envelope = intensity_envelope(&band_signal, &lowpass);
-                    let (a, b, c) = fit_modulation(&envelope, fm, TEST_RATE_HZ);
+                    let mut squared = Vec::with_capacity(band_signal.len());
+                    let mut env_filter = filtfilt::FiltfiltWorkspace::<f64>::new();
+                    let envelope =
+                        intensity_envelope(&band_signal, &lowpass, &mut squared, &mut env_filter);
+                    let (a, b, c) = fit_modulation(envelope, fm, TEST_RATE_HZ);
                     let measured = a.hypot(b) / c;
                     assert!(
                         (measured - expected).abs() < 0.01,

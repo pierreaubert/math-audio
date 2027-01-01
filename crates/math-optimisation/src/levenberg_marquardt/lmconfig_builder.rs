@@ -1,13 +1,16 @@
+use super::error::LMError;
 use super::types::JacobianFn;
 use super::types::LMCallback;
 use super::types::LMCallbackAction;
 use super::types::LMConfig;
 use super::types::LMIntermediate;
+use super::types::LMResult;
 use ndarray::{Array1, Array2};
 
 /// Fluent builder for [`LMConfig`].
 pub struct LMConfigBuilder {
     pub(super) maxiter: usize,
+    pub(super) maxeval: Option<usize>,
     pub(super) tol: f64,
     pub(super) atol: f64,
     pub(super) lambda_init: f64,
@@ -24,6 +27,7 @@ impl LMConfigBuilder {
     pub fn new() -> Self {
         Self {
             maxiter: 100,
+            maxeval: None,
             tol: 1e-10,
             atol: 1e-14,
             lambda_init: 1.0,
@@ -45,6 +49,13 @@ impl LMConfigBuilder {
     /// Maximum number of iterations.
     pub fn maxiter(mut self, n: usize) -> Self {
         self.maxiter = n;
+        self
+    }
+
+    /// Maximum number of residual function evaluations (including finite-difference
+    /// Jacobian probes and trial steps).
+    pub fn maxeval(mut self, n: usize) -> Self {
+        self.maxeval = Some(n);
         self
     }
 
@@ -102,16 +113,59 @@ impl LMConfigBuilder {
         self
     }
 
-    /// Build the config. Panics if `x0` was not set.
-    pub fn build(self) -> LMConfig {
-        LMConfig {
+    /// Fallibly build the config, returning [`LMError::InvalidConfig`] when `x0`
+    /// was not provided or when configuration scalars are invalid.
+    pub fn try_build(self) -> LMResult<LMConfig> {
+        let Some(x0) = self.x0 else {
+            return Err(LMError::InvalidConfig(
+                "LMConfigBuilder: x0 is required".into(),
+            ));
+        };
+        if x0.is_empty() {
+            return Err(LMError::InvalidConfig(
+                "LMConfigBuilder: x0 must be non-empty".into(),
+            ));
+        }
+        if x0.iter().any(|v| !v.is_finite()) {
+            return Err(LMError::InvalidConfig(
+                "LMConfigBuilder: x0 must contain only finite values".into(),
+            ));
+        }
+        if self.maxeval == Some(0) {
+            return Err(LMError::InvalidConfig(
+                "LMConfigBuilder: maxeval must be greater than zero".into(),
+            ));
+        }
+        Ok(LMConfig {
             maxiter: self.maxiter,
+            maxeval: self.maxeval,
             tol: self.tol,
             atol: self.atol,
             lambda_init: self.lambda_init,
             jacobian_epsilon: self.jacobian_epsilon,
             jacobian: self.jacobian,
-            x0: self.x0.expect("LMConfigBuilder: x0 is required"),
+            x0,
+            weights: self.weights,
+            disp: self.disp,
+            callback: self.callback,
+        })
+    }
+
+    /// Build the config.
+    ///
+    /// Prefer [`Self::try_build`] for upfront validation. If `x0` was omitted,
+    /// `x0` defaults to an empty vector which [`super::levenberg_marquardt`]
+    /// rejects with [`LMError::DimensionMismatch`] rather than panicking.
+    pub fn build(self) -> LMConfig {
+        LMConfig {
+            maxiter: self.maxiter,
+            maxeval: self.maxeval,
+            tol: self.tol,
+            atol: self.atol,
+            lambda_init: self.lambda_init,
+            jacobian_epsilon: self.jacobian_epsilon,
+            jacobian: self.jacobian,
+            x0: self.x0.unwrap_or_else(|| Array1::zeros(0)),
             weights: self.weights,
             disp: self.disp,
             callback: self.callback,

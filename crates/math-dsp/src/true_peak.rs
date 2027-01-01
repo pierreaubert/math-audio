@@ -15,16 +15,27 @@ use crate::ebur128::{TRUE_PEAK_FIR_LEN, TRUE_PEAK_FIR_PHASES};
 /// through [`Self::peak_linear`]. Call [`Self::finish`] for a finite record's tail.
 #[derive(Debug, Clone)]
 pub struct TruePeakDetector {
-    history: [f64; TRUE_PEAK_FIR_LEN],
+    /// Doubled circular history (`2 * TRUE_PEAK_FIR_LEN`) so each polyphase dot
+    /// product reads a contiguous 12-element slice with zero modulo divisions.
+    history: [f64; TRUE_PEAK_FIR_LEN * 2],
     position: usize,
     peak: f32,
+}
+
+#[inline]
+fn linear_to_db_floor(linear: f32) -> f32 {
+    if !linear.is_finite() || linear <= 1e-6 {
+        -120.0
+    } else {
+        (20.0 * linear.log10()).max(-120.0)
+    }
 }
 
 impl TruePeakDetector {
     /// Create a zero-initialized detector.
     pub fn new() -> Self {
         Self {
-            history: [0.0; TRUE_PEAK_FIR_LEN],
+            history: [0.0; TRUE_PEAK_FIR_LEN * 2],
             position: 0,
             peak: 0.0,
         }
@@ -36,23 +47,29 @@ impl TruePeakDetector {
     #[inline]
     pub fn process(&mut self, sample: f32) -> f32 {
         let linear = self.process_linear(sample);
-        if linear < 1e-12 {
-            -120.0
-        } else {
-            20.0 * linear.log10()
-        }
+        linear_to_db_floor(linear)
     }
 
     /// Process one sample and return the current reconstructed interval's peak.
+    ///
+    /// Non-finite inputs (`NaN`, `±Inf`) are sanitized to `0.0` before updating
+    /// filter history so they cannot poison subsequent samples or latch `peak`.
     #[inline]
     pub fn process_linear(&mut self, sample: f32) -> f32 {
-        self.history[self.position] = f64::from(sample);
-        self.position = (self.position + 1) % TRUE_PEAK_FIR_LEN;
+        let sample = if sample.is_finite() { sample } else { 0.0 };
+        let x = f64::from(sample);
+        self.history[self.position] = x;
+        self.history[self.position + TRUE_PEAK_FIR_LEN] = x;
+        self.position += 1;
+        if self.position == TRUE_PEAK_FIR_LEN {
+            self.position = 0;
+        }
+        let window = &self.history[self.position..self.position + TRUE_PEAK_FIR_LEN];
         let mut maximum = sample.abs();
         for phase in &TRUE_PEAK_FIR_PHASES {
             let mut sum = 0.0_f64;
-            for (tap, &coefficient) in phase.iter().enumerate() {
-                sum += coefficient * self.history[(self.position + tap) % TRUE_PEAK_FIR_LEN];
+            for (&coefficient, &hist) in phase.iter().zip(window.iter()) {
+                sum += coefficient * hist;
             }
             maximum = maximum.max(sum.abs() as f32);
         }
@@ -72,13 +89,9 @@ impl TruePeakDetector {
         self.position = 0;
     }
 
-    /// Return the running peak in dB, with a -120 dB display floor.
+    /// Return the running peak in dB, with a continuous -120 dB display floor.
     pub fn peak_db(&self) -> f32 {
-        if self.peak < 1e-12 {
-            -120.0
-        } else {
-            20.0 * self.peak.log10()
-        }
+        linear_to_db_floor(self.peak)
     }
 
     /// Return the running peak as linear amplitude.
@@ -172,6 +185,6 @@ mod tests {
         tp.process(1.0);
         tp.reset();
         assert_eq!(tp.peak_linear(), 0.0);
-        assert_eq!(tp.history, [0.0; TRUE_PEAK_FIR_LEN]);
+        assert_eq!(tp.history, [0.0; TRUE_PEAK_FIR_LEN * 2]);
     }
 }

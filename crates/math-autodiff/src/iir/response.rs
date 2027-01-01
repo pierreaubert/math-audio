@@ -134,18 +134,22 @@ impl<T: BasisCache> SosFrequencyBasis<T> {
     }
 }
 
-fn sos_frequency_response_impl<S, T: BasisCache>(
+pub(crate) fn sos_frequency_response_into<S, T: BasisCache>(
     b: &ArrayBase<S, Ix4>,
     a: &ArrayBase<S, Ix4>,
     basis: &SosFrequencyBasis<T>,
-) -> Array3<Complex<T>>
-where
+    h: &mut Array3<Complex<T>>,
+) where
     S: Data<Elem = Complex<T>>,
 {
     let (n_sections, _, n_out, n_in) = b.dim();
     let n_bins = basis.n_bins();
     let tap_response = &basis.response;
-    let mut h = Array3::from_elem((n_bins, n_out, n_in), Complex::from(T::one()));
+    if h.dim() == (n_bins, n_out, n_in) {
+        h.fill(Complex::from(T::one()));
+    } else {
+        *h = Array3::from_elem((n_bins, n_out, n_in), Complex::from(T::one()));
+    }
 
     // Process bins in small chunks so that the per-bin H values can live in
     // registers across all SOS sections, and the per-bin basis values are
@@ -213,7 +217,20 @@ where
             }
         }
     }
+}
 
+fn sos_frequency_response_impl<S, T: BasisCache>(
+    b: &ArrayBase<S, Ix4>,
+    a: &ArrayBase<S, Ix4>,
+    basis: &SosFrequencyBasis<T>,
+) -> Array3<Complex<T>>
+where
+    S: Data<Elem = Complex<T>>,
+{
+    let (_, _, n_out, n_in) = b.dim();
+    let n_bins = basis.n_bins();
+    let mut h = Array3::from_elem((n_bins, n_out, n_in), Complex::from(T::one()));
+    sos_frequency_response_into(b, a, basis, &mut h);
     h
 }
 
@@ -257,9 +274,41 @@ pub(crate) fn sos_response_with_basis<T: BasisCache>(
 #[allow(clippy::too_many_lines)]
 // Stride names follow ndarray's axis ordering (section/bin/out/in); the
 // `bin` and `in` labels are single-character apart, which triggers
-// `similar_names`, but renaming them would obscure the axis they index.
-#[allow(clippy::similar_names)]
-pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
+/// Reusable scratch workspace for [`sos_coefficient_vjp_with_basis_into`],
+/// eliminating all per-call heap allocations in steady state.
+#[derive(Debug, Clone)]
+pub(crate) struct SosVjpScratch<T> {
+    pub(crate) db: Array4<T>,
+    pub(crate) da: Array4<T>,
+    pub(crate) pair_needs_safe_vjp: Vec<bool>,
+    pub(crate) pair_nonzero_b_count: Vec<usize>,
+    pub(crate) prefix: Vec<Complex<T>>,
+}
+
+impl<T: Scalar> Default for SosVjpScratch<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Scalar> SosVjpScratch<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            db: Array4::zeros((0, 0, 0, 0)),
+            da: Array4::zeros((0, 0, 0, 0)),
+            pair_needs_safe_vjp: Vec::new(),
+            pair_nonzero_b_count: Vec::new(),
+            prefix: Vec::new(),
+        }
+    }
+}
+
+#[allow(
+    clippy::similar_names,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+pub(crate) fn sos_coefficient_vjp_with_basis_into<T: BasisCache>(
     b: &Array4<Complex<T>>,
     a: &Array4<Complex<T>>,
     basis: &SosFrequencyBasis<T>,
@@ -267,7 +316,8 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     h: &mut Array3<Complex<T>>,
     b_response: &mut Array4<Complex<T>>,
     a_response: &mut Array4<Complex<T>>,
-) -> Result<(Array4<T>, Array4<T>), AutodiffError> {
+    scratch: &mut SosVjpScratch<T>,
+) -> Result<(), AutodiffError> {
     if b.dim() != a.dim() {
         return Err(AutodiffError::Message(format!(
             "sos_coefficient_vjp: b and a must have the same shape, got {:?} and {:?}",
@@ -303,13 +353,21 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     }
 
     h.fill(Complex::from(T::one()));
-    let mut pair_needs_safe_vjp = vec![false; n_out * n_in];
-    let mut pair_nonzero_b_count = vec![0usize; n_out * n_in];
+    let n_pairs = n_out * n_in;
+    if scratch.pair_needs_safe_vjp.len() == n_pairs {
+        scratch.pair_needs_safe_vjp.fill(false);
+    } else {
+        scratch.pair_needs_safe_vjp.resize(n_pairs, false);
+    }
+    if scratch.pair_nonzero_b_count.len() == n_pairs {
+        scratch.pair_nonzero_b_count.fill(0);
+    } else {
+        scratch.pair_nonzero_b_count.resize(n_pairs, 0);
+    }
+    let pair_needs_safe_vjp = &mut scratch.pair_needs_safe_vjp;
+    let pair_nonzero_b_count = &mut scratch.pair_nonzero_b_count;
     let tiny_b_floor = T::min_positive_value().sqrt();
 
-    // Precompute raw pointers and strides for all arrays used in both passes.
-    // `b` and `a` share the shape `(K, 3, N_out, N_in)`; `b_response` and
-    // `a_response` share the shape `(K, M, N_out, N_in)`.
     let b_ptr = b.as_ptr();
     let a_ptr = a.as_ptr();
     let b_resp_ptr = b_response.as_mut_ptr();
@@ -350,9 +408,6 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
     let dl_out_stride = dl_strides[1].cast_unsigned();
     let dl_in_stride = dl_strides[2].cast_unsigned();
 
-    // First pass: compute B_k and A_k together and accumulate H = prod_k B_k/A_k.
-    // Process bins in chunks so the per-bin H values stay in registers across
-    // all SOS sections, and each bin's basis values are loaded only once.
     let n_chunked = n_bins / SOS_BIN_CHUNK * SOS_BIN_CHUNK;
     for bin_start in (0..n_chunked).step_by(SOS_BIN_CHUNK) {
         let mut basis0_chunk = [Complex::from(T::zero()); SOS_BIN_CHUNK];
@@ -369,8 +424,6 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
         }
         for out_ch in 0..n_out {
             for in_ch in 0..n_in {
-                // Accumulate H per section so unnormalized large/small
-                // section coefficients do not overflow or underflow num/den.
                 let mut h_chunk = [Complex::from(T::one()); SOS_BIN_CHUNK];
                 let h_base = out_ch * h_out_stride + in_ch * h_in_stride;
                 let pair_idx = out_ch * n_in + in_ch;
@@ -385,8 +438,7 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                     let a_resp_base = section * a_resp_sec_stride
                         + out_ch * a_resp_out_stride
                         + in_ch * a_resp_in_stride;
-                    // SAFETY: coeff_base is built from bounded section/out/in and
-                    // the three tap offsets (0/1/2) are inside the tap axis of length 3.
+                    // SAFETY: coeff_base is built from bounded section/out/in and tap offsets 0..3.
                     let (b0, b1, b2, a0, a1, a2) = unsafe {
                         (
                             *b_ptr.add(coeff_base),
@@ -404,8 +456,7 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                         let numerator = b0 * basis0 + b1 * basis1 + b2 * basis2;
                         let denominator = a0 * basis0 + a1 * basis1 + a2 * basis2;
                         let bin = bin_start + i;
-                        // SAFETY: resp_base + bin*resp_bin_stride stays inside the
-                        // bin dimension of length n_bins for this section/channel.
+                        // SAFETY: resp_base + bin*resp_bin_stride stays in bounds.
                         unsafe {
                             *b_resp_ptr.add(resp_base + bin * resp_bin_stride) = numerator;
                             *a_resp_ptr.add(a_resp_base + bin * a_resp_bin_stride) = denominator;
@@ -504,16 +555,23 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
         }
     }
 
-    let mut db = Array4::zeros((n_sections, 3, n_out, n_in));
-    let mut da = Array4::zeros((n_sections, 3, n_out, n_in));
-    let mut prefix = Vec::new();
+    if scratch.db.dim() == (n_sections, 3, n_out, n_in) {
+        scratch.db.fill(T::zero());
+    } else {
+        scratch.db = Array4::zeros((n_sections, 3, n_out, n_in));
+    }
+    if scratch.da.dim() == (n_sections, 3, n_out, n_in) {
+        scratch.da.fill(T::zero());
+    } else {
+        scratch.da = Array4::zeros((n_sections, 3, n_out, n_in));
+    }
+    let db = &mut scratch.db;
+    let da = &mut scratch.da;
+    let prefix = &mut scratch.prefix;
 
     for out_ch in 0..n_out {
         for in_ch in 0..n_in {
             let pair_idx = out_ch * n_in + in_ch;
-            // For multi-channel diagonal EQs, off-diagonal MIMO pairs have all
-            // section numerators == 0; with >= 2 sections, every other_sections
-            // product is identically zero, so both db and da are zero in O(1).
             if n_sections >= 2 && pair_nonzero_b_count[pair_idx] == 0 {
                 continue;
             }
@@ -521,7 +579,9 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                 if n_sections == 0 {
                     continue;
                 }
-                prefix.resize(n_sections, Complex::new(T::one(), T::zero()));
+                if prefix.len() < n_sections {
+                    prefix.resize(n_sections, Complex::new(T::one(), T::zero()));
+                }
                 let one = Complex::new(T::one(), T::zero());
                 for bin in 0..n_bins {
                     prefix[0] = one;
@@ -572,10 +632,7 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
                     let h_base = out_ch * h_out_stride + in_ch * h_in_stride;
                     let dl_base = out_ch * dl_out_stride + in_ch * dl_in_stride;
 
-                    // SAFETY: all offsets are derived from the arrays' own
-                    // strides and stay within the allocated shape (section,
-                    // out_ch, in_ch are bounded by their respective dimensions
-                    // and bin is bounded by n_bins).
+                    // SAFETY: all offsets stay inside their respective allocated shapes.
                     unsafe {
                         for bin in 0..n_bins {
                             let b_bin = *b_resp_ptr.add(b_base + bin * resp_bin_stride);
@@ -611,7 +668,7 @@ pub(crate) fn sos_coefficient_vjp_with_basis<T: BasisCache>(
         }
     }
 
-    Ok((db, da))
+    Ok(())
 }
 
 fn sos_response_impl<S, T: BasisCache>(

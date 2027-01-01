@@ -374,6 +374,7 @@ impl<T: FilterFloat> KautzCorrection<T> {
     /// the input (states keep tracking underneath).
     #[inline]
     pub fn process(&mut self, sample: T) -> T {
+        let sample = crate::traits::sanitize_sample(sample);
         let mut chain = sample;
         let mut wet = T::zero();
         for (section, &gain) in self.sections.iter_mut().zip(self.effective.iter()) {
@@ -387,6 +388,7 @@ impl<T: FilterFloat> KautzCorrection<T> {
     /// Process a block in place, sample by sample. Any length is accepted,
     /// including empty and partial trailing blocks.
     pub fn process_block(&mut self, buf: &mut [T]) {
+        let _ftz = crate::denormals::ScopedFlushToZero::new();
         for sample in buf.iter_mut() {
             *sample = self.process(*sample);
         }

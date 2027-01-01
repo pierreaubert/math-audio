@@ -62,6 +62,10 @@ impl HermiteAdaaTable {
         F: FnMut(f64) -> f64,
         DF: FnMut(f64) -> f64,
     {
+        assert!(
+            x_min.is_finite() && x_max.is_finite(),
+            "HermiteAdaaTable: x_min and x_max must be finite"
+        );
         assert!(n_intervals > 0, "HermiteAdaaTable: n_intervals must be > 0");
         assert!(x_max > x_min, "HermiteAdaaTable: x_max must exceed x_min");
 
@@ -131,6 +135,9 @@ impl HermiteAdaaTable {
     #[inline]
     #[must_use]
     pub fn eval(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return 0.0;
+        }
         if x <= self.x_min {
             return self.f[0] + self.df[0] * (x - self.x_min);
         }
@@ -154,6 +161,9 @@ impl HermiteAdaaTable {
     #[inline]
     #[must_use]
     pub fn eval_ad1(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return 0.0;
+        }
         if x <= self.x_min {
             let d = x - self.x_min;
             return self.f1[0] + self.f[0] * d + 0.5 * self.df[0] * d * d;
@@ -179,6 +189,9 @@ impl HermiteAdaaTable {
     #[inline]
     #[must_use]
     pub fn eval_ad2(&self, x: f64) -> f64 {
+        if x.is_nan() {
+            return 0.0;
+        }
         if x <= self.x_min {
             let d = x - self.x_min;
             return self.f2[0]
@@ -627,19 +640,26 @@ impl DryDelayAligner {
     /// Delay one dry sample to align with the wet ADAA path.
     #[inline]
     pub fn process(&mut self, x: f64) -> f64 {
+        let x = if x.is_finite() { x } else { 0.0 };
         match self {
             Self::None => x,
             Self::HalfSample { x_prev, y_prev } => {
                 const A: f64 = 1.0 / 3.0;
                 let y = A * (x - *y_prev) + *x_prev;
-                *x_prev = x;
-                *y_prev = y;
-                y
+                if y.is_finite() {
+                    *x_prev = x;
+                    *y_prev = y;
+                    y
+                } else {
+                    *x_prev = 0.0;
+                    *y_prev = 0.0;
+                    0.0
+                }
             }
             Self::OneSample { z1 } => {
                 let y = *z1;
                 *z1 = x;
-                y
+                if y.is_finite() { y } else { 0.0 }
             }
         }
     }

@@ -2,11 +2,15 @@
 
 use ndarray::Array1;
 
-/// Katsuura function - fractal-like multimodal function
-/// Global minimum: f(x) = 1 at x = (0, 0, ..., 0)
-/// Bounds: x_i in [0, 100]
+/// Katsuura function - fractal-like multimodal function (zero-minimum unexponentiated variant)
+/// Formula: `f(x) = (100 / d^2) * (prod_{i=1}^d (1 + i * sum_{j=1}^{20} |2^j x_i - round(2^j x_i)| / 2^j) - 1)`
+/// Global minimum: `f(x) = 0` at `x = (0, 0, ..., 0)`
+/// Typical literature bounds: `x_i in [-5, 5]` (catalog metadata domain: `[0, 100]`)
 pub fn katsuura(x: &Array1<f64>) -> f64 {
     let d = x.len();
+    if d == 0 {
+        return 0.0;
+    }
     let mut product = 1.0;
 
     for (i, &xi) in x.iter().enumerate() {
@@ -29,7 +33,7 @@ mod tests {
 
     #[test]
     fn test_katsuura_known_properties() {
-        use crate::{FunctionMetadata, get_function_metadata};
+        use crate::get_function_metadata;
         use ndarray::Array1;
 
         // Get metadata for this function
@@ -39,7 +43,7 @@ mod tests {
             .expect("Function katsuura should have metadata");
 
         // Test 1: Verify global minima are within bounds
-        for (minimum_coords, expected_value) in &meta.global_minima {
+        for (minimum_coords, _expected_value) in &meta.global_minima {
             assert!(
                 minimum_coords.len() >= meta.bounds.len() || meta.bounds.len() == 1,
                 "Global minimum coordinates should match bounds dimensions"

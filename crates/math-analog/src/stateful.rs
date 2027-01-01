@@ -336,12 +336,15 @@ impl TapeModel {
         Ok(())
     }
 
-    /// Install an optional record/replay EQ curve.  It is reduced to bounded
-    /// shelves when the model is next prepared.
+    /// Install an optional record/replay EQ curve.  Updates prepared channels
+    /// in place with zero heap allocation without resetting active smoothers.
     pub fn set_tape_eq_curve(&mut self, curve: Option<TapeEqCurve>) -> Result<(), AnalogError> {
         self.tape_eq = curve;
         if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+            let curve_ref = self.tape_eq.as_ref();
+            for channel in &mut self.channels {
+                channel.eq.set_curve(curve_ref, spec.sample_rate);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -355,8 +358,10 @@ impl TapeModel {
             .validate(MAX_DEFECT_DELAY_SAMPLES)
             .map_err(|message| AnalogError::InvalidDefectConfig(message.to_string()))?;
         self.defects = defects;
-        if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+        if self.spec.is_some() {
+            for channel in &mut self.channels {
+                channel.defects.set_config(defects);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -447,6 +452,7 @@ impl AnalogProcessor for TapeModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         let anti_aliasing = self.anti_aliasing;
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {
             self.process_frame(frame, spec.channels, anti_aliasing);
@@ -664,8 +670,10 @@ impl TransformerModel {
             .validate(MAX_DEFECT_DELAY_SAMPLES)
             .map_err(|message| AnalogError::InvalidDefectConfig(message.to_string()))?;
         self.defects = defects;
-        if let Some(spec) = self.spec {
-            self.prepare(spec)?;
+        if self.spec.is_some() {
+            for channel in &mut self.channels {
+                channel.defects.set_config(defects);
+            }
         } else {
             for channel in &mut self.channels {
                 channel.reset();
@@ -749,6 +757,7 @@ impl AnalogProcessor for TransformerModel {
     ) -> Result<(), AnalogError> {
         let spec = self.spec.ok_or(AnalogError::NotPrepared)?;
         checked_block_len(spec, frames, samples.len())?;
+        let _ftz = math_audio_iir_fir::denormals::ScopedFlushToZero::new();
         let anti_aliasing = self.anti_aliasing;
         let mode = self.mode;
         for frame in samples.chunks_exact_mut(spec.channels).take(frames) {

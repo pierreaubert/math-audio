@@ -49,24 +49,37 @@ impl Adaa1 {
         }
     }
 
-    /// Process one sample.
+    /// Process one sample. Non-finite inputs are sanitized to `0.0` before
+    /// updating history registers so subsequent finite samples recover cleanly.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let x = x as f64;
+        let x = if x.is_finite() { f64::from(x) } else { 0.0 };
         let x_prev = self.x_prev;
         let ad1_prev = self.ad1_prev;
         let ad1_x = (self.ad1)(x);
-        self.x_prev = x;
-        self.ad1_prev = ad1_x;
+        if ad1_x.is_finite() {
+            self.x_prev = x;
+            self.ad1_prev = ad1_x;
+        } else {
+            self.reset();
+            return 0.0;
+        }
 
         let diff = x - x_prev;
-        if diff.abs() < EPSILON {
+        let out = if diff.abs() < EPSILON {
             // Near-identical consecutive samples: fallback to f(midpoint)
-            (self.f)((x + x_prev) * 0.5) as f32
+            (self.f)((x + x_prev) * 0.5)
         } else {
             // ADAA1: (AD1(x) - AD1(x_prev)) / (x - x_prev)
-            ((ad1_x - ad1_prev) / diff) as f32
-        }
+            let q = (ad1_x - ad1_prev) / diff;
+            if q.is_finite() {
+                q
+            } else {
+                (self.f)((x + x_prev) * 0.5)
+            }
+        };
+        let out_f32 = out as f32;
+        if out_f32.is_finite() { out_f32 } else { 0.0 }
     }
 
     /// Process a block of samples in-place.
@@ -143,25 +156,39 @@ impl Adaa2 {
         ad2_b: f64,
     ) -> (f64, f64) {
         let delta = b - a;
-        if delta.abs() < ADAA2_EPSILON {
+        let delta_sq = delta * delta;
+        if delta.abs() < ADAA2_EPSILON || !delta_sq.is_finite() || delta_sq == 0.0 {
             let lead = 0.5 * (self.f)((2.0 * a + b) / 3.0);
             let tail = 0.5 * (self.f)((a + 2.0 * b) / 3.0);
             (lead, tail)
         } else {
-            let inv_delta_sq = 1.0 / (delta * delta);
+            let inv_delta_sq = 1.0 / delta_sq;
             let d_ad2 = ad2_b - ad2_a;
             let lead = (d_ad2 - ad1_a * delta) * inv_delta_sq;
             let tail = (ad1_b * delta - d_ad2) * inv_delta_sq;
-            (lead, tail)
+            if lead.is_finite() && tail.is_finite() {
+                (lead, tail)
+            } else {
+                let lead = 0.5 * (self.f)((2.0 * a + b) / 3.0);
+                let tail = 0.5 * (self.f)((a + 2.0 * b) / 3.0);
+                (lead, tail)
+            }
         }
     }
 
     /// Process one sample. Introduces 1.0 sample of group delay.
+    ///
+    /// Non-finite inputs are sanitized to `0.0` at entry so `x_prev`, `ad1_prev`,
+    /// `ad2_prev`, and `prev_tail` remain finite on every sample.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let x = x as f64;
+        let x = if x.is_finite() { f64::from(x) } else { 0.0 };
         let ad1_x = (self.ad1)(x);
         let ad2_x = (self.ad2)(x);
+        if !ad1_x.is_finite() || !ad2_x.is_finite() {
+            self.reset();
+            return 0.0;
+        }
 
         let (lead, next_tail) =
             self.segment_integrals(self.x_prev, self.ad1_prev, self.ad2_prev, x, ad1_x, ad2_x);
@@ -170,9 +197,14 @@ impl Adaa2 {
         self.x_prev = x;
         self.ad1_prev = ad1_x;
         self.ad2_prev = ad2_x;
-        self.prev_tail = next_tail;
+        self.prev_tail = if next_tail.is_finite() {
+            next_tail
+        } else {
+            0.5 * (self.f)(0.0)
+        };
 
-        result as f32
+        let out = result as f32;
+        if out.is_finite() { out } else { 0.0 }
     }
 
     pub fn process_block(&mut self, buffer: &mut [f32]) {

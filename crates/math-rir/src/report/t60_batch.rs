@@ -102,7 +102,12 @@ pub fn analyze_t60_octaves(
     sample_rate: f64,
     config: &T60BatchConfig,
 ) -> Vec<OctaveT60> {
-    if rir.is_empty() || sample_rate <= 0.0 {
+    if !crate::is_valid_rir(rir, sample_rate) || !config.min_r2.is_finite() {
+        let reason = if rir.is_empty() {
+            "empty-input"
+        } else {
+            "invalid-input"
+        };
         return T60_OCTAVE_CENTERS_HZ
             .iter()
             .map(|&fc| OctaveT60 {
@@ -111,7 +116,7 @@ pub fn analyze_t60_octaves(
                 fit_range: T60FitRange::None,
                 r2: 0.0,
                 valid: false,
-                reason: "empty-input".to_string(),
+                reason: reason.to_string(),
             })
             .collect();
     }
