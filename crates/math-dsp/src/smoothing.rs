@@ -54,18 +54,31 @@ impl Smoother {
     /// Process N sample steps at once (updates current value)
     #[inline]
     pub fn next_n(&mut self, n: usize) -> f32 {
-        if n == 0 {
-            return self.current;
+        // Iterate the single-step recurrence so the result is independent
+        // of how callers partition a stream into blocks: `next_n(a)` then
+        // `next_n(b)` must equal `next_n(a + b)` bit-for-bit. The closed
+        // form `target + coeff^n * delta` breaks that because the stored
+        // f32 `current` rounds at every call boundary, so two hosts driving
+        // the same plugin with different block sizes drifted apart.
+        // Skipping to the target as soon as it is reached keeps large
+        // step counts (e.g. meter fast-forward) cheap.
+        for _ in 0..n {
+            if self.current == self.target {
+                break;
+            }
+            self.advance();
         }
+        self.current
+    }
+
+    /// Process one sample step (updates current value)
+    #[inline]
+    pub fn advance(&mut self) -> f32 {
         let delta = f64::from(self.current) - f64::from(self.target);
         if self.coeff == 0.0 || delta.abs() < 1e-5 {
             self.current = self.target;
         } else {
-            // current = target + coeff^n * (current - target)
-            // Clamp n to i32::MAX so large step counts never wrap to a negative exponent.
-            let steps = n.min(i32::MAX as usize) as i32;
-            let block_coeff = f64::from(self.coeff).powi(steps);
-            let next = (f64::from(self.target) + block_coeff * delta) as f32;
+            let next = (f64::from(self.target) + f64::from(self.coeff) * delta) as f32;
             // Stall guard: below one f32 ulp of progress per step the
             // rounded step can equal `current` while delta still exceeds
             // the 1e-5 snap threshold (large-magnitude values such as dB
@@ -78,12 +91,6 @@ impl Smoother {
             };
         }
         self.current
-    }
-
-    /// Process one sample step (updates current value)
-    #[inline]
-    pub fn advance(&mut self) -> f32 {
-        self.next_n(1)
     }
 
     /// Get current smoothed value
@@ -449,6 +456,36 @@ mod tests {
         s.set_target(5.0);
         // coeff=0 → instant jump
         assert_eq!(s.current(), 5.0);
+    }
+
+    #[test]
+    fn test_smoother_next_n_is_partition_invariant() {
+        // Regression: the closed-form `target + coeff^n * delta` rounded
+        // the stored f32 current at every call boundary, so driving the
+        // same smoother with different block partitions (two hosts with
+        // different block sizes) produced different trajectories and broke
+        // bit-exact host-vs-native plugin comparisons while a parameter
+        // was still gliding.
+        for (start, target, time_ms) in [(1.0f32, 8.0f32, 25.0f32), (-12.0, -18.0, 5.0)] {
+            let mut whole = Smoother::new(start, time_ms, 44100);
+            whole.set_target(target);
+            let whole_value = whole.next_n(4099);
+
+            let mut partitioned = Smoother::new(start, time_ms, 44100);
+            partitioned.set_target(target);
+            let mut remaining = 4099usize;
+            let mut chunks = [16usize, 15, 1, 248, 3].iter().cycle();
+            while remaining > 0 {
+                let step = (*chunks.next().unwrap()).min(remaining);
+                partitioned.next_n(step);
+                remaining -= step;
+            }
+            assert_eq!(
+                partitioned.current().to_bits(),
+                whole_value.to_bits(),
+                "partitioned next_n must equal one-shot next_n for {start} -> {target}"
+            );
+        }
     }
 
     #[test]
