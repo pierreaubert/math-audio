@@ -19,12 +19,12 @@
 - [x] Every functional and performance requirement (`FR-001` through `FR-012`) is testable and unambiguous
 - [x] Measurable outcomes (`SC-001` through `SC-005`) define concrete floating-point tolerances, allocation counts (`0` steady-state), and coverage/panic ratchets
 - [x] Edge cases cover packed real-Fast Fourier Transform ([FFT](#glossary-fft)) Hermitian endpoints, 32-bit Direct Current ([DC](#glossary-dc)) and Nyquist cancellation margins, scale-extreme norms and Second-Order Section ([SOS](#glossary-sos)) Vector-Jacobian Product ([VJP](#glossary-vjp)) subnormal numerators, Implicit Function Theorem ([IFT](#glossary-ift)) singular pivots, and near-unit-circle feedback or Linear Time-Varying ([LTV](#glossary-ltv)) growth
-- [x] All twelve discovered correctness, Single Instruction, Multiple Data ([SIMD](#glossary-simd)) parity, finite-difference Jacobian, zero-allocation, and panic-ratchet gaps (`GAP-01` through `GAP-12`) are mapped to exact symbols and red-to-green tasks
+- [x] All twelve discovered correctness, Single Instruction, Multiple Data ([SIMD](#glossary-simd)) parity, finite-difference Jacobian, zero-allocation, and panic-ratchet gaps (`GAP-006-01` through `GAP-006-12`) are mapped to exact symbols and red-to-green tasks
 
 ## Feature readiness { #feature-readiness }
 
 - [x] Verified against `all_of_sotf/.specify/memory/constitution.md` v1.0.0 and `math-audio/.specify/memory/constitution.md` v1.0.0 (`Principles 1-4` and `Rules MA-1..MA-4`)
-- [x] Scoped to `optim` track across 2 crates (`math-autodiff` and `math-qa`) and 12 unchecked red-to-green tasks (`<= 15` Tier 1 task limit)
+- [x] Scoped to `optim` track across 2 crates (`math-autodiff` and `math-qa`) and 12 red-to-green tasks (`<= 15` Tier 1 task limit)
 
 ---
 
