@@ -24,7 +24,36 @@
 ## Phase 3: Oracle cross-validation, benchmarks, and guardrail ratification
 
 - [X] T011 Run `just qa-iir-fir`, the `+avx2,+fma` / `+avx2,-fma` / `-avx2,-fma` SIMD parity matrix, `python3 qa/fir-negative-controls/run.py`, and all `math-qa` Wolfram tests (`wolfram_biquad_response`, `wolfram_shelf_q`, `wolfram_filters_edge_cases`, `wolfram_svf_response`, `wolfram_warped_guard`, `wolfram_kautz_correction`, `wolfram_kirkeby_window`, `wolfram_iir_kirkeby_overflow`, `wolfram_iir_phase_dc_interp`, `wolfram_iir_phase_smooth_degeneracy`, `wolfram_peq_loudness_gain`).
-- [X] T012 Run Criterion benchmarks (`biquad_bench`, `audit_hot_paths`, `response_bench`, `fir_design_bench`) to verify hot-path speedups, ratify the lowered `math-iir-fir` `unwrap_used`/`expect_used` counts in `guardrails/panic-baseline.json` (deferred to coordinator `panic_ratchet.py . --update`), and verify `python3 scripts/release/check_speckit.py` passes from the superproject root.
+- [X] T012 Run Criterion benchmarks (`biquad_bench`, `audit_hot_paths`, `response_bench`, `fir_design_bench`) to verify hot-path speedups. Baseline ratified in 7bfff42 (guardrails/panic-baseline.json). The `unwrap_used`/`expect_used`/`indexing_slicing` counts are taken from `guardrails/panic-baseline.json` as the single source. Verify `python3 scripts/release/check_speckit.py` passes from the superproject root.
+
+## Requirement traceability { #requirement-traceability }
+
+Gap(s) are derived by matching each requirement in [spec.md](spec.md) section 3 to the baseline gaps in spec.md section 5, and Task(s) are derived from the `GAP-IIR-*` citations on the task lines above. Phase 3 tasks T011 and T012 verify the measurable outcomes listed in their rows: T011 runs the oracle, parity, allocation, and quality-assurance gates, and T012 runs the benchmarks and panic-baseline ratification.
+
+| Requirement | Gap(s) | Task(s) |
+| :--- | :--- | :--- |
+| FR-001 | baseline-compliant (no gap) | — (verified by T011) |
+| FR-002 | baseline-compliant (no gap) | — (verified by T011) |
+| FR-003 | GAP-IIR-01, GAP-IIR-03, GAP-IIR-04, GAP-IIR-05, GAP-IIR-06, GAP-IIR-07 | T001, T005, T006, T007, T008, T009, T010 |
+| FR-004 | GAP-IIR-02, GAP-IIR-03, GAP-IIR-04, GAP-IIR-05, GAP-IIR-06, GAP-IIR-07 | T002, T005, T006, T007, T008, T009, T010 |
+| FR-005 | GAP-IIR-02, GAP-IIR-03, GAP-IIR-04, GAP-IIR-05 | T002, T003, T005, T006, T007, T008 |
+| FR-006 | GAP-IIR-05 | T001, T002, T008 |
+| FR-007 | GAP-IIR-04 | T001, T002, T007 |
+| FR-008 | GAP-IIR-01, GAP-IIR-02 | T001, T002, T005 |
+| FR-009 | GAP-IIR-06 | T001, T009 |
+| FR-010 | GAP-IIR-06, GAP-IIR-07 | T004, T006, T009, T010 |
+| FR-011 | GAP-IIR-08 | T003, T010 |
+| FR-012 | GAP-IIR-07 | T001, T003, T004, T010 |
+| FR-013 | baseline-compliant (no gap) | — (verified by T011) |
+| FR-014 | GAP-IIR-08 | T010 |
+| SC-001 | GAP-IIR-01, GAP-IIR-02, GAP-IIR-04, GAP-IIR-05 | T005, T007, T008 (verified by T011) |
+| SC-002 | GAP-IIR-08 | T010 (verified by T011) |
+| SC-003 | GAP-IIR-02, GAP-IIR-03, GAP-IIR-04, GAP-IIR-05, GAP-IIR-06, GAP-IIR-07, GAP-IIR-08 | T003, T005, T006, T007, T008, T009, T010 (verified by T011) |
+| SC-004 | GAP-IIR-06, GAP-IIR-07 | T004, T009, T010 (verified by T011) |
+| SC-005 | GAP-IIR-07 | T010 (verified by T011) |
+| SC-006 | GAP-IIR-01, GAP-IIR-02, GAP-IIR-03, GAP-IIR-04, GAP-IIR-05, GAP-IIR-06, GAP-IIR-07 | T001, T002, T005, T006, T007, T008, T009, T010 (verified by T011) |
+| SC-007 | baseline-compliant (no gap) | — (verified by T011) |
+| SC-008 | GAP-IIR-08 | T007, T008, T010 (verified by T012) |
 
 ---
 

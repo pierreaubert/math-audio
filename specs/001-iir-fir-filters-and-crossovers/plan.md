@@ -15,6 +15,8 @@
 
 ## 2. Constitution check { #constitution-check }
 
+Tier 0 constitution: `all_of_sotf/.specify/memory/constitution.md` v1.1.0 (superproject root). Rule ids such as SK-4/T0-x resolve there.
+
 | Rule / Principle | Status | Code-grounded verification and gap disposition |
 | :--- | :---: | :--- |
 | Tier 0 Principle 1 & `math-audio` Principle 1: Layer 1 zero-upward dependency isolation (`T0-1`) | Pass | `crates/math-iir-fir/Cargo.toml` depends solely on third-party math/serialization crates with zero workspace or upward dependencies. Public signatures are preserved, so no Tier 0 cross-repo contract is required. |

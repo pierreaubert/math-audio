@@ -3,7 +3,7 @@
 * **Author:** Pierre F. Aubert
 * **Date:** 2026-12-31
 * **Version:** 1.0
-* **Status:** Reverse-engineered baseline with hardening backlog
+* **Status:** Implemented baseline (hardening landed in 7bfff42); see tasks.md
 * **Track:** `iir-fir` (`math-audio` Tier 1 specification)
 
 ## 1. Problem and specification scope { #scope }
