@@ -742,7 +742,7 @@ proptest! {
         let grad_in = bq.backward(&input, &out, &grad_out).unwrap();
         let param_grad = bq.param_grad.clone();
 
-        let eps = 1.5e-5;
+        let eps_steps = [1.5e-5_f64, 1e-4, 3e-4];
         let gy_scale: f64 = ndarray::Zip::from(&grad_out.data)
             .and(&out.data)
             .fold(0.0, |acc, &g, &y| acc + g.norm() * y.norm());
@@ -750,25 +750,39 @@ proptest! {
             for p in 0..n_params {
                 for o in 0..n_out {
                     for i in 0..n_in {
-                        let mut plus = bq.clone();
-                        plus.param[[s, p, o, i]] += eps;
-                        let out_p = plus.forward(&input).unwrap();
-                        let mut minus = bq.clone();
-                        minus.param[[s, p, o, i]] -= eps;
-                        let out_m = minus.forward(&input).unwrap();
-                        let fd: f64 = ndarray::Zip::from(&grad_out.data)
-                            .and(&out_p.data)
-                            .and(&out_m.data)
-                            .fold(0.0, |acc, &g, &yp, &ym| {
-                                let dy = (yp - ym) / (2.0 * eps);
-                                acc + g.re * dy.re + g.im * dy.im
-                            });
                         let an = param_grad[[s, p, o, i]];
-                        let scale = fd.abs().max(an.abs()).max(1.0);
-                        let tol = 1e-4 * scale + 1e-9 * gy_scale;
+                        let mut last_fd = 0.0;
+                        let mut last_tol = 0.0;
+                        let mut passed = false;
+                        // Retry coarser FD steps only when fine-step cancellation (O(eps_mach / eps))
+                        // near Nyquist/DC dominates a tiny analytical derivative; true gradient bugs
+                        // disagree across all steps.
+                        for &eps in &eps_steps {
+                            let mut plus = bq.clone();
+                            plus.param[[s, p, o, i]] += eps;
+                            let out_p = plus.forward(&input).unwrap();
+                            let mut minus = bq.clone();
+                            minus.param[[s, p, o, i]] -= eps;
+                            let out_m = minus.forward(&input).unwrap();
+                            let fd: f64 = ndarray::Zip::from(&grad_out.data)
+                                .and(&out_p.data)
+                                .and(&out_m.data)
+                                .fold(0.0, |acc, &g, &yp, &ym| {
+                                    let dy = (yp - ym) / (2.0 * eps);
+                                    acc + g.re * dy.re + g.im * dy.im
+                                });
+                            let scale = fd.abs().max(an.abs()).max(1.0);
+                            let tol = 1e-4 * scale + 1e-9 * gy_scale;
+                            last_fd = fd;
+                            last_tol = tol;
+                            if (an - fd).abs() <= tol {
+                                passed = true;
+                                break;
+                            }
+                        }
                         prop_assert!(
-                            (an - fd).abs() <= tol,
-                            "{ft:?} param_grad[{s},{p},{o},{i}]: an={an:.8e} fd={fd:.8e} tol={tol:.3e}"
+                            passed,
+                            "{ft:?} param_grad[{s},{p},{o},{i}]: an={an:.8e} fd={last_fd:.8e} tol={last_tol:.3e}"
                         );
                     }
                 }
@@ -898,32 +912,46 @@ proptest! {
         let grad_in = pbq.backward(&input, &out, &grad_out).unwrap();
         let param_grad = pbq.param_grad.clone();
 
-        let eps = 1.5e-5;
+        let eps_steps = [1.5e-5_f64, 1e-4, 3e-4];
         let gy_scale: f64 = ndarray::Zip::from(&grad_out.data)
             .and(&out.data)
             .fold(0.0, |acc, &g, &y| acc + g.norm() * y.norm());
         for s in 0..n_sections {
             for p in 0..n_params {
                 for c in 0..n_ch {
-                    let mut plus = pbq.clone();
-                    plus.param[[s, p, c]] += eps;
-                    let out_p = plus.forward(&input).unwrap();
-                    let mut minus = pbq.clone();
-                    minus.param[[s, p, c]] -= eps;
-                    let out_m = minus.forward(&input).unwrap();
-                    let fd: f64 = ndarray::Zip::from(&grad_out.data)
-                        .and(&out_p.data)
-                        .and(&out_m.data)
-                        .fold(0.0, |acc, &g, &yp, &ym| {
-                            let dy = (yp - ym) / (2.0 * eps);
-                            acc + g.re * dy.re + g.im * dy.im
-                        });
                     let an = param_grad[[s, p, c]];
-                    let scale = fd.abs().max(an.abs()).max(1.0);
-                    let tol = 1e-4 * scale + 1e-9 * gy_scale;
+                    let mut last_fd = 0.0;
+                    let mut last_tol = 0.0;
+                    let mut passed = false;
+                    // Retry coarser FD steps only when fine-step cancellation (O(eps_mach / eps))
+                    // near Nyquist/DC dominates a tiny analytical derivative; true gradient bugs
+                    // disagree across all steps.
+                    for &eps in &eps_steps {
+                        let mut plus = pbq.clone();
+                        plus.param[[s, p, c]] += eps;
+                        let out_p = plus.forward(&input).unwrap();
+                        let mut minus = pbq.clone();
+                        minus.param[[s, p, c]] -= eps;
+                        let out_m = minus.forward(&input).unwrap();
+                        let fd: f64 = ndarray::Zip::from(&grad_out.data)
+                            .and(&out_p.data)
+                            .and(&out_m.data)
+                            .fold(0.0, |acc, &g, &yp, &ym| {
+                                let dy = (yp - ym) / (2.0 * eps);
+                                acc + g.re * dy.re + g.im * dy.im
+                            });
+                        let scale = fd.abs().max(an.abs()).max(1.0);
+                        let tol = 1e-4 * scale + 1e-9 * gy_scale;
+                        last_fd = fd;
+                        last_tol = tol;
+                        if (an - fd).abs() <= tol {
+                            passed = true;
+                            break;
+                        }
+                    }
                     prop_assert!(
-                        (an - fd).abs() <= tol,
-                        "ParallelBiquad({ft:?}) param_grad[{s},{p},{c}]: an={an:.8e} fd={fd:.8e} tol={tol:.3e}"
+                        passed,
+                        "ParallelBiquad({ft:?}) param_grad[{s},{p},{c}]: an={an:.8e} fd={last_fd:.8e} tol={last_tol:.3e}"
                     );
                 }
             }
@@ -1108,5 +1136,34 @@ fn gap03_biquad_deep_cascade_forward_avoids_num_den_underflow_nan() {
         (out.data[[0, 0, 0]] - Complex64::new(1.0, 0.0)).norm() < 1e-10,
         "deep AllPass DC response must equal 1.0, got {:?}",
         out.data[[0, 0, 0]]
+    );
+}
+
+#[test]
+fn parallel_biquad_highshelf_nyquist_fc_gradient_is_zero() {
+    // At Nyquist (z = -1), an RBJ high-shelf transfer function is identically
+    // H(-1) = 10^(gain_db / 20), independent of fc. Verify that analytical
+    // backward() stays near zero even for cascaded high-gain shelves with fc
+    // close to Nyquist (where finite differences at small eps lose digits).
+    let nfft = 16;
+    let n_bins = nfft / 2 + 1;
+    let mut pbq =
+        ParallelBiquad::<f64>::new(nfft, 8_000.0, 2, BiquadFilterType::Highshelf, 1, 0.0).unwrap();
+    for s in 0..2 {
+        let offset = 0.15 * s as f64;
+        pbq.param[[s, 0, 0]] = 3.201_772_717_544_115 + offset;
+        pbq.param[[s, 1, 0]] = offset;
+        pbq.param[[s, 2, 0]] = 23.131_849_211_625_894 + offset;
+    }
+    let mut input = DiffTensor::zeros(IxDyn(&[1, n_bins, 1]));
+    input.data[[0, n_bins - 1, 0]] = Complex64::new(0.0, 1.484_825_866_785_178_1);
+    let out = pbq.forward(&input).unwrap();
+    let grad_out = DiffTensor::from_array(out.data.mapv(|y| 2.0 * y));
+    pbq.zero_grad();
+    pbq.backward(&input, &out, &grad_out).unwrap();
+    assert!(
+        pbq.param_grad[[0, 0, 0]].abs() < 1e-6,
+        "Highshelf Nyquist dL/dfc_raw should be ~0, got {:.3e}",
+        pbq.param_grad[[0, 0, 0]]
     );
 }
