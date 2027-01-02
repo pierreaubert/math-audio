@@ -71,7 +71,7 @@ hound = "3.5"
 proptest = "1.9"
 tempfile = "3.23"
 
-libc = { version = "=0.2.191" }
+libc = { version = "=0.2.192" }
 math-analog = { path = "crates/math-analog" }
 math-autodiff = { path = "crates/math-autodiff" }
 math-convex-hull = { path = "crates/math-convex-hull" }
